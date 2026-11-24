@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -237,6 +238,184 @@ public sealed class ArchitectureBoundaryTests
                     Directory.Delete(tempDir, recursive: true);
             }
             catch { }
+        }
+    }
+
+    [Fact]
+    public void CommonAssembly_HasNoExternalDependencies()
+    {
+        var commonAssembly = typeof(ImageManager.Common.Helpers.AppLogger).Assembly;
+        var referencedAssemblies = commonAssembly.GetReferencedAssemblies()
+            .Select(a => a.Name ?? string.Empty)
+            .ToList();
+
+        var forbidden = referencedAssemblies
+            .Where(name =>
+                !name.StartsWith("System", StringComparison.OrdinalIgnoreCase) &&
+                !name.StartsWith("netstandard", StringComparison.OrdinalIgnoreCase) &&
+                !name.StartsWith("mscorlib", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        Assert.True(forbidden.Count == 0,
+            $"ImageManager.Common must stay zero-dependency, but referenced: {string.Join(", ", forbidden)}");
+    }
+
+    [Fact]
+    public void AppLayer_DoesNotAddNewInfrastructureReferences()
+    {
+        var appDir = Path.Combine(FindSrcDirectory(), "ImageManager.App");
+        var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "App.axaml.cs",
+            "Services/DetailPaneDataLoader.cs",
+            "Services/FolderCoverSession.cs",
+            "Services/ImagePreloader.cs",
+            "Services/PageManager.cs",
+            "Services/ThumbnailScheduler.cs",
+            "ViewModels/PreviewViewModel.cs",
+            "Views/MainWindow.axaml.cs",
+            "Views/Settings/PreviewWindow.axaml.cs"
+        };
+
+        var violations = new List<string>();
+        foreach (var file in EnumerateSourceCsFiles(appDir))
+        {
+            var relPath = Path.GetRelativePath(appDir, file).Replace('\\', '/');
+            if (allowed.Contains(relPath))
+                continue;
+
+            var content = File.ReadAllText(file);
+            if (content.Contains("ImageManager.Infrastructure", StringComparison.Ordinal))
+                violations.Add(relPath);
+        }
+
+        Assert.True(violations.Count == 0,
+            "ImageManager.App must depend on ImageManager.Core interfaces instead of ImageManager.Infrastructure directly. New violations: " +
+            string.Join(", ", violations));
+    }
+
+    [Fact]
+    public void AppLayer_DoesNotAddNewServiceLocatorCalls()
+    {
+        var appDir = Path.Combine(FindSrcDirectory(), "ImageManager.App");
+        var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "App.axaml.cs",
+            "Controls/SmartWaterfallPanel.cs",
+            "Views/Settings/PreviewWindow.axaml.cs"
+        };
+
+        var violations = new List<string>();
+        foreach (var file in EnumerateSourceCsFiles(appDir))
+        {
+            var relPath = Path.GetRelativePath(appDir, file).Replace('\\', '/');
+            if (allowed.Contains(relPath))
+                continue;
+
+            var content = File.ReadAllText(file);
+            if (content.Contains("App.Services.", StringComparison.Ordinal) ||
+                content.Contains("App.Services?", StringComparison.Ordinal) ||
+                content.Contains("Services.GetService", StringComparison.Ordinal) ||
+                content.Contains("Services.GetRequiredService", StringComparison.Ordinal))
+            {
+                violations.Add(relPath);
+            }
+        }
+
+        Assert.True(violations.Count == 0,
+            "ImageManager.App must not add new App.Services / Service Locator calls. New violations: " +
+            string.Join(", ", violations));
+    }
+
+    [Fact]
+    public void MainWindowViewModel_DoesNotExpandPartialFilesOrConstructorParameters()
+    {
+        var vmDir = Path.Combine(FindSrcDirectory(), "ImageManager.App", "ViewModels");
+        var partialFiles = Directory.GetFiles(vmDir, "MainWindowViewModel*.cs", SearchOption.TopDirectoryOnly);
+        Assert.True(partialFiles.Length <= 21,
+            $"MainWindowViewModel partial file count must not exceed 21 (found {partialFiles.Length}). Split new logic into standalone child ViewModels or services.");
+
+        var ctors = typeof(ImageManager.App.ViewModels.MainWindowViewModel).GetConstructors();
+        Assert.NotEmpty(ctors);
+        foreach (var ctor in ctors)
+        {
+            var paramCount = ctor.GetParameters().Length;
+            Assert.True(paramCount <= 37,
+                $"MainWindowViewModel constructor parameter count must not exceed 37 (found {paramCount}).");
+        }
+    }
+
+    [Fact]
+    public void SourceFiles_RespectLineCountBudgetsAndLegacyRatchets()
+    {
+        const int MaxLinesForNormalFiles = 800;
+        var legacyMaxLines = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ImageManager.App/Views/MainWindow.axaml.cs"] = 4542,
+            ["ImageManager.Infrastructure/Data/Repositories/ImageMetaRepository.cs"] = 4373,
+            ["ImageManager.App/Services/PageManager.cs"] = 1486,
+            ["ImageManager.App/ViewModels/CustomLibraryManagerViewModel.cs"] = 1373,
+            ["ImageManager.Infrastructure/Services/LibraryBuilderService.cs"] = 1358,
+            ["ImageManager.App/ViewModels/MainWindowViewModel.Search.cs"] = 1283,
+            ["ImageManager.Infrastructure/Data/Repositories/RecognitionLibraryRepository.cs"] = 1153,
+            ["ImageManager.Infrastructure/Data/Repositories/ImageEmbeddingRepository.cs"] = 1131,
+            ["ImageManager.Infrastructure/Services/AutoTagPipelineService.cs"] = 1131,
+            ["ImageManager.App/ViewModels/MainWindowViewModel.Folders.cs"] = 1089,
+            ["ImageManager.App/ViewModels/MainWindowViewModel.cs"] = 1060,
+            ["ImageManager.App/ViewModels/MainWindowViewModel.MediaOps.cs"] = 984,
+            ["ImageManager.App/ViewModels/MainWindowViewModel.Navigation.cs"] = 982,
+            ["ImageManager.App/Controls/VirtualizingWaterfallPanel.cs"] = 936,
+            ["ImageManager.App/ViewModels/MainWindowViewModel.Maintenance.cs"] = 927,
+            ["ImageManager.App/ViewModels/MainWindowViewModel.Display.cs"] = 865,
+            ["ImageManager.App/Controls/RegionSearchPane.axaml.cs"] = 832
+        };
+
+        var srcDir = FindSrcDirectory();
+        var violations = new List<string>();
+        foreach (var file in EnumerateSourceCsFiles(srcDir))
+        {
+            var relPath = Path.GetRelativePath(srcDir, file).Replace('\\', '/');
+            var lines = File.ReadAllLines(file).Length;
+            var cap = legacyMaxLines.TryGetValue(relPath, out var legacyCap)
+                ? legacyCap
+                : MaxLinesForNormalFiles;
+
+            if (lines > cap)
+                violations.Add($"{relPath} ({lines} > {cap})");
+        }
+
+        Assert.True(violations.Count == 0,
+            "Source files exceeded line-count budget/ratchet: " + string.Join("; ", violations));
+    }
+
+    private static string FindSrcDirectory()
+    {
+        var current = new DirectoryInfo(AppContext.BaseDirectory);
+        while (current != null)
+        {
+            var srcDir = Path.Combine(current.FullName, "src");
+            if (Directory.Exists(Path.Combine(srcDir, "ImageManager.App")))
+                return srcDir;
+            current = current.Parent;
+        }
+
+        throw new DirectoryNotFoundException("Could not locate src/ImageManager.App from " + AppContext.BaseDirectory);
+    }
+
+    private static IEnumerable<string> EnumerateSourceCsFiles(string rootDir)
+    {
+        foreach (var file in Directory.EnumerateFiles(rootDir, "*.cs", SearchOption.AllDirectories))
+        {
+            var segments = Path.GetRelativePath(rootDir, file)
+                .Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (segments.Any(s =>
+                string.Equals(s, "bin", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(s, "obj", StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            yield return file;
         }
     }
 }
