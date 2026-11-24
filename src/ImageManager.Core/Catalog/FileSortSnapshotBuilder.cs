@@ -1,8 +1,7 @@
-using ImageManager.App.Models;
 using ImageManager.Core.Models;
 using ImageManager.Core.Services;
 
-namespace ImageManager.App.Services;
+namespace ImageManager.Core.Catalog;
 
 public sealed class FileSortSnapshotBuilder
 {
@@ -11,7 +10,7 @@ public sealed class FileSortSnapshotBuilder
         string? rootFolder,
         bool recursive,
         int mutationVersion,
-        IImageMetaRepository repository,
+        IImageMetaReadRepository repository,
         bool useFolderQuery,
         IReadOnlyDictionary<string, ImageMeta>? cachedMetadata = null,
         FileSortSnapshot? previous = null,

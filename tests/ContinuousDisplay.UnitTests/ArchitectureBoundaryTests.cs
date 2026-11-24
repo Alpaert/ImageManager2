@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using ImageManager.App;
 using ImageManager.App.Services;
+using ImageManager.Core.Catalog;
 using ImageManager.Core.Models;
 using ImageManager.Core.Services;
 using ImageManager.Infrastructure.Data.Repositories;
@@ -361,7 +362,7 @@ public sealed class ArchitectureBoundaryTests
             ["ImageManager.Infrastructure/Data/Repositories/ImageEmbeddingRepository.cs"] = 1131,
             ["ImageManager.Infrastructure/Services/AutoTagPipelineService.cs"] = 1131,
             ["ImageManager.App/ViewModels/MainWindowViewModel.Folders.cs"] = 1089,
-            ["ImageManager.App/ViewModels/MainWindowViewModel.cs"] = 1060,
+            ["ImageManager.App/ViewModels/MainWindowViewModel.cs"] = 1046,
             ["ImageManager.App/ViewModels/MainWindowViewModel.MediaOps.cs"] = 984,
             ["ImageManager.App/ViewModels/MainWindowViewModel.Navigation.cs"] = 982,
             ["ImageManager.App/Controls/VirtualizingWaterfallPanel.cs"] = 936,
@@ -386,6 +387,20 @@ public sealed class ArchitectureBoundaryTests
 
         Assert.True(violations.Count == 0,
             "Source files exceeded line-count budget/ratchet: " + string.Join("; ", violations));
+    }
+
+    [Fact]
+    public void CatalogDomainRules_LiveInCoreAssembly()
+    {
+        var coreAssembly = typeof(ImageMeta).Assembly;
+        Assert.Same(coreAssembly, typeof(BrowseLocation).Assembly);
+        Assert.Same(coreAssembly, typeof(MediaScopeSnapshot).Assembly);
+        Assert.Same(coreAssembly, typeof(ImageSortOrder).Assembly);
+        Assert.Same(coreAssembly, typeof(FileSortSnapshot).Assembly);
+        Assert.Same(coreAssembly, typeof(FileSortSnapshotBuilder).Assembly);
+        Assert.Same(coreAssembly, typeof(DisplayFileFilter).Assembly);
+        Assert.Same(coreAssembly, typeof(FolderOperationScope).Assembly);
+        Assert.Same(coreAssembly, typeof(FolderContentOperations).Assembly);
     }
 
     private static string FindSrcDirectory()

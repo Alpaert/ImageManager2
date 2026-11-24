@@ -1,4 +1,4 @@
-namespace ImageManager.App.Models;
+namespace ImageManager.Core.Catalog;
 
 public sealed record MediaScopeMember(
     long? MediaId,
@@ -26,7 +26,7 @@ public sealed class MediaScopeSnapshot
     public IReadOnlyList<MediaScopeMember> Members { get; }
     public IReadOnlyDictionary<string, MediaScopeMember> ByPath { get; }
 
-    internal IReadOnlyDictionary<string, string> MatchPathsById(MediaScopeSnapshot next)
+    public IReadOnlyDictionary<string, string> MatchPathsById(MediaScopeSnapshot next)
     {
         var nextById = next.Members.Where(member => member.MediaId.HasValue)
             .ToDictionary(member => member.MediaId!.Value);
@@ -35,7 +35,7 @@ public sealed class MediaScopeSnapshot
                 StringComparer.OrdinalIgnoreCase);
     }
 
-    internal List<string> PreserveRelativeOrder(MediaScopeSnapshot previous, IReadOnlyList<string> previousOrder,
+    public List<string> PreserveRelativeOrder(MediaScopeSnapshot previous, IReadOnlyList<string> previousOrder,
         IReadOnlyList<string> sortedPaths, bool grouped)
     {
         var pathUpdates = previous.MatchPathsById(this);

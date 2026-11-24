@@ -1,4 +1,4 @@
-using ImageManager.App.Services;
+using ImageManager.Core.Catalog;
 using Xunit;
 
 namespace FolderOperationScope.UnitTests;
@@ -11,10 +11,10 @@ public sealed class FolderOperationScopeTests
         const string parent = @"C:\Pictures\Events";
         const string child = @"C:\Pictures\Events\2026";
 
-        Assert.True(ImageManager.App.Services.FolderOperationScope.ForFolder(parent, true)
-            .Overlaps(ImageManager.App.Services.FolderOperationScope.ForFolder(child, false)));
-        Assert.False(ImageManager.App.Services.FolderOperationScope.ForFolder(parent, false)
-            .Overlaps(ImageManager.App.Services.FolderOperationScope.ForFolder(child, false)));
+        Assert.True(ImageManager.Core.Catalog.FolderOperationScope.ForFolder(parent, true)
+            .Overlaps(ImageManager.Core.Catalog.FolderOperationScope.ForFolder(child, false)));
+        Assert.False(ImageManager.Core.Catalog.FolderOperationScope.ForFolder(parent, false)
+            .Overlaps(ImageManager.Core.Catalog.FolderOperationScope.ForFolder(child, false)));
     }
 
     [Fact]

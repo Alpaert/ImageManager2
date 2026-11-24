@@ -1,5 +1,6 @@
 using ImageManager.App.Models;
 using ImageManager.App.Services;
+using ImageManager.Core.Catalog;
 using ImageManager.Core.Services;
 using Xunit;
 

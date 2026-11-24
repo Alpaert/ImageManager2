@@ -1,4 +1,4 @@
-using ImageManager.App.Models;
+using ImageManager.Core.Catalog;
 using ImageManager.Core.Models;
 using ImageManager.Core.Services;
 using ImageManager.Infrastructure.Caching;

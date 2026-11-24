@@ -1,4 +1,4 @@
-using ImageManager.App.Services;
+using ImageManager.Core.Catalog;
 using ImageManager.Core.Models;
 
 var tests = new (string Name, Func<Task> Run)[]

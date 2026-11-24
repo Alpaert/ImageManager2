@@ -14,8 +14,6 @@
     </PackageReference>
   </ItemGroup>
   <ItemGroup>
-    <Compile Include="../../src/ImageManager.App/Services/DisplayFileFilter.cs" Link="DisplayFileFilter.cs" />
-    <Compile Include="../../src/ImageManager.Core/Models/DisplayFilterOptions.cs" Link="DisplayFilterOptions.cs" />
-    <Compile Include="../../src/ImageManager.Common/Constants/FileTypeConstants.cs" Link="FileTypeConstants.cs" />
+    <ProjectReference Include="../../src/ImageManager.Core/ImageManager.Core.csproj" />
   </ItemGroup>
 </Project>

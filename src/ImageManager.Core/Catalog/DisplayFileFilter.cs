@@ -1,12 +1,12 @@
 using ImageManager.Common.Constants;
 using ImageManager.Core.Models;
 
-namespace ImageManager.App.Services;
+namespace ImageManager.Core.Catalog;
 
 public sealed record DisplayFilterResult(List<string> Files, int UnknownDimensionsCount)
 {
     // Includes unknown candidates hidden by the orientation filter.
-    internal HashSet<string>? UnknownDimensionsPaths { get; init; }
+    public HashSet<string>? UnknownDimensionsPaths { get; init; }
 }
 
 /// <summary>Preserves source order; type-only filtering never reads metadata or opens files.</summary>

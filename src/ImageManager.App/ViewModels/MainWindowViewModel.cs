@@ -11,26 +11,12 @@ using CommunityToolkit.Mvvm.Messaging;
 using ImageManager.App.Models;
 using ImageManager.App.Services;
 using ImageManager.Common.Constants;
+using ImageManager.Core.Catalog;
 using ImageManager.Core.Models;
 using ImageManager.Core.Services;
 using ImageManager.Common.Helpers;
 
 namespace ImageManager.App.ViewModels;
-
-public enum ImageSortOrder
-{
-    FileNameAsc, FileNameDesc,
-    ModifiedAsc, ModifiedDesc,
-    FileSizeAsc, FileSizeDesc,
-    ResolutionAsc, ResolutionDesc,
-    PersonalRatingAsc, PersonalRatingDesc
-}
-
-public enum ImageSortScope
-{
-    AllFiles,
-    FolderGrouped
-}
 
 internal readonly record struct FileEnumerationResult(List<string> Files, bool Canceled);
 

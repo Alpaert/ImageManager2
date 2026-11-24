@@ -1,6 +1,7 @@
 using ImageManager.App.Models;
 using ImageManager.App.Services;
 using ImageManager.App.ViewModels;
+using ImageManager.Core.Catalog;
 using ImageManager.Core.Models;
 using ImageManager.Core.Services;
 using Xunit;

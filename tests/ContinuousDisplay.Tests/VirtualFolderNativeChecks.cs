@@ -17,6 +17,7 @@ using ImageManager.App.Models;
 using ImageManager.App.Services;
 using ImageManager.App.ViewModels;
 using ImageManager.App.Views;
+using ImageManager.Core.Catalog;
 using ImageManager.Core.Models;
 using ImageManager.Core.Services;
 using ImageManager.Infrastructure.Caching;

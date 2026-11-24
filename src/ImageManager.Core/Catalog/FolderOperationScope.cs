@@ -1,7 +1,7 @@
-namespace ImageManager.App.Services;
+namespace ImageManager.Core.Catalog;
 
 /// <summary>Immutable target captured before showing a folder operation dialog.</summary>
-internal sealed class FolderOperationScope
+public sealed class FolderOperationScope
 {
     private readonly string? _folder;
     private readonly bool _recursive;

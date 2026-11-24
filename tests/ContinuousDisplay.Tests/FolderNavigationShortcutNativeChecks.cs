@@ -10,6 +10,7 @@ using CommunityToolkit.Mvvm.Messaging;
 using ImageManager.App.Helpers;
 using ImageManager.App.Models;
 using ImageManager.App.Services;
+using ImageManager.Core.Catalog;
 using ImageManager.App.ViewModels;
 using ImageManager.App.Views;
 using ImageManager.Core.Models;

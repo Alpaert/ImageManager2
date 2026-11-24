@@ -1,6 +1,6 @@
 using ImageManager.Common.Constants;
 
-namespace ImageManager.App.Services;
+namespace ImageManager.Core.Catalog;
 
 /// <summary>Captures a selectable item in the folder/media browser.</summary>
 public sealed record FolderOperationTarget(string Path, bool IsFolder);

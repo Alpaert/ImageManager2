@@ -1,6 +1,4 @@
-using ImageManager.App.ViewModels;
-
-namespace ImageManager.App.Services;
+namespace ImageManager.Core.Catalog;
 
 [Flags]
 public enum FileSortKnownFields

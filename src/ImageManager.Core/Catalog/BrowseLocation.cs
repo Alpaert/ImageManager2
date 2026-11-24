@@ -1,4 +1,4 @@
-namespace ImageManager.App.Models;
+namespace ImageManager.Core.Catalog;
 
 public enum BrowseLocationKind { Physical, Virtual }
 

@@ -1,5 +1,6 @@
 using ImageManager.Common.Helpers;
 using ImageManager.App.Models;
+using ImageManager.Core.Catalog;
 using ImageManager.Core.Services;
 
 namespace ImageManager.App.ViewModels;

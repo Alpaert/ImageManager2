@@ -1,4 +1,4 @@
-using ImageManager.App.Services;
+using ImageManager.Core.Catalog;
 
 var tests = new (string Name, Action Run)[]
 {

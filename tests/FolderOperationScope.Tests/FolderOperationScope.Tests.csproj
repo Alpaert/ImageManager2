@@ -6,8 +6,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="..\..\src\ImageManager.App\Services\FolderOperationScope.cs" Link="FolderOperationScope.cs" />
-    <Compile Include="..\..\src\ImageManager.App\Services\FolderContentOperations.cs" Link="FolderContentOperations.cs" />
-    <ProjectReference Include="..\..\src\ImageManager.Common\ImageManager.Common.csproj" />
+    <ProjectReference Include="..\..\src\ImageManager.Core\ImageManager.Core.csproj" />
   </ItemGroup>
 </Project>

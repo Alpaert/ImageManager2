@@ -4,6 +4,7 @@ using CommunityToolkit.Mvvm.Input;
 using ImageManager.App.Services;
 using ImageManager.Common.Constants;
 using ImageManager.Common.Helpers;
+using ImageManager.Core.Catalog;
 using ImageManager.Core.Models;
 using System.Diagnostics;
 

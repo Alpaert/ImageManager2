@@ -1,4 +1,4 @@
-using ImageManager.App.Services;
+using ImageManager.Core.Catalog;
 using ImageManager.Core.Models;
 using Xunit;
 

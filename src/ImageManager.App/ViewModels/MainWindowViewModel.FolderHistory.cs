@@ -1,5 +1,6 @@
 using ImageManager.App.Models;
 using ImageManager.Common.Constants;
+using ImageManager.Core.Catalog;
 
 namespace ImageManager.App.ViewModels;
 
