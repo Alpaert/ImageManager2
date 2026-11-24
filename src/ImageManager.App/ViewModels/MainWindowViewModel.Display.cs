@@ -175,7 +175,13 @@ public partial class MainWindowViewModel
                 ContinuousImageItemSource = new ContinuousImageItemSource(
                     snapshot.Paths,
                     snapshot.Sizes,
-                    GetTagsForFile);
+                    GetTagsForFile,
+                    item =>
+                    {
+                        PopulateMediaIdentity(item);
+                        // Scrolling can recreate an item after its UI cache entry was evicted.
+                        item.IsSelected = IsFileSelected(item.FilePath);
+                    });
                 previousSource?.ClearCache();
                 return true;
             });
@@ -440,6 +446,8 @@ public partial class MainWindowViewModel
         _continuousRetainedRange = retainedRange;
         _continuousPrefetchRange = prefetchRange;
         _continuousPrefetchDirection = scrollDirection;
+        if (!visibleRange.IsEmpty)
+            UpdateVirtualContinuousPage(visibleRange.StartIndex);
 
         var cts = _continuousViewportThumbnailCts ??= new CancellationTokenSource();
         PublishContinuousThumbnailWindow(source, cts.Token);
@@ -491,6 +499,7 @@ public partial class MainWindowViewModel
             prefetch = prefetch.Reverse().ToArray();
 
         _pageManager.UpdateContinuousThumbnailWindow(visible, retained, prefetch, cancellationToken, forceRefresh);
+        _ = HydratePersonalRatingsAsync(visible.Concat(prefetch).Distinct().ToArray(), cancellationToken);
     }
 
     /// <summary>
@@ -506,6 +515,7 @@ public partial class MainWindowViewModel
             return Array.Empty<ImageViewItem>();
 
         return Images
+            .Concat(_pageManager.GetCachedItemsForRatings(paths))
             .Concat(ContinuousImageItemSource?.GetAllCachedItems() ?? Array.Empty<ImageViewItem>())
             .Where(item => paths.Contains(item.FilePath))
             .Distinct()
@@ -631,6 +641,7 @@ public partial class MainWindowViewModel
     {
         if (DisplayMode == ImageDisplayMode.Continuous)
         {
+            UpdateVirtualContinuousPage(preferredIndex);
             // The view supplies the actual viewport width, but every result-list
             // refresh must request a rebuild, not just a display-mode change.
             if (ContinuousDisplayRefreshRequested is { } refresh)
@@ -650,6 +661,17 @@ public partial class MainWindowViewModel
             default:
                 throw new ArgumentOutOfRangeException(nameof(DisplayMode), DisplayMode, null);
         }
+    }
+
+    private void UpdateVirtualContinuousPage(int index)
+    {
+        if (!IsVirtualLocation || IsShowingSearchResult || ActiveFileList.Count == 0) return;
+        var page = Math.Clamp(index, 0, ActiveFileList.Count - 1) / _pageManager.PageSize;
+        var wasNavigating = _isNavigating;
+        _isNavigating = true;
+        try { CurrentPage = page; }
+        finally { _isNavigating = wasNavigating; }
+        RememberVirtualPage(page);
     }
 
     /// <summary>
@@ -763,10 +785,23 @@ partial void OnCornerRadiusDipChanged(double value)
 
     partial void OnShowAllSubfoldersChanged(bool value)
     {
-        if (value) SearchScope = 1; // auto-switch to recursive
         NotifyWorkspaceCounts();
         OnPropertyChanged(nameof(IsSortScopeEnabled));
+        if (IsVirtualLocation)
+        {
+            _ = RefreshVirtualLocationAsync(preserveState: false);
+            return;
+        }
         if (string.IsNullOrEmpty(CurrentFolder)) return;
+        AbandonRegionSearchSession();
+        _folderRatingFilter = null;
+        _searchRatingFilter = null;
+        _searchScopeSnapshot = null;
+        ResetTagSuggestionContext();
+        _tagSearch.ClearSearchResults();
+        IsShowingSearchResult = false;
+        _similarityScores.Clear();
+        _similarityMatchKinds.Clear();
         var requestVersion = BeginFolderViewRequest();
         var folderWorkToken = BeginFolderWorkScope(CurrentFolder);
         var folder = CurrentFolder;

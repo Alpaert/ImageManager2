@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.VisualTree;
+using ImageManager.App.Models;
 
 namespace ImageManager.App.Controls;
 
@@ -34,6 +35,9 @@ public sealed class ResponsiveFolderGridPanel : VirtualizingPanel
     public double ItemSpacing { get => GetValue(ItemSpacingProperty); set => SetValue(ItemSpacingProperty, value); }
     public double ItemAspectRatio { get => GetValue(ItemAspectRatioProperty); set => SetValue(ItemAspectRatioProperty, value); }
     public double ViewportBuffer { get => GetValue(ViewportBufferProperty); set => SetValue(ViewportBufferProperty, value); }
+    public ImageDisplayRange CurrentVisibleRange { get; private set; }
+    public ImageDisplayRange CurrentRetainedRange { get; private set; }
+    public event EventHandler? ViewportRangeChanged;
     public static void SetItemWidth(Control element, double value) => element.SetValue(ItemWidthProperty, value);
     public static double GetItemWidth(Control element) => element.GetValue(ItemWidthProperty);
 
@@ -99,12 +103,31 @@ public sealed class ResponsiveFolderGridPanel : VirtualizingPanel
         var stride = _layout.ItemHeight + _layout.Spacing;
         var rows = (Items.Count + _layout.Columns - 1) / _layout.Columns;
         var buffer = Math.Max(0, ViewportBuffer);
-        var firstRow = Math.Max(0, (int)Math.Floor((viewport.Y - buffer) / stride));
-        var lastRow = Math.Min(rows - 1, (int)Math.Floor((viewport.Bottom + buffer) / stride));
-        var first = firstRow * _layout.Columns;
-        var end = Math.Min(Items.Count, (lastRow + 1) * _layout.Columns);
+        var visibleRange = CalculateRangeForBounds(viewport.Y, viewport.Bottom, stride, rows);
+        var retainedRange = CalculateRangeForBounds(viewport.Y - buffer, viewport.Bottom + buffer, stride, rows);
+        var first = retainedRange.StartIndex;
+        var end = retainedRange.EndExclusive;
         foreach (var index in _realized.Keys.Where(index => index < first || index >= end).ToArray()) Unrealize(index);
         for (var index = first; index < end; index++) if (!_realized.ContainsKey(index)) Realize(index);
+        UpdateViewportRanges(visibleRange, retainedRange);
+    }
+    private ImageDisplayRange CalculateRangeForBounds(double top, double bottom, double stride, int rows)
+    {
+        if (Items.Count == 0 || rows <= 0 || stride <= 0 || bottom <= 0) return default;
+        var firstRow = Math.Max(0, (int)Math.Floor(top / stride));
+        if (firstRow >= rows) return default;
+        var lastRow = Math.Min(rows - 1, (int)Math.Floor(bottom / stride));
+        if (lastRow < firstRow) return default;
+        var first = firstRow * _layout.Columns;
+        var end = Math.Min(Items.Count, (lastRow + 1) * _layout.Columns);
+        return end > first ? new ImageDisplayRange(first, end - first) : default;
+    }
+    private void UpdateViewportRanges(ImageDisplayRange visibleRange, ImageDisplayRange retainedRange)
+    {
+        if (visibleRange == CurrentVisibleRange && retainedRange == CurrentRetainedRange) return;
+        CurrentVisibleRange = visibleRange;
+        CurrentRetainedRange = retainedRange;
+        ViewportRangeChanged?.Invoke(this, EventArgs.Empty);
     }
     private void Realize(int index)
     {
@@ -124,7 +147,11 @@ public sealed class ResponsiveFolderGridPanel : VirtualizingPanel
         generator.ClearItemContainer(item.Control); if (item.RecycleKey is null) return;
         if (!_recycled.TryGetValue(item.RecycleKey, out var pool)) _recycled.Add(item.RecycleKey, pool = new Stack<Control>()); pool.Push(item.Control);
     }
-    private void ClearRealized() { foreach (var index in _realized.Keys.ToArray()) Unrealize(index); }
+    private void ClearRealized()
+    {
+        foreach (var index in _realized.Keys.ToArray()) Unrealize(index);
+        UpdateViewportRanges(default, default);
+    }
     private Layout CalculateLayout(double availableWidth)
     {
         var width = double.IsFinite(availableWidth) && availableWidth >= 0 ? availableWidth : Math.Max(Bounds.Width, MinItemWidth);

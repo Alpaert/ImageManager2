@@ -19,8 +19,10 @@ public sealed record DisplayFilterOptions(
     string? TypeId = null,
     MediaOrientation Orientation = MediaOrientation.All,
     bool IncludeUnknownDimensions = true,
-    ContentRatingFilter ContentRatings = ContentRatingFilter.All)
+    ContentRatingFilter ContentRatings = ContentRatingFilter.All,
+    int? PersonalRatingGreaterThan = null)
 {
     public bool IncludesAllContentRatings => ContentRatings == ContentRatingFilter.All;
-    public bool IsActive => TypeId != null || Orientation != MediaOrientation.All || !IncludesAllContentRatings;
+    public bool IsActive => TypeId != null || Orientation != MediaOrientation.All ||
+        !IncludesAllContentRatings || PersonalRatingGreaterThan.HasValue;
 }

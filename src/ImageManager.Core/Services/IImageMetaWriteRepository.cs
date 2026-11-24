@@ -4,6 +4,13 @@ namespace ImageManager.Core.Services;
 
 public interface IImageMetaWriteRepository
 {
+    Task<int> PublishAutoTagResultsAsync(IReadOnlyList<AutoTagPublication> items, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Revision-checked inference publication is not supported by this repository.");
+    Task SetPersonalRatingAsync(string filePath, int? rating, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Personal rating writes are not supported by this repository.");
+    Task SetUnratedPersonalRatingsAsync(IReadOnlyCollection<string> filePaths, int rating,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Personal rating writes are not supported by this repository.");
     Task<long> UpsertAsync(ImageMeta meta);
     Task BulkUpsertAsync(List<ImageMeta> metas);
     Task<int> DeleteAsync(long id);

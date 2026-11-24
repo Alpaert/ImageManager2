@@ -19,6 +19,7 @@
                         <CheckBox Content="显示文件名" IsChecked="{Binding ShowFileName}"/>
                         <CheckBox Content="显示 Tag" IsChecked="{Binding ShowTags}"/>
                         <CheckBox Content="显示横图/竖图" IsChecked="{Binding ShowOrientation}"/>
+                        <CheckBox Content="显示评分" IsChecked="{Binding ShowRating}"/>
 
                         <Border Height="1" Background="{DynamicResource CtrlBorderBrush}" Margin="0,4"/>
 

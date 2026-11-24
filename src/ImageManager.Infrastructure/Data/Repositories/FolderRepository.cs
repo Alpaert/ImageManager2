@@ -79,6 +79,7 @@ public class FolderRepository : IFolderRepository
 
     public async Task RelocateFolderAsync(long folderId, string newFolderPath)
     {
+        using var writer = await MetadataWriteCoordinator.EnterAsync(_dbFactory);
         using var conn = _dbFactory.CreateConnection();
         using var txn = conn.BeginTransaction();
 

@@ -12,9 +12,10 @@ using ImageManager.App.ViewModels;
 
 namespace ImageManager.App.Controls;
 
-public sealed class BreadcrumbNavigationEventArgs(string path) : EventArgs
+public sealed class BreadcrumbNavigationEventArgs(string path, long? virtualFolderId = null) : EventArgs
 {
     public string Path { get; } = path;
+    public long? VirtualFolderId { get; } = virtualFolderId;
 }
 
 public sealed class ResponsiveBreadcrumbBar : Panel
@@ -203,7 +204,8 @@ public sealed class ResponsiveBreadcrumbBar : Panel
             button.DataContext = node;
             button.Content = label;
             button.Click += Navigate;
-            ToolTip.SetTip(button, node.Path);
+            var tooltip = node.VirtualFolderId.HasValue ? node.DisplayName : node.Path;
+            ToolTip.SetTip(button, tooltip);
             button.Bind(Button.ForegroundProperty, button.GetResourceObservable(current ? "WorkspaceTextBrush" : "WorkspaceMutedBrush"));
             if (current)
                 button.FontWeight = FontWeight.Medium;
@@ -213,7 +215,7 @@ public sealed class ResponsiveBreadcrumbBar : Panel
             var menuItem = new MenuItem { DataContext = node, HeaderTemplate = MenuHeaderTemplate };
             menuItem.Classes.Add("breadcrumb-menu-item");
             menuItem.Click += Navigate;
-            ToolTip.SetTip(menuItem, node.Path);
+            ToolTip.SetTip(menuItem, tooltip);
             var menuBinding = menuItem.Bind(MenuItem.HeaderProperty, CreateNameBinding(node));
 
             _crumbs.Add(new Crumb(button, slot, separator, label, menuItem, labelBinding, menuBinding));
@@ -252,7 +254,7 @@ public sealed class ResponsiveBreadcrumbBar : Panel
         if (sender is Control { DataContext: FolderTreeNode node })
         {
             _menu.Hide();
-            NavigateRequested?.Invoke(this, new BreadcrumbNavigationEventArgs(node.Path));
+            NavigateRequested?.Invoke(this, new BreadcrumbNavigationEventArgs(node.Path, node.VirtualFolderId));
         }
     }
 

@@ -45,6 +45,8 @@ public partial class App : Application
         catch (Exception ex) { AppLogger.Warn($"Release PixAI session failed: {ex.Message}"); }
         try { Services.GetService<SscdEmbeddingService>()?.ReleaseSession(); }
         catch (Exception ex) { AppLogger.Warn($"Release SSCD session failed: {ex.Message}"); }
+        try { Services.GetService<IKaloscopeArtistService>()?.ReleaseSession(); }
+        catch (Exception ex) { AppLogger.Warn($"Release Kaloscope session failed: {ex.Message}"); }
         AppLogger.Memory("App.ReleaseInferenceSessions");
     }
 
@@ -57,6 +59,8 @@ public partial class App : Application
         catch (Exception ex) { AppLogger.Warn($"Video frame shutdown failed: {ex.Message}"); }
         try { (Services.GetService<IFolderDetailsService>() as IDisposable)?.Dispose(); }
         catch (Exception ex) { AppLogger.Warn($"Folder scan shutdown failed: {ex.Message}"); }
+        try { (Services.GetService<FolderTreeCacheService>() as IDisposable)?.Dispose(); }
+        catch (Exception ex) { AppLogger.Warn($"Folder tree cache shutdown failed: {ex.Message}"); }
     }
 
     internal static ServiceProvider ConfigureServices(string cacheDir)
@@ -121,10 +125,13 @@ public partial class App : Application
         services.AddSingleton<ITagRepository, TagRepository>();
         services.AddSingleton<ITagMappingRepository, TagMappingRepository>();
         services.AddSingleton<IFolderRepository, FolderRepository>();
+        services.AddSingleton<IVirtualFolderRepository, VirtualFolderRepository>();
         services.AddSingleton<ISettingsRepository, SettingsRepository>();
         services.AddSingleton<ICharacterTagSuppressionRepository, CharacterTagSuppressionRepository>();
+        services.AddSingleton<IArtistTagSuppressionRepository, ArtistTagSuppressionRepository>();
         services.AddSingleton<ImageEmbeddingRepository>();
         services.AddSingleton<IImageEmbeddingRepository>(sp => sp.GetRequiredService<ImageEmbeddingRepository>());
+        services.AddSingleton<IRecognitionLibraryRepository, RecognitionLibraryRepository>();
 
         services.AddSingleton<IHashService, HashService>();
         services.AddSingleton(new ChineseClipService(cacheDir));
@@ -159,7 +166,10 @@ public partial class App : Application
         services.AddSingleton<IThumbnailCacheService>(sp => sp.GetRequiredService<ThumbnailCacheService>());
         services.AddSingleton<IMediaPreviewService>(sp => sp.GetRequiredService<ThumbnailCacheService>());
         services.AddSingleton<IFolderDetailsService, FolderDetailsService>();
+        services.AddSingleton(new FolderTreeCacheService(cacheDir));
+        services.AddSingleton<IFolderTreeCacheService>(sp => sp.GetRequiredService<FolderTreeCacheService>());
         services.AddSingleton<IMediaMoveService, MediaMoveService>();
+        services.AddSingleton<IMediaRelinkService, MediaRelinkService>();
         services.AddSingleton<IMediaThumbnailPrewarmService, MediaThumbnailPrewarmService>();
 
         // Existing WD service
@@ -167,12 +177,20 @@ public partial class App : Application
         services.AddSingleton<IAutoTagService>(sp => sp.GetRequiredService<OnnxTagService>());
 
         // ==================== Ensemble Tag Services ====================
-        services.AddSingleton<ChineseTagLibrary>();
+        var chineseLib = new ChineseTagLibrary();
+        services.AddSingleton(chineseLib);
         services.AddSingleton<IChineseTagLibrary>(sp => sp.GetRequiredService<ChineseTagLibrary>());
-        services.AddSingleton<ArtistEmbeddingStore>();
+        var artistStore = new ArtistEmbeddingStore(KaloscopeArtistConstants.EmbeddingDim);
+        LoadArtistStoreBestEffort(artistStore, chineseLib, modelsRoot);
+        services.AddSingleton(artistStore);
         services.AddSingleton<IArtistEmbeddingStore>(sp => sp.GetRequiredService<ArtistEmbeddingStore>());
-        services.AddSingleton<CharacterEmbeddingStore>();
+        var characterStore = new CharacterEmbeddingStore();
+        LoadCharacterStoreBestEffort(characterStore, modelsRoot);
+        services.AddSingleton(characterStore);
         services.AddSingleton<ICharacterEmbeddingStore>(sp => sp.GetRequiredService<CharacterEmbeddingStore>());
+        services.AddSingleton(new KaloscopeArtistService(modelsRoot, AppContext.BaseDirectory));
+        services.AddSingleton<IKaloscopeArtistService>(sp => sp.GetRequiredService<KaloscopeArtistService>());
+        services.AddSingleton<IArtistMatchingService, ArtistMatchingService>();
         services.AddSingleton<PixaiTagService>();
         services.AddSingleton<IImageEmbeddingExtractor>(sp => sp.GetRequiredService<PixaiTagService>());
         services.AddSingleton<ICharacterMatchingService, CharacterMatchingService>();
@@ -200,6 +218,61 @@ public partial class App : Application
         services.AddSingleton<MainWindowViewModel>();
 
         return services.BuildServiceProvider();
+    }
+
+    private static void LoadArtistStoreBestEffort(
+        ArtistEmbeddingStore store,
+        ChineseTagLibrary chineseLib,
+        string modelsRoot)
+    {
+        try
+        {
+            var storeDir = System.IO.Path.Combine(modelsRoot, "artist_store");
+            var legacyPath = System.IO.Path.Combine(modelsRoot, "artist_embeddings.bin");
+            if (Directory.Exists(storeDir))
+                store.LoadVersioned(storeDir);
+            if (store.Count == 0 && File.Exists(legacyPath))
+                store.Load(legacyPath);
+
+            var versionId = store.CurrentSnapshot.VersionId;
+            var versionNamesPath = !string.IsNullOrWhiteSpace(versionId) &&
+                                   !string.Equals(versionId, "empty", StringComparison.OrdinalIgnoreCase)
+                ? System.IO.Path.Combine(storeDir, versionId, "artist_names.txt")
+                : null;
+            var fallbackNamesPath = System.IO.Path.Combine(modelsRoot, "artist_names.txt");
+
+            var namesPath = versionNamesPath != null && File.Exists(versionNamesPath)
+                ? versionNamesPath
+                : File.Exists(fallbackNamesPath)
+                    ? fallbackNamesPath
+                    : null;
+
+            if (namesPath != null)
+                chineseLib.LoadArtistNames(namesPath);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"Startup artist store preload skipped: {ex.Message}");
+        }
+    }
+
+    private static void LoadCharacterStoreBestEffort(
+        CharacterEmbeddingStore store,
+        string modelsRoot)
+    {
+        try
+        {
+            var storeDir = System.IO.Path.Combine(modelsRoot, "character_store");
+            var legacyPath = System.IO.Path.Combine(modelsRoot, "character_embeddings.bin");
+            if (Directory.Exists(storeDir))
+                store.LoadVersioned(storeDir);
+            if (store.Count == 0 && File.Exists(legacyPath))
+                store.Load(legacyPath);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"Startup character store preload skipped: {ex.Message}");
+        }
     }
 
     public override void Initialize()

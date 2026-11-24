@@ -26,6 +26,42 @@ public partial class MemorySettingViewModel : ViewModelBase
     // --- 单模型设置 ---
     [ObservableProperty] private double _singleModelMinConfidence = 0.15;
 
+    // --- 画师识别设置 (Kaloscope 3.0) ---
+    private static readonly int[] KaloscopeBatchSizeValues = [1, 2, 4, 8];
+    private static readonly int[] KaloscopeGpuMemLimitMbValues = [1024, 1536, 2048, 3072];
+
+    [ObservableProperty] private bool _enableKaloscopeAutoTagIntegration = true;
+    [ObservableProperty] private double _kaloscopeArtistSimilarityThreshold = 0.62;
+    [ObservableProperty] private double _kaloscopeArtistMarginThreshold = 0.05;
+    [ObservableProperty] private bool _kaloscopeEnableBuiltInFallback = true;
+    [ObservableProperty] private double _kaloscopeBuiltInProbThreshold = 0.50;
+    [ObservableProperty] private int _kaloscopeBatchSize = 4;
+    [ObservableProperty] private int _kaloscopeGpuMemLimitMb = 2048;
+    [ObservableProperty] private bool _kaloscopeAutoReleaseSessionOnIdle = true;
+
+    public IReadOnlyList<int> KaloscopeBatchSizeOptions => KaloscopeBatchSizeValues;
+    public IReadOnlyList<int> KaloscopeGpuMemLimitMbOptions => KaloscopeGpuMemLimitMbValues;
+
+    public int SelectedKaloscopeBatchIndex
+    {
+        get => FindClosestOptionIndex(KaloscopeBatchSizeValues, KaloscopeBatchSize, defaultIndex: 2);
+        set
+        {
+            if (value >= 0 && value < KaloscopeBatchSizeValues.Length)
+                KaloscopeBatchSize = KaloscopeBatchSizeValues[value];
+        }
+    }
+
+    public int SelectedKaloscopeGpuMemLimitIndex
+    {
+        get => FindClosestOptionIndex(KaloscopeGpuMemLimitMbValues, KaloscopeGpuMemLimitMb, defaultIndex: 2);
+        set
+        {
+            if (value >= 0 && value < KaloscopeGpuMemLimitMbValues.Length)
+                KaloscopeGpuMemLimitMb = KaloscopeGpuMemLimitMbValues[value];
+        }
+    }
+
     public Func<bool, Task<bool>>? OnSave { get; set; }
     public Func<string, long>? GetDiskUsage { get; set; }
 
@@ -39,11 +75,20 @@ public partial class MemorySettingViewModel : ViewModelBase
         bool enableCharacterRecognition, double characterMatchThreshold, int characterMaxMatches,
         double singleModelMinConfidence,
         Func<string, long>? getDiskUsage,
-        Func<bool, Task<bool>>? onSave)
+        Func<bool, Task<bool>>? onSave,
+        bool enableKaloscopeAutoTagIntegration = true,
+        double kaloscopeArtistSimilarityThreshold = 0.62,
+        double kaloscopeArtistMarginThreshold = 0.05,
+        bool kaloscopeEnableBuiltInFallback = true,
+        double kaloscopeBuiltInProbThreshold = 0.50,
+        int kaloscopeBatchSize = 4,
+        int kaloscopeGpuMemLimitMb = 2048,
+        bool kaloscopeAutoReleaseSessionOnIdle = true)
     {
         _cachePath = cachePath;
         _deepSeekApiKey = deepSeekApiKey ?? string.Empty;
         _tagMode = tagMode;
+        _tagModeHint = GetTagModeHint(tagMode);
         _ensembleMaxTags = ensembleMaxTags > 0 ? ensembleMaxTags : 75;
         _pixaiMinConfidence = pixaiMinConfidence > 0 ? pixaiMinConfidence : 0.30;
         _artistMatchThreshold = artistMatchThreshold > 0 ? artistMatchThreshold : 0.35;
@@ -51,9 +96,54 @@ public partial class MemorySettingViewModel : ViewModelBase
         _characterMatchThreshold = characterMatchThreshold > 0 ? characterMatchThreshold : 0.35;
         _characterMaxMatches = Math.Clamp(characterMaxMatches > 0 ? characterMaxMatches : 1, 1, 5);
         _singleModelMinConfidence = singleModelMinConfidence > 0 ? singleModelMinConfidence : 0.15;
+        _enableKaloscopeAutoTagIntegration = enableKaloscopeAutoTagIntegration;
+        _kaloscopeArtistSimilarityThreshold = kaloscopeArtistSimilarityThreshold > 0
+            ? Math.Clamp(kaloscopeArtistSimilarityThreshold, 0.30, 0.90)
+            : 0.62;
+        _kaloscopeArtistMarginThreshold = Math.Clamp(kaloscopeArtistMarginThreshold, 0.00, 0.25);
+        _kaloscopeEnableBuiltInFallback = kaloscopeEnableBuiltInFallback;
+        _kaloscopeBuiltInProbThreshold = kaloscopeBuiltInProbThreshold > 0
+            ? Math.Clamp(kaloscopeBuiltInProbThreshold, 0.10, 0.95)
+            : 0.50;
+        _kaloscopeBatchSize = NormalizeOption(KaloscopeBatchSizeValues, kaloscopeBatchSize, defaultValue: 4);
+        _kaloscopeGpuMemLimitMb = NormalizeOption(KaloscopeGpuMemLimitMbValues, kaloscopeGpuMemLimitMb, defaultValue: 2048);
+        _kaloscopeAutoReleaseSessionOnIdle = kaloscopeAutoReleaseSessionOnIdle;
         _originalCachePath = cachePath;
         GetDiskUsage = getDiskUsage;
         OnSave = onSave;
+    }
+
+    partial void OnKaloscopeBatchSizeChanged(int value)
+    {
+        OnPropertyChanged(nameof(SelectedKaloscopeBatchIndex));
+    }
+
+    partial void OnKaloscopeGpuMemLimitMbChanged(int value)
+    {
+        OnPropertyChanged(nameof(SelectedKaloscopeGpuMemLimitIndex));
+    }
+
+    private static int NormalizeOption(int[] options, int value, int defaultValue)
+    {
+        if (value <= 0) return defaultValue;
+        return options[FindClosestOptionIndex(options, value, defaultIndex: 0)];
+    }
+
+    private static int FindClosestOptionIndex(int[] options, int value, int defaultIndex)
+    {
+        if (value <= 0) return defaultIndex;
+        int bestIndex = defaultIndex;
+        int bestDiff = int.MaxValue;
+        for (int i = 0; i < options.Length; i++)
+        {
+            int diff = Math.Abs(options[i] - value);
+            if (diff < bestDiff)
+            {
+                bestDiff = diff;
+                bestIndex = i;
+            }
+        }
+        return bestIndex;
     }
 
     public bool IsSingleModelMode => TagMode == 0;
@@ -63,10 +153,12 @@ public partial class MemorySettingViewModel : ViewModelBase
     {
         OnPropertyChanged(nameof(IsSingleModelMode));
         OnPropertyChanged(nameof(IsEnsembleMode));
-        TagModeHint = value == 0
-            ? "单模型：仅 PixAI 打标（特征+角色），无 Rating 分级，无画师识别"
-            : "双模型流水线：WD 负责 Rating 分级 + PixAI 负责打标（特征+角色）+ 嵌入匹配画师";
+        TagModeHint = GetTagModeHint(value);
     }
+
+    private static string GetTagModeHint(int mode) => mode == 0
+        ? "单模型：仅 PixAI 打标（特征+角色），无 Rating 分级；画师识别由下方 Kaloscope 3.0 负责"
+        : "双模型流水线：WD 负责 Rating 分级 + PixAI 负责打标（特征+角色）；画师识别由下方 Kaloscope 3.0 负责";
 
     public async Task RefreshDiskUsageHintAsync()
     {

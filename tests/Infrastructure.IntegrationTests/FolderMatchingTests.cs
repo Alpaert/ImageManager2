@@ -555,8 +555,8 @@ public sealed class FolderMatchingTests : IAsyncLifetime
 
         var embedding = new float[] { 0.1f, 0.2f, 0.3f, 0.4f };
         await _embeddingRepo.UpsertBatchAsync([
-            (targetId, "hash1", embedding),
-            (decoyId, "hash2", embedding)
+            new(targetId, "hash1", embedding),
+            new(decoyId, "hash2", embedding)
         ], "testModel", "v1");
 
         var records = await _embeddingRepo.GetByFolderPrefixAsync(targetDir, "testModel", "v1");

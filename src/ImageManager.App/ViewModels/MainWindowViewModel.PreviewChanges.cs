@@ -77,16 +77,18 @@ public partial class MainWindowViewModel
                     item.HasNoPreview = false;
                 }
                 if (DetailsPane.IsFolder && DetailsPane.CurrentPath is { } folder)
-                    RefreshFolderDetails(folder);
+                    RefreshFolderDetails(folder, reselectCover: false);
                 else RefreshDetailsForFiles(targets, reloadThumbnail: true);
                 _pageManager.LoadThumbnailsForItems(items);
-                foreach (var card in FolderItems)
+                var range = GetEffectiveFolderViewportRange();
+                for (var i = range.StartIndex; i < range.EndExclusive && i < FolderItems.Count; i++)
                 {
+                    var card = FolderItems[i];
                     if (card.CoverMediaPath is not { } cover || !targets.Contains(cover)) continue;
-                    card.ThumbnailData = null;
                     _ = LoadFolderCardThumbnailAsync(card, CurrentFolder,
                         Volatile.Read(ref _folderThumbnailRequestVersion), _folderThumbnailDecodeWidth, CurrentFolderWorkToken);
                 }
+                _ = RefreshKnownFolderCoversAsync();
             });
         });
     }

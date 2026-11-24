@@ -29,7 +29,7 @@ public sealed class DatabaseInitializerMigrationTests : IDisposable
     }
 
     [Fact]
-    public void Initialize_FreshDatabase_CreatesAllTablesAndSetsVersionTo1()
+    public void Initialize_FreshDatabase_CreatesAllTablesAndSetsVersionTo5()
     {
         using var conn = new SqliteConnection($"Data Source={_dbPath}");
         conn.Open();
@@ -37,9 +37,9 @@ public sealed class DatabaseInitializerMigrationTests : IDisposable
         // Act
         DatabaseInitializer.Initialize(conn);
 
-        // Assert: user_version is 1
+        // Assert: latest schema version.
         var version = conn.ExecuteScalar<int>("PRAGMA user_version;");
-        Assert.Equal(1, version);
+        Assert.Equal(5, version);
 
         // Tables created
         var tables = conn.Query<string>("SELECT name FROM sqlite_master WHERE type='table'").ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -53,7 +53,12 @@ public sealed class DatabaseInitializerMigrationTests : IDisposable
         Assert.Contains("AutoTagState", tables);
         Assert.Contains("ImageEmbedding", tables);
         Assert.Contains("SuppressedCharacterTag", tables);
+        Assert.Contains("SuppressedArtistTag", tables);
         Assert.Contains("MediaMoveJournal", tables);
+        Assert.Contains("RecognitionLibraryEntry", tables);
+        Assert.Contains("RecognitionLibraryFolder", tables);
+        Assert.Contains("RecognitionLibraryImageLink", tables);
+        Assert.Contains("RecognitionLibraryCollectionLink", tables);
     }
 
     [Fact]
@@ -108,9 +113,9 @@ public sealed class DatabaseInitializerMigrationTests : IDisposable
         // Act: Initialize triggers RunMigrations and BackfillSystemRatings
         DatabaseInitializer.Initialize(conn);
 
-        // Assert: Version updated to 1
+        // Assert: Version updated to 5
         var version = conn.ExecuteScalar<int>("PRAGMA user_version;");
-        Assert.Equal(1, version);
+        Assert.Equal(5, version);
 
         // Columns added to ImageMeta
         var columns = conn.Query<string>("SELECT name FROM pragma_table_info('ImageMeta')").ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -248,13 +253,244 @@ public sealed class DatabaseInitializerMigrationTests : IDisposable
         // Act 2: Re-run initialization
         DatabaseInitializer.Initialize(conn2);
 
-        // Assert: Now version is 1 and system rating was backfilled
+        // Assert: Now version is 5 and system rating was backfilled
         var versionAfterRecovery = conn2.ExecuteScalar<int>("PRAGMA user_version;");
-        Assert.Equal(1, versionAfterRecovery);
+        Assert.Equal(5, versionAfterRecovery);
 
         var recoveredRow = conn2.QuerySingle("SELECT FilePath, SystemRating FROM ImageMeta WHERE Id = 1");
         Assert.Equal(@"C:\legacy\fail_test.png", (string)recoveredRow.FilePath);
         Assert.Equal(1, (int)recoveredRow.SystemRating);
+    }
+
+    [Fact]
+    public void Initialize_Version3Database_MigratesToVersion4AndCreatesRecognitionTables()
+    {
+        using var conn = new SqliteConnection($"Data Source={_dbPath}");
+        conn.Open();
+
+        conn.Execute("""
+            PRAGMA user_version = 3;
+
+            CREATE TABLE ImageMeta (
+                Id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                FilePath        TEXT NOT NULL UNIQUE,
+                FileHash        TEXT,
+                PerceptualHash  TEXT,
+                Width           INTEGER DEFAULT 0,
+                Height          INTEGER DEFAULT 0,
+                FileSize        INTEGER DEFAULT 0,
+                LastWriteTicks  INTEGER DEFAULT 0,
+                SourceRevision  INTEGER NOT NULL DEFAULT 0,
+                CreatedAt       TEXT NOT NULL DEFAULT (datetime('now')),
+                UpdatedAt       TEXT NOT NULL DEFAULT (datetime('now')),
+                FolderId        INTEGER,
+                SystemRating    INTEGER DEFAULT -1,
+                AutoTagStatus   INTEGER DEFAULT 0,
+                HashStatus      INTEGER DEFAULT 0,
+                Duration        REAL DEFAULT NULL,
+                ThumbnailTimestamp REAL DEFAULT NULL,
+                PersonalRating  INTEGER DEFAULT NULL
+            );
+
+            CREATE TABLE Tag (
+                Id   INTEGER PRIMARY KEY AUTOINCREMENT,
+                Name TEXT NOT NULL UNIQUE
+            );
+
+            CREATE TABLE ImageTag (
+                ImageMetaId INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
+                TagId       INTEGER NOT NULL REFERENCES Tag(Id) ON DELETE CASCADE,
+                Source      TEXT DEFAULT NULL,
+                PRIMARY KEY (ImageMetaId, TagId)
+            );
+
+            CREATE TABLE Folder (
+                Id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                Path          TEXT NOT NULL UNIQUE,
+                Alias         TEXT,
+                SortOrder     INTEGER DEFAULT 0,
+                LastPageIndex INTEGER DEFAULT 0,
+                IsArchived    INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE FavoriteTag (
+                Id   INTEGER PRIMARY KEY AUTOINCREMENT,
+                Name TEXT NOT NULL UNIQUE
+            );
+
+            CREATE TABLE AppSetting (
+                Key   TEXT PRIMARY KEY,
+                Value TEXT
+            );
+
+            CREATE TABLE TagMapping (
+                Id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                EnglishName TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                ChineseName TEXT NOT NULL,
+                ConfirmedAt TEXT NOT NULL DEFAULT (datetime('now')),
+                UpdatedAt   TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE AutoTagState (
+                FolderId      INTEGER PRIMARY KEY,
+                Status        TEXT NOT NULL DEFAULT 'Pending',
+                TotalFiles    INTEGER DEFAULT 0,
+                Processed     INTEGER DEFAULT 0,
+                LastFileCount INTEGER DEFAULT 0,
+                StartedAt     TEXT,
+                CompletedAt   TEXT,
+                ErrorMsg      TEXT
+            );
+
+            CREATE TABLE ImageEmbedding (
+                ImageMetaId          INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
+                ModelKey             TEXT NOT NULL,
+                ModelVersion         TEXT NOT NULL,
+                EmbeddingDim         INTEGER NOT NULL,
+                EmbeddingBlob        BLOB NOT NULL,
+                FileHash             TEXT,
+                SourceFileSize       INTEGER,
+                SourceLastWriteTicks INTEGER,
+                UpdatedAt            TEXT NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (ImageMetaId, ModelKey, ModelVersion)
+            );
+
+            CREATE TABLE ImageArtistPrediction (
+                ImageMetaId          INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
+                ModelVersion         TEXT NOT NULL,
+                Top1ClassId          INTEGER NOT NULL,
+                Top1Prob             REAL NOT NULL,
+                FileHash             TEXT,
+                SourceFileSize       INTEGER,
+                SourceLastWriteTicks INTEGER,
+                UpdatedAt            TEXT NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (ImageMetaId, ModelVersion)
+            );
+
+            CREATE TABLE SuppressedCharacterTag (
+                ImageMetaId INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
+                TagName     TEXT NOT NULL COLLATE NOCASE,
+                CreatedAt   TEXT NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (ImageMetaId, TagName)
+            );
+
+            CREATE TABLE MediaMoveJournal (
+                Id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                OperationId    TEXT NOT NULL,
+                ItemType       TEXT NOT NULL,
+                SourcePath     TEXT NOT NULL,
+                TargetPath     TEXT NOT NULL,
+                TargetFolderId INTEGER,
+                State          TEXT NOT NULL,
+                ErrorMessage   TEXT,
+                CreatedAt      TEXT NOT NULL DEFAULT (datetime('now')),
+                UpdatedAt      TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE VirtualFolder (
+                Id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                ParentId      INTEGER NULL REFERENCES VirtualFolder(Id) ON DELETE CASCADE,
+                Name          TEXT NOT NULL CHECK (length(trim(Name)) > 0),
+                SortOrder     INTEGER NOT NULL DEFAULT 0,
+                LastPageIndex INTEGER NOT NULL DEFAULT 0 CHECK (LastPageIndex >= 0)
+            );
+
+            CREATE TABLE VirtualFolderMember (
+                VirtualFolderId INTEGER NOT NULL REFERENCES VirtualFolder(Id) ON DELETE CASCADE,
+                ImageMetaId     INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE RESTRICT,
+                PRIMARY KEY (VirtualFolderId, ImageMetaId)
+            );
+
+            INSERT INTO ImageMeta (Id, FilePath, SystemRating) VALUES (1, 'C:\v3\sample.jpg', 0);
+            INSERT INTO VirtualFolder (Id, Name) VALUES (2, '佩丽卡');
+            INSERT INTO VirtualFolderMember (VirtualFolderId, ImageMetaId) VALUES (2, 1);
+            """);
+
+        DatabaseInitializer.Initialize(conn);
+
+        Assert.Equal(5, conn.ExecuteScalar<int>("PRAGMA user_version;"));
+
+        var tables = conn.Query<string>("SELECT name FROM sqlite_master WHERE type='table'")
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("RecognitionLibraryEntry", tables);
+        Assert.Contains("RecognitionLibraryFolder", tables);
+        Assert.Contains("RecognitionLibraryImageLink", tables);
+        Assert.Contains("RecognitionLibraryCollectionLink", tables);
+        Assert.Contains("SuppressedArtistTag", tables);
+
+        var indexes = conn.Query<string>("SELECT name FROM sqlite_master WHERE type='index'")
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("idx_recog_entry_target", indexes);
+        Assert.Contains("idx_recog_folder_entry", indexes);
+        Assert.Contains("idx_recog_imglink_media", indexes);
+        Assert.Contains("idx_recog_collink_vf", indexes);
+        Assert.Contains("idx_suppressedartisttag_image", indexes);
+
+        Assert.Equal(@"C:\v3\sample.jpg", conn.QuerySingle<string>("SELECT FilePath FROM ImageMeta WHERE Id = 1"));
+        Assert.Equal("佩丽卡", conn.QuerySingle<string>("SELECT Name FROM VirtualFolder WHERE Id = 2"));
+    }
+
+    [Fact]
+    public void Initialize_Version4Database_MigratesToVersion5AndCreatesSuppressedArtistTagTable()
+    {
+        using var conn = new SqliteConnection($"Data Source={_dbPath}");
+        conn.Open();
+
+        conn.Execute("""
+            PRAGMA user_version = 4;
+
+            CREATE TABLE ImageMeta (
+                Id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                FilePath        TEXT NOT NULL UNIQUE,
+                FileHash        TEXT,
+                PerceptualHash  TEXT,
+                Width           INTEGER DEFAULT 0,
+                Height          INTEGER DEFAULT 0,
+                FileSize        INTEGER DEFAULT 0,
+                LastWriteTicks  INTEGER DEFAULT 0,
+                SourceRevision  INTEGER NOT NULL DEFAULT 0,
+                CreatedAt       TEXT NOT NULL DEFAULT (datetime('now')),
+                UpdatedAt       TEXT NOT NULL DEFAULT (datetime('now')),
+                SystemRating    INTEGER DEFAULT -1,
+                PersonalRating  INTEGER DEFAULT NULL
+            );
+
+            CREATE TABLE Tag (Id INTEGER PRIMARY KEY AUTOINCREMENT, Name TEXT NOT NULL UNIQUE);
+            CREATE TABLE ImageTag (ImageMetaId INTEGER NOT NULL, TagId INTEGER NOT NULL, Source TEXT DEFAULT NULL, PRIMARY KEY (ImageMetaId, TagId));
+            CREATE TABLE Folder (Id INTEGER PRIMARY KEY AUTOINCREMENT, Path TEXT NOT NULL UNIQUE, Alias TEXT, SortOrder INTEGER DEFAULT 0, LastPageIndex INTEGER DEFAULT 0, IsArchived INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE FavoriteTag (Name TEXT PRIMARY KEY);
+            CREATE TABLE AppSetting (Key TEXT PRIMARY KEY, Value TEXT);
+            CREATE TABLE TagMapping (Id INTEGER PRIMARY KEY AUTOINCREMENT, EnglishName TEXT NOT NULL UNIQUE, ChineseName TEXT NOT NULL, ConfirmedAt TEXT NOT NULL, UpdatedAt TEXT NOT NULL);
+            CREATE TABLE AutoTagState (FolderId INTEGER PRIMARY KEY, Status TEXT NOT NULL, TotalFiles INTEGER DEFAULT 0, Processed INTEGER DEFAULT 0, LastFileCount INTEGER DEFAULT 0, ErrorMsg TEXT, UpdatedAt TEXT NOT NULL);
+            CREATE TABLE ImageEmbedding (ImageMetaId INTEGER NOT NULL, ModelKey TEXT NOT NULL, ModelVersion TEXT NOT NULL, EmbeddingDim INTEGER NOT NULL, EmbeddingBlob BLOB NOT NULL, FileHash TEXT, SourceFileSize INTEGER, SourceLastWriteTicks INTEGER, UpdatedAt TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (ImageMetaId, ModelKey, ModelVersion));
+            CREATE TABLE ImageArtistPrediction (ImageMetaId INTEGER NOT NULL, ModelVersion TEXT NOT NULL, Top1ClassId INTEGER NOT NULL, Top1Prob REAL NOT NULL, FileHash TEXT, SourceFileSize INTEGER, SourceLastWriteTicks INTEGER, UpdatedAt TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (ImageMetaId, ModelVersion));
+            CREATE TABLE SuppressedCharacterTag (ImageMetaId INTEGER NOT NULL, TagName TEXT NOT NULL COLLATE NOCASE, CreatedAt TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (ImageMetaId, TagName));
+            CREATE TABLE MediaMoveJournal (Id INTEGER PRIMARY KEY AUTOINCREMENT, OperationId TEXT NOT NULL, ItemType TEXT NOT NULL, SourcePath TEXT NOT NULL, TargetPath TEXT NOT NULL, TargetFolderId INTEGER, State TEXT NOT NULL, ErrorMessage TEXT, CreatedAt TEXT NOT NULL DEFAULT (datetime('now')), UpdatedAt TEXT NOT NULL DEFAULT (datetime('now')));
+            CREATE TABLE VirtualFolder (Id INTEGER PRIMARY KEY AUTOINCREMENT, ParentId INTEGER NULL, Name TEXT NOT NULL, SortOrder INTEGER NOT NULL DEFAULT 0, LastPageIndex INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE VirtualFolderMember (VirtualFolderId INTEGER NOT NULL, ImageMetaId INTEGER NOT NULL, PRIMARY KEY (VirtualFolderId, ImageMetaId));
+            CREATE TABLE RecognitionLibraryEntry (Id INTEGER PRIMARY KEY AUTOINCREMENT, Target TEXT NOT NULL, Name TEXT NOT NULL, IsBuilt INTEGER NOT NULL DEFAULT 0, BuiltSampleCount INTEGER NOT NULL DEFAULT 0, BuiltSignature TEXT, BuiltModelVersion TEXT, BuiltAtUtc TEXT, CreatedAt TEXT NOT NULL DEFAULT (datetime('now')), UpdatedAt TEXT NOT NULL DEFAULT (datetime('now')));
+            CREATE TABLE RecognitionLibraryFolder (Id INTEGER PRIMARY KEY AUTOINCREMENT, EntryId INTEGER NOT NULL, FolderPath TEXT NOT NULL, IncludeSubdirs INTEGER NOT NULL DEFAULT 0, CreatedAt TEXT NOT NULL DEFAULT (datetime('now')));
+            CREATE TABLE RecognitionLibraryImageLink (EntryId INTEGER NOT NULL, ImageMetaId INTEGER NOT NULL, CreatedAt TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (EntryId, ImageMetaId));
+            CREATE TABLE RecognitionLibraryCollectionLink (EntryId INTEGER NOT NULL, VirtualFolderId INTEGER NOT NULL, IncludeSubdirs INTEGER NOT NULL DEFAULT 1, CreatedAt TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (EntryId, VirtualFolderId));
+
+            INSERT INTO ImageMeta (Id, FilePath, SystemRating) VALUES (1, 'C:\v4\artist.jpg', 0);
+            INSERT INTO RecognitionLibraryEntry (Id, Target, Name, IsBuilt, BuiltSampleCount) VALUES (10, 'Artist', 'anon（画师）', 1, 50);
+            """);
+
+        DatabaseInitializer.Initialize(conn);
+
+        Assert.Equal(5, conn.ExecuteScalar<int>("PRAGMA user_version;"));
+
+        var tables = conn.Query<string>("SELECT name FROM sqlite_master WHERE type='table'")
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("SuppressedArtistTag", tables);
+
+        var indexes = conn.Query<string>("SELECT name FROM sqlite_master WHERE type='index'")
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("idx_suppressedartisttag_image", indexes);
+
+        Assert.Equal(@"C:\v4\artist.jpg", conn.QuerySingle<string>("SELECT FilePath FROM ImageMeta WHERE Id = 1"));
+        Assert.Equal("anon（画师）", conn.QuerySingle<string>("SELECT Name FROM RecognitionLibraryEntry WHERE Id = 10"));
     }
 
     [Fact]

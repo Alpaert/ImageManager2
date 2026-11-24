@@ -20,6 +20,30 @@ public sealed class DisplayFileFilterTests
     }
 
     [Fact]
+    public async Task PersonalRatingComposesWithOtherCriteriaAndPreservesSourceOrder()
+    {
+        var result = await DisplayFileFilter.ApplyAsync(
+            ["last.jpg", "equal.jpg", "missing.jpg", "unrated.jpg", "wrong-rating.jpg", "wrong-direction.jpg", "wrong-type.mp4", "first.jpg"],
+            new("image", MediaOrientation.Landscape, ContentRatings: ContentRatingFilter.General, PersonalRatingGreaterThan: 3),
+            (paths, _) => Task.FromResult(paths.ToDictionary(path => path,
+                path => path == "wrong-direction.jpg" ? (9, 16) : (16, 9))),
+            (paths, _) => Task.FromResult(paths.ToDictionary(path => path, path => path == "wrong-rating.jpg" ? 1 : 0)),
+            _ => throw new InvalidOperationException("image header should not be read"),
+            personalRatings: new Dictionary<string, int?>
+            {
+                ["last.jpg"] = 4,
+                ["first.jpg"] = 5,
+                ["equal.jpg"] = 3,
+                ["unrated.jpg"] = null,
+                ["wrong-rating.jpg"] = 5,
+                ["wrong-direction.jpg"] = 5,
+                ["wrong-type.mp4"] = 5
+            });
+
+        Assert.Equal(new[] { "last.jpg", "first.jpg" }, result.Files);
+    }
+
+    [Fact]
     public async Task OrientationFilterReportsUnknownDimensions()
     {
         var result = await DisplayFileFilter.ApplyAsync(

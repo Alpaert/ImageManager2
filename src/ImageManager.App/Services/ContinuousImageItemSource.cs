@@ -16,6 +16,7 @@ public sealed class ContinuousImageItemSource : IList, INotifyCollectionChanged
     private readonly List<string> _paths;
     private readonly List<ImageDisplayItemSize> _sizes;
     private readonly Func<string, List<string>> _getTags;
+    private readonly Action<ImageViewItem>? _initializeItem;
     private readonly Dictionary<int, ImageViewItem> _cachedItems = new();
 
     public event NotifyCollectionChangedEventHandler? CollectionChanged;
@@ -23,7 +24,8 @@ public sealed class ContinuousImageItemSource : IList, INotifyCollectionChanged
     public ContinuousImageItemSource(
         IReadOnlyList<string> paths,
         IReadOnlyList<ImageDisplayItemSize> sizes,
-        Func<string, List<string>> getTags)
+        Func<string, List<string>> getTags,
+        Action<ImageViewItem>? initializeItem = null)
     {
         ArgumentNullException.ThrowIfNull(paths);
         ArgumentNullException.ThrowIfNull(sizes);
@@ -39,6 +41,7 @@ public sealed class ContinuousImageItemSource : IList, INotifyCollectionChanged
         _paths = paths.ToList();
         _sizes = sizes.ToList();
         _getTags = getTags;
+        _initializeItem = initializeItem;
     }
 
     public int Count => _paths.Count;
@@ -233,6 +236,7 @@ public sealed class ContinuousImageItemSource : IList, INotifyCollectionChanged
             IsLoading = true,
             IsLoaded = false
         };
+        _initializeItem?.Invoke(item);
 
         _cachedItems.Add(index, item);
         return item;

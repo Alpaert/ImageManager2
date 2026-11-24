@@ -31,9 +31,11 @@ public class AutoTagOrchestrator : IAutoTagOrchestrator, IDisposable
     private readonly PixaiTagService _pixaiService;
     private readonly IImageEmbeddingRepository _embeddingRepo;
     private readonly IMessenger _messenger;
+    private readonly IKaloscopeArtistService? _kaloscopeService;
     private const string EmbeddingModelKey = "pixai";
     private const string EmbeddingModelVersion = "v0.9";
     private TagMode _currentMode = TagMode.Ensemble;
+    private KaloscopeAutoTagOptions _kaloscopeOptions = new();
     private CancellationTokenSource? _cts;
     private readonly object _runLock = new();
     private bool _disposed;
@@ -60,7 +62,8 @@ public class AutoTagOrchestrator : IAutoTagOrchestrator, IDisposable
         CharacterEmbeddingStore characterStore,
         PixaiTagService pixaiService,
         IImageEmbeddingRepository embeddingRepo,
-        IMessenger messenger)
+        IMessenger messenger,
+        IKaloscopeArtistService? kaloscopeService = null)
     {
         _pipeline = pipeline;
         _metaRepo = metaRepo;
@@ -77,6 +80,7 @@ public class AutoTagOrchestrator : IAutoTagOrchestrator, IDisposable
         _pixaiService = pixaiService;
         _embeddingRepo = embeddingRepo;
         _messenger = messenger;
+        _kaloscopeService = kaloscopeService;
 
         // Wire pipeline progress → messenger
         _pipeline.ProgressChanged += p =>
@@ -119,6 +123,13 @@ public class AutoTagOrchestrator : IAutoTagOrchestrator, IDisposable
         _pipeline.Configure(confidenceThreshold, maxTagsPerImage);
         if (!string.IsNullOrEmpty(apiKey))
             _recommendService.SetApiKey(apiKey);
+    }
+
+    public void ConfigureKaloscope(KaloscopeAutoTagOptions options)
+    {
+        _kaloscopeOptions = options ?? new KaloscopeAutoTagOptions();
+        _kaloscopeService?.ConfigureGpuMemLimitMb(_kaloscopeOptions.GpuMemLimitMb);
+        _pipeline.ConfigureKaloscope(_kaloscopeOptions);
     }
 
     public string ModelPath =>
@@ -255,10 +266,12 @@ public class AutoTagOrchestrator : IAutoTagOrchestrator, IDisposable
                         ct.ThrowIfCancellationRequested();
                         Publish("Inference", LastProcessedPaths.Count, preparation.Images.Count,
                             $"正在推理：{LastProcessedPaths.Count + 1}/{preparation.Images.Count}");
-                        var items = await RunSingleImageAsync(meta.FilePath, ct);
+                        var inference = await RunSingleImageWithSourceAsync(meta.FilePath, ct);
                         ct.ThrowIfCancellationRequested();
-                        if (items.Count > 0) await SaveMappingsAndTagsAsync(meta.FilePath, items);
-                        await _metaRepo.SetAutoTagStatusByPathAsync(meta.FilePath, 1);
+                        if (inference.Items.Count > 0) await SaveMappingsAndTagsAsync(meta.FilePath, inference.Items);
+                        if (inference.Source is { } source)
+                            await _metaRepo.PublishAutoTagResultsAsync(
+                                [new(source.Id, source.SourceRevision, [], AutoTagStatus: 1)], ct);
                         LastProcessedPaths.Add(meta.FilePath);
                     }
                 }
@@ -280,6 +293,8 @@ public class AutoTagOrchestrator : IAutoTagOrchestrator, IDisposable
             }
             finally
             {
+                if (selectedImages && _kaloscopeOptions.Enabled && _kaloscopeOptions.AutoReleaseSessionOnIdle)
+                    _kaloscopeService?.ReleaseSession();
                 AppLogger.Info($"AutoTag.End processed={LastProcessedPaths.Count} skipped={LastSkippedCount} " +
                     $"prepareFailed={LastPreparationFailed} cancelled={LastRunCancelled} elapsedMs={watch.ElapsedMilliseconds}");
                 lock (_runLock)
@@ -292,12 +307,22 @@ public class AutoTagOrchestrator : IAutoTagOrchestrator, IDisposable
     }
 
     public async Task<List<TagTranslationDto>> RunSingleImageAsync(string filePath, CancellationToken ct = default)
+        => (await RunSingleImageWithSourceAsync(filePath, ct)).Items;
+
+    private sealed record SingleImageInference(ImageMeta? Source, List<TagTranslationDto> Items);
+
+    private async Task<SingleImageInference> RunSingleImageWithSourceAsync(string filePath, CancellationToken ct)
     {
         var activeTagService = _factory.Create(_currentMode);
         var source = await _metaRepo.GetByPathAsync(filePath);
         var result = await _pipeline.PredictSingleWithSscdAsync(activeTagService, source?.Id ?? 0, filePath, ct);
-        if (result.Rating is >= SystemRating.General and <= SystemRating.Explicit)
-            await _metaRepo.SetSystemRatingByPathAsync(filePath, (int)result.Rating);
+        if (source is not null)
+        {
+            int? rating = result.Rating is >= SystemRating.General and <= SystemRating.Explicit
+                ? (int)result.Rating : null;
+            await _metaRepo.PublishAutoTagResultsAsync(
+                [new(source.Id, source.SourceRevision, [], rating)], ct);
+        }
 
         var predictions = result.MergedTags;
         var filtered = predictions
@@ -305,8 +330,8 @@ public class AutoTagOrchestrator : IAutoTagOrchestrator, IDisposable
             .Take(300)
             .ToList();
 
-        if (result.Embedding is { Length: > 0 })
-            await SaveImageEmbeddingAsync(filePath, result.Embedding);
+        if (result.Embedding is { Length: > 0 } && source is not null)
+            await SaveImageEmbeddingAsync(source, result.Embedding);
 
         var existingMappings = await _mappingRepo.GetAllAsync();
         var items = new List<TagTranslationDto>();
@@ -317,6 +342,8 @@ public class AutoTagOrchestrator : IAutoTagOrchestrator, IDisposable
             var chinese = pred.ChineseName ?? existing?.ChineseName ?? _chineseLib.Lookup(pred.TagName) ?? pred.TagName;
             items.Add(new TagTranslationDto
             {
+                ImageMetaId = source?.Id,
+                SourceRevision = source?.SourceRevision,
                 EnglishTag = pred.TagName,
                 ChineseTranslation = chinese,
                 ImageCount = 1,
@@ -325,15 +352,14 @@ public class AutoTagOrchestrator : IAutoTagOrchestrator, IDisposable
             });
         }
 
-        return items;
+        return new(source, items);
     }
 
-    private async Task SaveImageEmbeddingAsync(string filePath, float[] embedding)
+    private async Task SaveImageEmbeddingAsync(ImageMeta meta, float[] embedding)
     {
         try
         {
-            var meta = await _metaRepo.GetByPathAsync(filePath);
-            if (meta == null || meta.Id <= 0)
+            if (meta.Id <= 0)
                 return;
 
             await _embeddingRepo.UpsertAsync(
@@ -341,37 +367,32 @@ public class AutoTagOrchestrator : IAutoTagOrchestrator, IDisposable
                 meta.FileHash,
                 embedding,
                 EmbeddingModelKey,
-                EmbeddingModelVersion);
+                EmbeddingModelVersion, meta.SourceRevision);
         }
         catch (Exception ex)
         {
-            AppLogger.Warn($"Embedding save failed path={Path.GetFileName(filePath)}: {ex.Message}");
+            AppLogger.Warn($"Embedding save failed path={Path.GetFileName(meta.FilePath)}: {ex.Message}");
         }
     }
 
     public async Task SaveMappingsAndTagsAsync(string filePath, List<TagTranslationDto> items)
     {
-        var meta = await _metaRepo.GetByPathAsync(filePath);
-        if (meta == null) return;
-
-        foreach (var item in items)
+        var publications = new List<AutoTagPublication>();
+        foreach (var group in items.GroupBy(item => (item.ImageMetaId, item.SourceRevision)))
         {
-            var chinese = item.UserEditedText ?? item.ChineseTranslation;
-            if (string.IsNullOrWhiteSpace(chinese)) continue;
-
-            await _mappingRepo.UpsertAsync(item.EnglishTag, chinese);
-
-            if (item.IsConfirmed)
+            var translations = new List<AutoTagTranslation>();
+            foreach (var item in group)
             {
-                var chineseTagId = await _tagRepo.GetOrCreateTagIdAsync(chinese);
-                try { await _metaRepo.ReplaceAutoTagAsync(meta.Id, item.EnglishTag, chineseTagId); }
-                catch (Exception ex)
-                {
-                    AppLogger.Warn($"SaveMappingsAndTags: ReplaceAutoTagAsync failed for image={meta.Id} tag={item.EnglishTag}: {ex.Message}");
-                }
-                await _metaRepo.AddAutoTagsAsync(meta.Id, new List<string> { chinese });
+                var chinese = item.UserEditedText ?? item.ChineseTranslation;
+                if (string.IsNullOrWhiteSpace(chinese)) continue;
+                await _mappingRepo.UpsertAsync(item.EnglishTag, chinese);
+                if (item.IsConfirmed)
+                    translations.Add(new(item.EnglishTag, chinese));
             }
+            if (group.Key.ImageMetaId is { } id && group.Key.SourceRevision is { } revision && translations.Count > 0)
+                publications.Add(new(id, revision, [], ConfirmedTranslations: translations));
         }
+        await _metaRepo.PublishAutoTagResultsAsync(publications);
     }
 
     public async Task<int> DeleteAllAutoTagsAsync(string folderPath)
@@ -411,24 +432,27 @@ public class AutoTagOrchestrator : IAutoTagOrchestrator, IDisposable
 
     public async Task<bool> RegisterArtistAsync(string artistName, string imagePath)
     {
-        if (!_pixaiService.IsModelLoaded)
+        if (_kaloscopeService is not { IsAvailable: true } kaloscope)
         {
-            AppLogger.Warn("RegisterArtist: PixAI 模型未加载");
+            AppLogger.Warn("RegisterArtist: Kaloscope 3.0 模型未找到");
             return false;
         }
 
-        var embedding = await _pixaiService.GetEmbeddingAsync(imagePath);
-        if (embedding == null)
+        if (!kaloscope.IsModelLoaded)
+            await kaloscope.EnsureLoadedAsync();
+
+        var result = await kaloscope.InferAsync(imagePath);
+        if (result == null)
         {
-            AppLogger.Warn($"RegisterArtist: 提取嵌入失败 image={imagePath}");
+            AppLogger.Warn($"RegisterArtist: Kaloscope 3.0 提取嵌入失败 image={imagePath}");
             return false;
         }
 
-        _artistStore.Add(artistName, embedding);
+        _artistStore.Add(artistName, result.StyleEmbedding256);
         var dbPath = Path.Combine(_thumbCache.CacheDirectory, "models", "artist_embeddings.bin");
         _artistStore.Save(dbPath);
 
-        AppLogger.Tag("Artist", $"注册画师 artist={artistName} storeCount={_artistStore.Count}");
+        AppLogger.Tag("Artist", $"注册画师 (Kaloscope 3.0) artist={artistName} storeCount={_artistStore.Count}");
         return true;
     }
 

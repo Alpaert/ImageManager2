@@ -4,11 +4,12 @@
         x:Class="ImageManager.App.Views.Settings.MemorySettingWindow"
         x:DataType="vm:MemorySettingViewModel"
         Title="内存与缓存设置"
-        Width="500" Height="760"
+        Width="520" Height="760"
         CanResize="True">
 
     <Grid RowDefinitions="*,Auto" Margin="16">
-        <StackPanel Grid.Row="0" Spacing="14">
+        <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" Padding="0,0,6,0">
+        <StackPanel Spacing="14">
             <Border Padding="14" BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1" CornerRadius="8">
                 <StackPanel Spacing="8">
                     <TextBlock Text="磁盘缓存位置" FontWeight="SemiBold" FontSize="14"/>
@@ -38,7 +39,7 @@
                                    Foreground="{DynamicResource SecondaryFgBrush}" FontSize="12"/>
                         <ComboBox SelectedIndex="{Binding TagMode}" Width="360">
                             <ComboBoxItem Content="单模型 (仅 PixAI 打标) — 特征+角色"/>
-                            <ComboBoxItem Content="双模型流水线 (WD 分级 + PixAI 打标) — 含画师识别"/>
+                            <ComboBoxItem Content="双模型流水线 (WD 分级 + PixAI 打标) — 特征+角色+分级"/>
                         </ComboBox>
                         <TextBlock Text="{Binding TagModeHint}"
                                    Foreground="{DynamicResource MutedFgBrush}" FontSize="11"
@@ -68,15 +69,9 @@
                                        Foreground="{DynamicResource MutedFgBrush}" FontSize="11"/>
                         </StackPanel>
 
-                        <StackPanel Spacing="2">
-                            <TextBlock Foreground="{DynamicResource SecondaryFgBrush}" FontSize="12"
-                                       Text="{Binding ArtistMatchThreshold, StringFormat='画师匹配阈值: {0:0.00}'}"/>
-                            <Slider Minimum="0.1" Maximum="0.9"
-                                    Value="{Binding ArtistMatchThreshold}"
-                                    TickFrequency="0.05" IsSnapToTickEnabled="True" Width="400"/>
-                            <TextBlock Text="嵌入向量余弦相似度阈值，越低越容易匹配但可能误判"
-                                       Foreground="{DynamicResource MutedFgBrush}" FontSize="11"/>
-                        </StackPanel>
+                        <TextBlock Text="画师识别已迁移至下方 Kaloscope 3.0 设置"
+                                   Foreground="{DynamicResource MutedFgBrush}" FontSize="11"
+                                   TextWrapping="Wrap"/>
 
                         <StackPanel Spacing="2">
                             <CheckBox Content="启用自定义角色识别"
@@ -122,7 +117,75 @@
                     </StackPanel>
                 </StackPanel>
             </Border>
+
+            <Border Padding="14" BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1" CornerRadius="8">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="画师识别设置 (Kaloscope 3.0)" FontWeight="SemiBold" FontSize="14"/>
+
+                    <CheckBox Content="自动打标时顺便计算 Kaloscope 3.0 向量与画师标签（入口 A）"
+                              IsChecked="{Binding EnableKaloscopeAutoTagIntegration}"
+                              FontSize="12"/>
+
+                    <StackPanel Spacing="2">
+                        <TextBlock Foreground="{DynamicResource SecondaryFgBrush}" FontSize="12"
+                                   Text="{Binding KaloscopeArtistSimilarityThreshold, StringFormat='自训练画师库相似度阈值: {0:0.00}'}"/>
+                        <Slider Minimum="0.30" Maximum="0.90"
+                                Value="{Binding KaloscopeArtistSimilarityThreshold}"
+                                TickFrequency="0.02" IsSnapToTickEnabled="True" Width="400"/>
+                    </StackPanel>
+
+                    <StackPanel Spacing="2">
+                        <TextBlock Foreground="{DynamicResource SecondaryFgBrush}" FontSize="12"
+                                   Text="{Binding KaloscopeArtistMarginThreshold, StringFormat='自训练画师库 Margin (Top1-Top2): {0:0.00}'}"/>
+                        <Slider Minimum="0.00" Maximum="0.25"
+                                Value="{Binding KaloscopeArtistMarginThreshold}"
+                                TickFrequency="0.01" IsSnapToTickEnabled="True" Width="400"/>
+                    </StackPanel>
+
+                    <CheckBox Content="自训练库未命中时启用内置 44,129 类画师头兜底"
+                              IsChecked="{Binding KaloscopeEnableBuiltInFallback}"
+                              FontSize="12"/>
+
+                    <StackPanel Spacing="2">
+                        <TextBlock Foreground="{DynamicResource SecondaryFgBrush}" FontSize="12"
+                                   Text="{Binding KaloscopeBuiltInProbThreshold, StringFormat='内置 44k 画师兜底概率阈值: {0:0.00}'}"/>
+                        <Slider Minimum="0.10" Maximum="0.95"
+                                Value="{Binding KaloscopeBuiltInProbThreshold}"
+                                IsEnabled="{Binding KaloscopeEnableBuiltInFallback}"
+                                TickFrequency="0.05" IsSnapToTickEnabled="True" Width="400"/>
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" Spacing="16">
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="批处理大小 (Batch Size):"
+                                       Foreground="{DynamicResource SecondaryFgBrush}" FontSize="12"/>
+                            <ComboBox SelectedIndex="{Binding SelectedKaloscopeBatchIndex}" Width="140">
+                                <ComboBoxItem Content="1"/>
+                                <ComboBoxItem Content="2"/>
+                                <ComboBoxItem Content="4 (推荐)"/>
+                                <ComboBoxItem Content="8"/>
+                            </ComboBox>
+                        </StackPanel>
+
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="显存上限 (GPU Mem Limit):"
+                                       Foreground="{DynamicResource SecondaryFgBrush}" FontSize="12"/>
+                            <ComboBox SelectedIndex="{Binding SelectedKaloscopeGpuMemLimitIndex}" Width="160">
+                                <ComboBoxItem Content="1024 MB"/>
+                                <ComboBoxItem Content="1536 MB"/>
+                                <ComboBoxItem Content="2048 MB (推荐)"/>
+                                <ComboBoxItem Content="3072 MB"/>
+                            </ComboBox>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <CheckBox Content="批量画师识别完成后自动释放 Kaloscope 显存"
+                              IsChecked="{Binding KaloscopeAutoReleaseSessionOnIdle}"
+                              FontSize="12"/>
+                </StackPanel>
+            </Border>
         </StackPanel>
+        </ScrollViewer>
 
         <StackPanel Grid.Row="1" Orientation="Horizontal"
                     HorizontalAlignment="Right" Spacing="10" Margin="0,16,0,0">

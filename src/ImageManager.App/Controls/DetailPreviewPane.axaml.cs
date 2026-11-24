@@ -14,7 +14,7 @@ namespace ImageManager.App.Controls;
 internal enum DetailPaneAction
 {
     Collapse, Open, EditTags, RegionSearch, SimilarContent, Perceptual, Semantic, Atmosphere, Color, CopyPath,
-    Explorer, CopyToFolder, MoveToFolder, RegenerateThumbnail, RetryPreview, RetrySave, RefreshFolder
+    Explorer, CopyToFolder, MoveToFolder, RegenerateThumbnail, RetryPreview, RetrySave, RefreshFolder, Relink, RemoveInvalidMembership
 }
 
 public partial class DetailPreviewPane : UserControl
@@ -139,6 +139,7 @@ public partial class DetailPreviewPane : UserControl
         DetailImageSearchActions.IsVisible = isImage;
         ToggleSimilar.IsVisible = isImage;
         DetailOpen.Content = DetailArtHint.Text = isFolder ? "打开文件夹" : isImage ? "查看大图" : "播放";
+        if (_model?.IsVirtualFolder == true) DetailArtHint.Text = "合集封面";
         DetailPlaceholder.Text = isFolder ? "暂无文件夹封面" : _model?.IsMusic == true ? "暂无封面" : "暂无预览";
         AutomationProperties.SetName(DetailArt, DetailArtHint.Text);
         UpdatePreviewFeedback();
@@ -173,8 +174,8 @@ public partial class DetailPreviewPane : UserControl
     private void UpdatePreviewFeedback()
     {
         var model = _model;
-        var decodeFailed = model is { HasItem: true, IsFolder: false } && DetailThumbnail.HasDecodeError;
-        PreviewFeedback.Text = decodeFailed ? "无法解码预览" : model?.PreviewStatusText;
+        var decodeFailed = model is { HasItem: true, IsFolder: false, CanOpenSource: true } && DetailThumbnail.HasDecodeError;
+        PreviewFeedback.Text = model?.AvailabilityMessage ?? (decodeFailed ? "无法解码预览" : model?.PreviewStatusText);
         PreviewFeedback.IsVisible = !string.IsNullOrEmpty(PreviewFeedback.Text);
         RetryPreviewButton.IsVisible = decodeFailed || model?.CanRetryPreview == true;
         ReadingDetails.Text = model?.IsFolder == true ? "正在统计文件夹…" : "正在读取文件信息…";
@@ -247,7 +248,7 @@ public partial class DetailPreviewPane : UserControl
 
     private void MoreActions_Click(object? sender, RoutedEventArgs e)
     {
-        if (_model?.CurrentPath is not { } path)
+        if (_model is not { CurrentPath: { } path, CanOpenSource: true })
             return;
 
         var menu = new MenuFlyout();

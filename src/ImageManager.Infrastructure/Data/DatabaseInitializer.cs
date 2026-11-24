@@ -8,7 +8,7 @@ namespace ImageManager.Infrastructure.Data;
 /// </summary>
 public static class DatabaseInitializer
 {
-    private const int CurrentSchemaVersion = 1;
+    private const int CurrentSchemaVersion = 5;
 
     public static void Initialize(SqliteConnection conn)
     {
@@ -45,9 +45,12 @@ public static class DatabaseInitializer
                 Height          INTEGER DEFAULT 0,
                 FileSize        INTEGER DEFAULT 0,
                 LastWriteTicks  INTEGER DEFAULT 0,
+                SourceRevision  INTEGER NOT NULL DEFAULT 0,
                 CreatedAt       TEXT NOT NULL DEFAULT (datetime('now')),
                 UpdatedAt       TEXT NOT NULL DEFAULT (datetime('now')),
-                SystemRating    INTEGER DEFAULT -1
+                SystemRating    INTEGER DEFAULT -1,
+                PersonalRating  INTEGER DEFAULT NULL CHECK (PersonalRating IS NULL OR
+                    (typeof(PersonalRating) = 'integer' AND PersonalRating BETWEEN 1 AND 5))
             );
 
             CREATE INDEX IF NOT EXISTS idx_imagemeta_filepath ON ImageMeta(FilePath);
@@ -123,7 +126,29 @@ public static class DatabaseInitializer
             CREATE INDEX IF NOT EXISTS idx_imageembedding_model
                 ON ImageEmbedding(ModelKey, ModelVersion);
 
+            CREATE TABLE IF NOT EXISTS ImageArtistPrediction (
+                ImageMetaId          INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
+                ModelVersion         TEXT    NOT NULL,
+                Top1ClassId          INTEGER NOT NULL,
+                Top1Prob             REAL    NOT NULL,
+                FileHash             TEXT,
+                SourceFileSize       INTEGER,
+                SourceLastWriteTicks INTEGER,
+                UpdatedAt            TEXT    NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (ImageMetaId, ModelVersion)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_imageartistprediction_ver
+                ON ImageArtistPrediction(ModelVersion);
+
             CREATE TABLE IF NOT EXISTS SuppressedCharacterTag (
+                ImageMetaId INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
+                TagName     TEXT NOT NULL COLLATE NOCASE,
+                CreatedAt   TEXT NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (ImageMetaId, TagName)
+            );
+
+            CREATE TABLE IF NOT EXISTS SuppressedArtistTag (
                 ImageMetaId INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
                 TagName     TEXT NOT NULL COLLATE NOCASE,
                 CreatedAt   TEXT NOT NULL DEFAULT (datetime('now')),
@@ -145,12 +170,73 @@ public static class DatabaseInitializer
 
             CREATE INDEX IF NOT EXISTS idx_mediamovejournal_op ON MediaMoveJournal(OperationId);
             CREATE INDEX IF NOT EXISTS idx_mediamovejournal_state ON MediaMoveJournal(State);
+
+            CREATE TABLE IF NOT EXISTS VirtualFolder (
+                Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ParentId INTEGER NULL REFERENCES VirtualFolder(Id) ON DELETE CASCADE,
+                Name TEXT NOT NULL CHECK (length(trim(Name)) > 0),
+                SortOrder INTEGER NOT NULL DEFAULT 0,
+                LastPageIndex INTEGER NOT NULL DEFAULT 0 CHECK (LastPageIndex >= 0),
+                CHECK (ParentId IS NULL OR ParentId <> Id)
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_virtualfolder_root_name
+                ON VirtualFolder(Name COLLATE NOCASE) WHERE ParentId IS NULL;
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_virtualfolder_child_name
+                ON VirtualFolder(ParentId, Name COLLATE NOCASE) WHERE ParentId IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS ix_virtualfolder_parent ON VirtualFolder(ParentId);
+            CREATE TABLE IF NOT EXISTS VirtualFolderMember (
+                VirtualFolderId INTEGER NOT NULL REFERENCES VirtualFolder(Id) ON DELETE CASCADE,
+                ImageMetaId INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE RESTRICT,
+                PRIMARY KEY (VirtualFolderId, ImageMetaId)
+            );
+            CREATE INDEX IF NOT EXISTS ix_virtualfoldermember_media ON VirtualFolderMember(ImageMetaId);
+
+            CREATE TABLE IF NOT EXISTS RecognitionLibraryEntry (
+                Id                INTEGER PRIMARY KEY AUTOINCREMENT,
+                Target            TEXT    NOT NULL CHECK (Target IN ('Artist', 'Character')),
+                Name              TEXT    NOT NULL CHECK (length(trim(Name)) > 0),
+                IsBuilt           INTEGER NOT NULL DEFAULT 0,
+                BuiltSampleCount  INTEGER NOT NULL DEFAULT 0,
+                BuiltSignature    TEXT,
+                BuiltModelVersion TEXT,
+                BuiltAtUtc        TEXT,
+                CreatedAt         TEXT    NOT NULL DEFAULT (datetime('now')),
+                UpdatedAt         TEXT    NOT NULL DEFAULT (datetime('now')),
+                UNIQUE (Target, Name COLLATE NOCASE)
+            );
+
+            CREATE TABLE IF NOT EXISTS RecognitionLibraryFolder (
+                Id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                EntryId        INTEGER NOT NULL REFERENCES RecognitionLibraryEntry(Id) ON DELETE CASCADE,
+                FolderPath     TEXT    NOT NULL,
+                IncludeSubdirs INTEGER NOT NULL DEFAULT 0,
+                CreatedAt      TEXT    NOT NULL DEFAULT (datetime('now')),
+                UNIQUE (EntryId, FolderPath COLLATE NOCASE)
+            );
+
+            CREATE TABLE IF NOT EXISTS RecognitionLibraryImageLink (
+                EntryId     INTEGER NOT NULL REFERENCES RecognitionLibraryEntry(Id) ON DELETE CASCADE,
+                ImageMetaId INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
+                CreatedAt   TEXT    NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (EntryId, ImageMetaId)
+            );
+
+            CREATE TABLE IF NOT EXISTS RecognitionLibraryCollectionLink (
+                EntryId         INTEGER NOT NULL REFERENCES RecognitionLibraryEntry(Id) ON DELETE CASCADE,
+                VirtualFolderId INTEGER NOT NULL REFERENCES VirtualFolder(Id) ON DELETE CASCADE,
+                IncludeSubdirs  INTEGER NOT NULL DEFAULT 1,
+                CreatedAt       TEXT    NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (EntryId, VirtualFolderId)
+            );
             """;
         cmd.ExecuteNonQuery();
     }
 
     private static void RunMigrations(SqliteConnection conn, SqliteTransaction transaction)
     {
+        TryAddColumn(conn, transaction, "ImageMeta", "SourceRevision", "INTEGER NOT NULL DEFAULT 0");
+        TryAddColumn(conn, transaction, "ImageMeta", "PersonalRating",
+            "INTEGER DEFAULT NULL CHECK (PersonalRating IS NULL OR (typeof(PersonalRating) = 'integer' AND PersonalRating BETWEEN 1 AND 5))");
         TryAddColumn(conn, transaction, "ImageMeta", "FolderId", "INTEGER");
         TryAddColumn(conn, transaction, "ImageTag", "Source", "TEXT DEFAULT NULL");
         TryAddColumn(conn, transaction, "ImageMeta", "SystemRating", "INTEGER DEFAULT -1");
@@ -179,6 +265,64 @@ public static class DatabaseInitializer
             );
             CREATE INDEX IF NOT EXISTS idx_mediamovejournal_op ON MediaMoveJournal(OperationId);
             CREATE INDEX IF NOT EXISTS idx_mediamovejournal_state ON MediaMoveJournal(State);
+
+            CREATE TABLE IF NOT EXISTS ImageArtistPrediction (
+                ImageMetaId          INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
+                ModelVersion         TEXT    NOT NULL,
+                Top1ClassId          INTEGER NOT NULL,
+                Top1Prob             REAL    NOT NULL,
+                FileHash             TEXT,
+                SourceFileSize       INTEGER,
+                SourceLastWriteTicks INTEGER,
+                UpdatedAt            TEXT    NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (ImageMetaId, ModelVersion)
+            );
+            CREATE INDEX IF NOT EXISTS idx_imageartistprediction_ver ON ImageArtistPrediction(ModelVersion);
+
+            CREATE TABLE IF NOT EXISTS RecognitionLibraryEntry (
+                Id                INTEGER PRIMARY KEY AUTOINCREMENT,
+                Target            TEXT    NOT NULL CHECK (Target IN ('Artist', 'Character')),
+                Name              TEXT    NOT NULL CHECK (length(trim(Name)) > 0),
+                IsBuilt           INTEGER NOT NULL DEFAULT 0,
+                BuiltSampleCount  INTEGER NOT NULL DEFAULT 0,
+                BuiltSignature    TEXT,
+                BuiltModelVersion TEXT,
+                BuiltAtUtc        TEXT,
+                CreatedAt         TEXT    NOT NULL DEFAULT (datetime('now')),
+                UpdatedAt         TEXT    NOT NULL DEFAULT (datetime('now')),
+                UNIQUE (Target, Name COLLATE NOCASE)
+            );
+
+            CREATE TABLE IF NOT EXISTS RecognitionLibraryFolder (
+                Id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                EntryId        INTEGER NOT NULL REFERENCES RecognitionLibraryEntry(Id) ON DELETE CASCADE,
+                FolderPath     TEXT    NOT NULL,
+                IncludeSubdirs INTEGER NOT NULL DEFAULT 0,
+                CreatedAt      TEXT    NOT NULL DEFAULT (datetime('now')),
+                UNIQUE (EntryId, FolderPath COLLATE NOCASE)
+            );
+
+            CREATE TABLE IF NOT EXISTS RecognitionLibraryImageLink (
+                EntryId     INTEGER NOT NULL REFERENCES RecognitionLibraryEntry(Id) ON DELETE CASCADE,
+                ImageMetaId INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
+                CreatedAt   TEXT    NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (EntryId, ImageMetaId)
+            );
+
+            CREATE TABLE IF NOT EXISTS RecognitionLibraryCollectionLink (
+                EntryId         INTEGER NOT NULL REFERENCES RecognitionLibraryEntry(Id) ON DELETE CASCADE,
+                VirtualFolderId INTEGER NOT NULL REFERENCES VirtualFolder(Id) ON DELETE CASCADE,
+                IncludeSubdirs  INTEGER NOT NULL DEFAULT 1,
+                CreatedAt       TEXT    NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (EntryId, VirtualFolderId)
+            );
+
+            CREATE TABLE IF NOT EXISTS SuppressedArtistTag (
+                ImageMetaId INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
+                TagName     TEXT NOT NULL COLLATE NOCASE,
+                CreatedAt   TEXT NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (ImageMetaId, TagName)
+            );
             """;
         journalCmd.ExecuteNonQuery();
     }
@@ -192,6 +336,22 @@ public static class DatabaseInitializer
             CREATE INDEX IF NOT EXISTS idx_imagemeta_filepath_nocase ON ImageMeta(FilePath COLLATE NOCASE);
             CREATE INDEX IF NOT EXISTS idx_suppressedcharactertag_image
                 ON SuppressedCharacterTag(ImageMetaId);
+            CREATE INDEX IF NOT EXISTS idx_suppressedartisttag_image
+                ON SuppressedArtistTag(ImageMetaId);
+            CREATE INDEX IF NOT EXISTS idx_recog_entry_target
+                ON RecognitionLibraryEntry(Target, Name COLLATE NOCASE);
+            CREATE INDEX IF NOT EXISTS idx_recog_folder_entry
+                ON RecognitionLibraryFolder(EntryId);
+            CREATE INDEX IF NOT EXISTS idx_recog_imglink_media
+                ON RecognitionLibraryImageLink(ImageMetaId);
+            CREATE INDEX IF NOT EXISTS idx_recog_collink_vf
+                ON RecognitionLibraryCollectionLink(VirtualFolderId);
+            CREATE INDEX IF NOT EXISTS idx_imagetag_kaloscope_source
+                ON ImageTag(Source, ImageMetaId, TagId)
+                WHERE Source IN ('KaloscopeArtist', 'KaloscopeBuiltInArtist');
+            CREATE INDEX IF NOT EXISTS idx_imagetag_character_source
+                ON ImageTag(Source, ImageMetaId, TagId)
+                WHERE Source = 'CharacterEmbedding';
             """;
         cmd.ExecuteNonQuery();
     }

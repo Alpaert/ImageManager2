@@ -15,6 +15,7 @@ public partial class DisplayFilterBar : UserControl
 {
     private readonly ComboBox _type;
     private readonly ComboBox _orientation;
+    private readonly ComboBox _personalRating;
     private readonly CheckBox _unknown;
     private readonly CheckBox _generalRating;
     private readonly CheckBox _sensitiveRating;
@@ -41,6 +42,11 @@ public partial class DisplayFilterBar : UserControl
             MinWidth = 230, ItemsSource = new[] { "不限", "横向", "竖向", "正方形" }
         };
         _orientation.Classes.Set("toolbar-compact", true);
+        _personalRating = new ComboBox
+        {
+            MinWidth = 230, ItemsSource = new[] { "不限", "0 分", "1 分", "2 分", "3 分", "4 分", "5 分" }
+        };
+        _personalRating.Classes.Set("toolbar-compact", true);
         _unknown = new CheckBox { Content = "尺寸未知的文件也显示", IsChecked = true };
         _unknown.Classes.Set("toolbar-compact", true);
         _generalRating = CreateRatingCheckBox("全年龄");
@@ -71,6 +77,8 @@ public partial class DisplayFilterBar : UserControl
         panel.Children.Add(_sensitiveRating);
         panel.Children.Add(_questionableRating);
         panel.Children.Add(_explicitRating);
+        panel.Children.Add(new TextBlock { Text = "评分大于" });
+        panel.Children.Add(_personalRating);
         panel.Children.Add(_unknownCount);
         panel.Children.Add(new StackPanel
         {
@@ -118,6 +126,7 @@ public partial class DisplayFilterBar : UserControl
         _sensitiveRating.IsChecked = options.ContentRatings.HasFlag(ContentRatingFilter.Sensitive);
         _questionableRating.IsChecked = options.ContentRatings.HasFlag(ContentRatingFilter.Questionable);
         _explicitRating.IsChecked = options.ContentRatings.HasFlag(ContentRatingFilter.Explicit);
+        _personalRating.SelectedIndex = options.PersonalRatingGreaterThan + 1 ?? 0;
         _unknownCount.Text = _vm?.DisplayFilterUnknownText;
         _unknownCount.IsVisible = !string.IsNullOrEmpty(_unknownCount.Text);
         UpdateDimensionState();
@@ -131,7 +140,8 @@ public partial class DisplayFilterBar : UserControl
             type?.SupportsDimensions == false ? MediaOrientation.All
                 : (MediaOrientation)Math.Max(0, _orientation.SelectedIndex),
             _unknown.IsChecked == true,
-            GetSelectedContentRatings());
+            GetSelectedContentRatings(),
+            _personalRating.SelectedIndex > 0 ? _personalRating.SelectedIndex - 1 : null);
         _flyout.Hide();
         await _vm.ApplyDisplayFilterAsync(options);
     }

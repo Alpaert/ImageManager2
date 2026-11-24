@@ -29,10 +29,7 @@ public partial class MainWindowViewModel
         var info = await _folderRepo.GetByPathAsync(folderPath);
         if (info != null && FolderTree.All(f => !string.Equals(f.Path, folderPath, StringComparison.OrdinalIgnoreCase)))
         {
-            var node = new FolderTreeNode
-            {
-                Path = info.Path, DisplayName = info.DisplayName, Alias = info.Alias, DbId = info.Id
-            };
+            var node = CreateRootFolderTreeNode(info);
             await node.EnsureExpanderVisibleAsync();
             FolderTree.Add(node);
         }
@@ -65,6 +62,8 @@ public partial class MainWindowViewModel
             catch { }
         }
 
+        if (_folderTreeCache != null && !string.IsNullOrWhiteSpace(folder.Path))
+            await _folderTreeCache.InvalidateAsync(folder.Path, includeDescendants: true);
         await _folderRepo.RemoveAsync(folder.Path);
         FolderTree.Remove(folder);
         await SaveSettingsAsync();
@@ -77,8 +76,13 @@ public partial class MainWindowViewModel
         if (folder == null || folder.DbId <= 0) return;
 
         await _folderRepo.SetArchivedAsync(folder.DbId, true);
+        if (_folderTreeCache != null && !string.IsNullOrWhiteSpace(folder.Path))
+            await _folderTreeCache.InvalidateAsync(folder.Path, includeDescendants: true);
         if (string.Equals(CurrentFolder, folder.Path, StringComparison.OrdinalIgnoreCase))
         {
+            BeginFolderViewRequest();
+            BeginFolderWorkScope(string.Empty);
+            StopWatchingCurrentFolder();
             CurrentFolder = string.Empty;
             Images.Clear();
             PublishAllFiles(new());
@@ -93,10 +97,7 @@ public partial class MainWindowViewModel
     public async Task RefreshFolderTreeAsync()
     {
         var folders = await _folderRepo.GetAllAsync();
-        var nodes = folders.Where(f => !f.IsArchived).Select(f => new FolderTreeNode
-        {
-            Path = f.Path, DisplayName = f.DisplayName, Alias = f.Alias, DbId = f.Id
-        }).ToList();
+        var nodes = folders.Where(f => !f.IsArchived).Select(CreateRootFolderTreeNode).ToList();
         await Task.WhenAll(nodes.Select(n => n.EnsureExpanderVisibleAsync()));
         FolderTree = new ObservableCollection<FolderTreeNode>(nodes);
     }
@@ -118,7 +119,6 @@ public partial class MainWindowViewModel
 
         _isProgrammaticFolderSelection = true;
         SelectedFolderNode = folder;
-        AppSettings.LastFolder = folder.Path;
         await LoadFolderAsync(folder.Path);
         await SaveSettingsAsync();
         _isProgrammaticFolderSelection = false;
@@ -148,7 +148,12 @@ public partial class MainWindowViewModel
         await _folderRepo.RelocateFolderAsync(folderId, newFolderPath);
         var node = FindNodeByPath(newFolderPath) ?? FindNodeByDbId(FolderTree, folderId);
         if (node != null)
+        {
+            if (_folderTreeCache != null && !string.IsNullOrWhiteSpace(node.Path))
+                await _folderTreeCache.InvalidateAsync(node.Path, includeDescendants: true);
             node.Path = newFolderPath;
+            RebuildFolderNodeIndex();
+        }
     }
 
     private static FolderTreeNode? FindNodeByDbId(IEnumerable<FolderTreeNode> nodes, long id)
@@ -171,14 +176,46 @@ public partial class MainWindowViewModel
 
         if (!Directory.Exists(folder.Path))
         {
-            StatusText = $"文件夹路径已变更: {folder.Path}";
+            if (folder.DbId <= 0)
+            {
+                await SyncParentAfterMissingChildAsync(folder.Path);
+                StatusText = $"文件夹已不存在: {folder.DisplayName}";
+            }
+            else
+            {
+                StatusText = $"文件夹路径已变更: {folder.Path}";
+            }
             return;
         }
 
         SelectedFolderNode = folder;
-        AppSettings.LastFolder = folder.Path;
         await LoadFolderAsync(folder.Path);
         await SaveSettingsAsync();
+    }
+
+    private async Task SyncParentAfterMissingChildAsync(string missingChildPath)
+    {
+        var normalized = NormalizePath(missingChildPath);
+        var parentPath = Path.GetDirectoryName(normalized);
+        if (string.IsNullOrWhiteSpace(parentPath)) return;
+        if (_folderTreeCache != null)
+            await _folderTreeCache.InvalidateAsync(normalized, includeDescendants: true);
+
+        var parentNode = FindNodeByPath(parentPath);
+        if (parentNode == null) return;
+        var liveDirs = await Task.Run(() =>
+        {
+            try
+            {
+                return Directory.Exists(parentPath)
+                    ? Directory.EnumerateDirectories(parentPath)
+                        .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
+                        .ToList()
+                    : new List<string>();
+            }
+            catch { return new List<string>(); }
+        });
+        await parentNode.SyncWithDirectoriesAsync(liveDirs);
     }
 
     // ==================== Folder Loading ====================
@@ -193,22 +230,82 @@ public partial class MainWindowViewModel
                 return preferredIndex / _pageManager.PageSize;
         }
 
-        return lastPage.HasValue && lastPage.Value < TotalPages ? lastPage.Value : 0;
+        return Math.Clamp(lastPage ?? 0, 0, Math.Max(0, TotalPages - 1));
     }
 
-    public async Task LoadFolderAsync(string folder, string? preferredFilePath = null, Func<bool>? isCurrent = null)
+    public Task LoadFolderAsync(string folder, string? preferredFilePath = null, Func<bool>? isCurrent = null,
+        CancellationToken cancellationToken = default, bool preserveCoverSelection = false)
     {
-        if (IsRegionSearchActive) await ExitRegionSearchSessionAsync();
+        if (cancellationToken.IsCancellationRequested || isCurrent?.Invoke() == false) return Task.CompletedTask;
+        return LoadFolderCoreAsync(folder, preferredFilePath, isCurrent, cancellationToken, preserveCoverSelection,
+            preserveCoverSelection ? null : BeginFolderLocationRequest(FolderNavigationOrigin.User));
+    }
+
+    public Task LoadFolderAfterDeletionAsync(string folder)
+        => LoadFolderCoreAsync(folder, null, null, CancellationToken.None, false,
+            BeginFolderLocationRequest(FolderNavigationOrigin.Automatic));
+
+    private async Task LoadFolderCoreAsync(string folder, string? preferredFilePath, Func<bool>? isCurrent,
+        CancellationToken cancellationToken, bool preserveCoverSelection, FolderNavigationRequest? navigation)
+    {
+        if (cancellationToken.IsCancellationRequested || isCurrent?.Invoke() == false ||
+            !IsFolderLocationRequestCurrent(navigation)) return;
+        var showAllSubfolders = ShowAllSubfolders;
+        List<string>? preparedFiles = null;
+        FileSortSnapshot? preparedSort = null;
+        FolderInfo? folderInfo = null;
+        if (navigation is { IsShortcut: true })
+        {
+            var viewVersion = Volatile.Read(ref _folderViewRequestVersion);
+            using var preparation = CancellationTokenSource.CreateLinkedTokenSource(
+                CurrentFolderWorkToken, cancellationToken);
+            var preparationToken = preparation.Token;
+            bool IsPreparationCurrent() => !preparationToken.IsCancellationRequested &&
+                isCurrent?.Invoke() != false && IsFolderLocationRequestCurrent(navigation) &&
+                viewVersion == Volatile.Read(ref _folderViewRequestVersion) && ShowAllSubfolders == showAllSubfolders;
+            try
+            {
+                preparedFiles = await Task.Run(() =>
+                    EnumerateShortcutMedia(folder, showAllSubfolders, preparationToken), preparationToken);
+                if (!IsPreparationCurrent()) return;
+                folderInfo = await Task.Run(() => _folderRepo.GetByPathAsync(folder), preparationToken);
+                if (!IsPreparationCurrent()) return;
+                preparedSort = await SortFilesUsingCurrentSettingsAsync(preparedFiles, showAllSubfolders,
+                    preparationToken, destination: BrowseLocation.ForPhysical(folder));
+            }
+            catch (OperationCanceledException) when (preparationToken.IsCancellationRequested) { return; }
+            catch (Exception ex)
+            {
+                if (!IsPreparationCurrent()) return;
+                if (ex is (FileNotFoundException or DirectoryNotFoundException) &&
+                    navigation.Origin == FolderNavigationOrigin.Back)
+                {
+                    var availability = await Task.Run(() => ProbeBackTarget(folder));
+                    if (!IsPreparationCurrent()) return;
+                    if (availability == FolderAvailability.Missing)
+                    {
+                        navigation.TargetMissing = true;
+                        return;
+                    }
+                }
+                StatusText = $"读取文件夹失败: {ex.Message}";
+                return;
+            }
+            if (!IsPreparationCurrent()) return;
+        }
         var sw = Stopwatch.StartNew();
         PerfLogger.Log($"[LoadFolder] START folder={Path.GetFileName(folder)} showAll={ShowAllSubfolders}");
         var requestVersion = BeginFolderViewRequest();
-        var folderWorkToken = BeginFolderWorkScope(folder);
-        var showAllSubfolders = ShowAllSubfolders;
+        BeginFolderWorkScope(folder);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(CurrentFolderWorkToken, cancellationToken);
+        var folderWorkToken = linked.Token;
 
-        if (!Directory.Exists(folder))
+        if (preparedFiles is null && !Directory.Exists(folder))
         {
             // Try to relocate if this was a previously imported folder
             var existingFolder = await Task.Run(() => _folderRepo.GetByPathAsync(folder));
+            if (folderWorkToken.IsCancellationRequested || isCurrent?.Invoke() == false ||
+                !IsFolderLocationRequestCurrent(navigation)) return;
             if (existingFolder != null)
             {
                 StatusText = "文件夹路径已变更，请在侧边栏重新点击该文件夹以重定位";
@@ -220,26 +317,37 @@ public partial class MainWindowViewModel
             return;
         }
 
-        ResetTagSuggestionContext();
-        _tagSearch.ClearSearchResults();
-        IsShowingSearchResult = false;
-        Images.Clear();
+        var location = BrowseLocation.ForPhysical(folder);
+        if (!preserveCoverSelection) ResetFolderCovers();
+        var sameLocation = SameLocation(CurrentLocation, location);
+        ClearVirtualBrowseProjection(clearSelection: !sameLocation);
+        _virtualAvailability.Clear();
+        if (!sameLocation || !HasPersonalRatingFilter && !IsSortByPersonalRating)
+        {
+            Images.Clear();
+            _displayFilteredFiles = new();
+            _filteredNavigationFiles = new();
+            _displayFilterUnknownPaths = new(StringComparer.OrdinalIgnoreCase);
+            DisplayFilterSourceCount = 0;
+            DisplayFilterUnknownCount = 0;
+            CurrentPage = 0;
+            TotalPages = 0;
+        }
         PublishAllFiles(new());
-        _displayFilteredFiles = new();
-        _filteredNavigationFiles = new();
-        _displayFilterUnknownPaths.Clear();
-        DisplayFilterSourceCount = 0;
-        DisplayFilterUnknownCount = 0;
+        _folderRatingFilter = null;
+        _searchRatingFilter = null;
         NotifyDisplayFilterState();
         _pageManager.InvalidateCache();
         _phashCache.Clear();
         lock (_tagCacheLock) { _tagCacheByPath.Clear(); }
         _metaCache.Clear();
-        BackgroundStatusText = "";
-        CurrentPage = 0;
-        TotalPages = 0;
-        CurrentFolder = folder;
-        _ = RefreshFolderItemsAsync(folderWorkToken);
+        if (!IsArtistMatchRunning)
+            BackgroundStatusText = "";
+        CommitPhysicalFolderLocation(folder, location, navigation);
+        AppSettings.LastLocationKind = nameof(BrowseLocationKind.Physical);
+        AppSettings.LastVirtualFolderId = null;
+        AppSettings.LastFolder = folder;
+        _ = RefreshFolderItemsAsync(CurrentFolderWorkToken);
         StartWatchingCurrentFolder();
         PerfLogger.Log($"[LoadFolder] 1-cleanup done {sw.ElapsedMilliseconds}ms");
         AppLogger.Memory($"LoadFolder.Cleanup {Path.GetFileName(folder)}");
@@ -259,9 +367,19 @@ public partial class MainWindowViewModel
         if (isCurrent?.Invoke() == false)
             return;
 
+        if (preparedFiles is null)
+        {
+            try
+            {
+                folderInfo = await Task.Run(() => _folderRepo.GetByPathAsync(folder), folderWorkToken);
+            }
+            catch (OperationCanceledException) when (folderWorkToken.IsCancellationRequested) { return; }
+        }
+        if (folderWorkToken.IsCancellationRequested || isCurrent?.Invoke() == false) return;
         if (showAllSubfolders)
         {
-            await RebuildFileListAsync(requestVersion, folder, true, folderWorkToken);
+            await RebuildFileListAsync(requestVersion, folder, true, folderWorkToken, folderInfo?.LastPageIndex,
+                preparedFiles, preparedSort);
             PerfLogger.Log($"[SortPerf] total_time_to_first_visible_ms={sw.ElapsedMilliseconds} count={_allFiles.Count}");
             PerfLogger.Log($"[LoadFolder] END (showAll) total={_allFiles.Count} elapsed={sw.ElapsedMilliseconds}ms");
             return;
@@ -269,11 +387,9 @@ public partial class MainWindowViewModel
 
         // Check if this folder already has FolderId markers in DB
         PerfLogger.Log($"[LoadFolder] 3-db-query-folder start {sw.ElapsedMilliseconds}ms");
-        var folderInfo = await Task.Run(() => _folderRepo.GetByPathAsync(folder), folderWorkToken);
         PerfLogger.Log($"[LoadFolder] 3-db-query-folder done {sw.ElapsedMilliseconds}ms");
         if (folderWorkToken.IsCancellationRequested || isCurrent?.Invoke() == false)
             return;
-        long? folderId = folderInfo?.Id;
         var exts = FileTypeConstants.AllMediaExtensions.ToArray();
 
         // 磁盘枚举先行（<1ms），DB 查询在后台异步运行，不阻塞 LoadFolderAsync
@@ -282,7 +398,7 @@ public partial class MainWindowViewModel
         var enumerationStopwatch = Stopwatch.StartNew();
         try
         {
-            loadedFiles = await Task.Run(() =>
+            loadedFiles = preparedFiles ?? await Task.Run(() =>
             {
                 var files = new List<string>();
                 foreach (var file in Directory.EnumerateFiles(folder, "*.*", SearchOption.TopDirectoryOnly))
@@ -302,23 +418,30 @@ public partial class MainWindowViewModel
         }
         catch (Exception ex)
         {
-            StatusText = $"读取文件夹失败: {ex.Message}";
+            if (!folderWorkToken.IsCancellationRequested) StatusText = $"读取文件夹失败: {ex.Message}";
             return;
         }
         if (folderWorkToken.IsCancellationRequested || isCurrent?.Invoke() == false ||
             !IsFolderViewRequestCurrent(requestVersion, folder, showAllSubfolders)) return;
         PerfLogger.Log($"[SortPerf] enumeration_ms={enumerationStopwatch.ElapsedMilliseconds} count={loadedFiles.Count} recursive=false");
-        var loadedSnapshot = await SortFilesUsingCurrentSettingsAsync(loadedFiles, showAllSubfolders, folderWorkToken);
+        var loadedSnapshot = preparedSort ??
+            await TrySortFolderFilesAsync(loadedFiles, requestVersion, folder, showAllSubfolders, folderWorkToken);
+        if (loadedSnapshot is null) return;
         if (folderWorkToken.IsCancellationRequested || isCurrent?.Invoke() == false ||
             !IsFolderViewRequestCurrent(requestVersion, folder, showAllSubfolders)) return;
         PublishAllFiles(loadedFiles, loadedSnapshot);
         PerfLogger.Log($"[LoadFolder] disk-enum done count={_allFiles.Count} {sw.ElapsedMilliseconds}ms");
         AppLogger.Memory($"LoadFolder.DiskEnum count={_allFiles.Count}");
 
-        if (!await UpdateDisplayFilterAsync()) return;
+        if (!await UpdateDisplayFilterCoreAsync(isCurrent: () => !folderWorkToken.IsCancellationRequested &&
+            isCurrent?.Invoke() != false && IsFolderViewRequestCurrent(requestVersion, folder, showAllSubfolders))) return;
         SetDisplayPaging();
         if (ActiveFileList.Count == 0)
         {
+            _isNavigating = true;
+            CurrentPage = 0;
+            _isNavigating = false;
+            Images = new();
             LoadedInfoText = "";
             StatusText = HasDisplayFilter ? "没有符合当前筛选的文件" : "该文件夹内没有媒体文件";
             return;
@@ -327,7 +450,7 @@ public partial class MainWindowViewModel
 
         // 立即显示第一页 — 无后台 Task.Run，和 ShowAll 路径一致
         PerfLogger.Log($"[LoadFolder] A-before-getstart {sw.ElapsedMilliseconds}ms tid={Environment.CurrentManagedThreadId}");
-        int startPage = GetStartPageForLoadedFolder(preferredFilePath, null);
+        int startPage = GetStartPageForLoadedFolder(preferredFilePath, folderInfo?.LastPageIndex);
         PerfLogger.Log($"[LoadFolder] A-before-showpage page={startPage} {sw.ElapsedMilliseconds}ms");
         PerfLogger.Log($"[LoadFolder] show-page start page={startPage} {sw.ElapsedMilliseconds}ms");
         var firstPageStopwatch = Stopwatch.StartNew();
@@ -360,8 +483,14 @@ public partial class MainWindowViewModel
 
     public void ClearSearchHighlight()
     {
+        foreach (var node in _highlightedFolderNodes)
+            node.IsSearchHighlight = false;
+        _highlightedFolderNodes.Clear();
         foreach (var root in FolderTree)
-            ClearHighlightRecursive(root);
+        {
+            if (root.IsSearchHighlight)
+                root.IsSearchHighlight = false;
+        }
     }
 
     private void CaptureSelectionForNextPageRefresh()
@@ -394,38 +523,8 @@ public partial class MainWindowViewModel
         QueueDetailsSelectionRefresh();
     }
 
-    private static void ClearHighlightRecursive(FolderTreeNode node)
-    {
-        node.IsSearchHighlight = false;
-        foreach (var child in node.Children)
-            ClearHighlightRecursive(child);
-    }
-
-    private bool IsPathHighlighted(string normalizedPath)
-    {
-        foreach (var root in FolderTree)
-        {
-            if (IsPathHighlightedRecursive(root, normalizedPath))
-                return true;
-        }
-
-        return false;
-    }
-
-    private static bool IsPathHighlightedRecursive(FolderTreeNode node, string normalizedPath)
-    {
-        if (node.IsSearchHighlight &&
-            string.Equals(NormalizePath(node.Path), normalizedPath, StringComparison.OrdinalIgnoreCase))
-            return true;
-
-        foreach (var child in node.Children)
-        {
-            if (IsPathHighlightedRecursive(child, normalizedPath))
-                return true;
-        }
-
-        return false;
-    }
+    private bool IsPathHighlighted(string normalizedPath) =>
+        FindNodeByPath(normalizedPath)?.IsSearchHighlight == true;
 
     public async Task<FolderTreeNode?> ExpandAndHighlightFolderAsync(
         string targetPath,
@@ -540,6 +639,28 @@ public partial class MainWindowViewModel
                     NormalizePath(targetPathAtLevel),
                     StringComparison.OrdinalIgnoreCase));
 
+            if (nextNode == null && Directory.Exists(targetPathAtLevel))
+            {
+                var liveDirs = await Task.Run(() =>
+                {
+                    try
+                    {
+                        return Directory.EnumerateDirectories(currentNode.Path)
+                            .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
+                            .ToList();
+                    }
+                    catch { return new List<string>(); }
+                });
+                if (isCurrent?.Invoke() == false) return null;
+                await currentNode.SyncWithDirectoriesAsync(liveDirs);
+                if (isCurrent?.Invoke() == false) return null;
+                nextNode = currentNode.Children.FirstOrDefault(child =>
+                    string.Equals(
+                        NormalizePath(child.Path),
+                        NormalizePath(targetPathAtLevel),
+                        StringComparison.OrdinalIgnoreCase));
+            }
+
             if (nextNode == null)
             {
                 // 找不到子节点，可能是路径不存在或未加载
@@ -554,6 +675,7 @@ public partial class MainWindowViewModel
         if (currentNode != null)
         {
             currentNode.IsSearchHighlight = true;
+            _highlightedFolderNodes.Add(currentNode);
 
             if (syncSelection)
             {
@@ -579,6 +701,7 @@ public partial class MainWindowViewModel
 
     public Task RebuildFileListAsync()
     {
+        if (IsVirtualLocation) return RefreshVirtualLocationAsync();
         var requestVersion = BeginFolderViewRequest();
         return RebuildFileListAsync(requestVersion, CurrentFolder, ShowAllSubfolders, CurrentFolderWorkToken);
     }
@@ -587,16 +710,23 @@ public partial class MainWindowViewModel
         int requestVersion,
         string folderPath,
         bool showAllSubfolders,
-        CancellationToken folderWorkToken = default)
+        CancellationToken folderWorkToken = default,
+        int? preferredPage = null,
+        List<string>? preparedFiles = null,
+        FileSortSnapshot? preparedSort = null)
     {
-        if (string.IsNullOrEmpty(folderPath) || !Directory.Exists(folderPath))
+        if (preparedFiles is null && (string.IsNullOrEmpty(folderPath) || !Directory.Exists(folderPath)))
             return;
 
         if (folderWorkToken.IsCancellationRequested)
             return;
         var enumerationStopwatch = Stopwatch.StartNew();
         FileEnumerationResult rebuildEnumResult;
-        if (showAllSubfolders)
+        if (preparedFiles is not null)
+        {
+            rebuildEnumResult = new FileEnumerationResult(preparedFiles, false);
+        }
+        else if (showAllSubfolders)
         {
             rebuildEnumResult = await EnumerateMediaFilesAsync(folderPath, recursive: true, folderWorkToken);
         }
@@ -624,7 +754,9 @@ public partial class MainWindowViewModel
             !IsFolderViewRequestCurrent(requestVersion, folderPath, showAllSubfolders))
             return;
 
-        var rebuiltSnapshot = await SortFilesUsingCurrentSettingsAsync(rebuiltFiles, showAllSubfolders, folderWorkToken);
+        var rebuiltSnapshot = preparedSort ??
+            await TrySortFolderFilesAsync(rebuiltFiles, requestVersion, folderPath, showAllSubfolders, folderWorkToken);
+        if (rebuiltSnapshot is null) return;
         if (folderWorkToken.IsCancellationRequested ||
             !IsFolderViewRequestCurrent(requestVersion, folderPath, showAllSubfolders))
             return;
@@ -633,7 +765,8 @@ public partial class MainWindowViewModel
         AppLogger.Memory($"RebuildList count={rebuiltFiles.Count}");
         CaptureSelectionForNextPageRefresh();
         var firstPageStopwatch = Stopwatch.StartNew();
-        await RebuildDisplayFilterAsync(CurrentPage);
+        if (!await RebuildDisplayFilterAsync(preferredPage ?? CurrentPage, isCurrent: () =>
+            !folderWorkToken.IsCancellationRequested && IsFolderViewRequestCurrent(requestVersion, folderPath, showAllSubfolders))) return;
         PerfLogger.Log($"[SortPerf] first_page_ms={firstPageStopwatch.ElapsedMilliseconds} page={CurrentPage}");
         if (folderWorkToken.IsCancellationRequested ||
             !IsFolderViewRequestCurrent(requestVersion, folderPath, showAllSubfolders)) return;
@@ -665,6 +798,8 @@ public partial class MainWindowViewModel
                         // Refresh current page to show newly loaded tags
                         _ = _dispatcher.InvokeAsync(() =>
                         {
+                            if (token.IsCancellationRequested ||
+                                !IsFolderViewRequestCurrent(requestVersion, folderPath, showAllSubfolders)) return;
                             foreach (var item in Images)
                             {
                                 if (tagMap.TryGetValue(item.FilePath, out var tags))
@@ -682,9 +817,28 @@ public partial class MainWindowViewModel
         }
     }
 
+    private int _fileSortMetadataVersion;
+
     private void InvalidateFileSortSnapshot()
     {
         _fileSortSnapshot = null;
+        Interlocked.Increment(ref _fileSortMetadataVersion);
+    }
+
+    private async Task<FileSortSnapshot?> TrySortFolderFilesAsync(
+        List<string> files, int requestVersion, string folder, bool recursive, CancellationToken token)
+    {
+        try
+        {
+            return await SortFilesUsingCurrentSettingsAsync(files, recursive, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (!token.IsCancellationRequested && IsFolderViewRequestCurrent(requestVersion, folder, recursive))
+                StatusText = $"读取排序数据失败：{ex.Message}";
+        }
+        return null;
     }
 
     private void PublishAllFiles(
@@ -709,26 +863,37 @@ public partial class MainWindowViewModel
         bool showAllSubfolders,
         int mutationVersion,
         bool useFolderQuery,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        MediaScopeSnapshot? mediaScope = null,
+        BrowseLocation? destination = null)
     {
         var cached = new Dictionary<string, ImageMeta>(StringComparer.OrdinalIgnoreCase);
-        foreach (var pair in _metaCache)
-            cached[pair.Key] = pair.Value;
+        if (destination is null)
+            foreach (var pair in _metaCache)
+                cached[pair.Key] = pair.Value;
 
+        var source = mediaScope ?? (destination is null ? _browseScope : null);
+        var sourceKey = source?.Location.CacheKey ?? (destination ?? CurrentLocation)?.CacheKey;
+        var root = destination is null ? CurrentFolder : destination.PhysicalPath;
         return await _fileSortSnapshotBuilder.BuildAsync(
             files,
-            CurrentFolder,
+            root,
             showAllSubfolders,
             mutationVersion,
             _metaRepo,
             useFolderQuery,
             cached,
-            _fileSortSnapshot,
-            cancellationToken).ConfigureAwait(false);
+            destination is null && source == _browseScope ? _fileSortSnapshot : null,
+            cancellationToken,
+            sourceKey,
+            source?.Location.Kind == BrowseLocationKind.Virtual ? source.ByPath : null).ConfigureAwait(false);
     }
 
     private int BeginFolderViewRequest()
     {
+        Interlocked.Increment(ref _scopeContentVersion);
+        InvalidateSearchRequest();
+        if (IsRegionSearchActive) SuspendRegionSearch();
         InvalidateAutomaticMaintenance();
         CancelDisplayFilter();
         InvalidateFileSortSnapshot();

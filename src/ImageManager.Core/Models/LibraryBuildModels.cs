@@ -9,7 +9,16 @@ public enum LibraryBuildTarget
 public record LibraryBuildRequest(
     string ReferenceDirectory,
     LibraryBuildTarget Target,
-    int BatchSize = 8);
+    int BatchSize = 8,
+    int CheckpointInterval = 0,
+    bool CommitProgressOnCancel = false);
+
+public record HybridLibraryBuildRequest(
+    LibraryBuildTarget Target,
+    IReadOnlyList<long>? EntryIds = null,
+    int BatchSize = 8,
+    int CheckpointInterval = 10,
+    bool CommitProgressOnCancel = true);
 
 public record LibraryBuildProgress(
     int CurrentIndex,

@@ -151,16 +151,77 @@
         <Setter Property="Padding" Value="5,4"/>
         <Setter Property="MinHeight" Value="30"/>
     </Style>
-    <Style Selector="TreeView.workspace-tree">
+    <Style Selector="ListBox.workspace-tree">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Padding" Value="0"/>
+    </Style>
+    <Style Selector="ListBox.workspace-tree ListBoxItem">
+        <Setter Property="MinHeight" Value="30"/>
+        <Setter Property="Padding" Value="2,1"/>
+        <Setter Property="CornerRadius" Value="5"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="ListBox.workspace-tree ListBoxItem:pointerover">
+        <Setter Property="Background" Value="{DynamicResource WorkspaceHoverBrush}"/>
+    </Style>
+    <Style Selector="ListBox.workspace-tree ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource WorkspaceHoverBrush}"/>
+    </Style>
+    <Style Selector="ListBox.workspace-tree ListBoxItem:selected, ListBox.workspace-tree ListBoxItem:selected:pointerover">
+        <Setter Property="Background" Value="{DynamicResource WorkspaceSelectionBrush}"/>
+    </Style>
+    <Style Selector="ListBox.workspace-tree ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter, ListBox.workspace-tree ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource WorkspaceSelectionBrush}"/>
+    </Style>
+    <Style Selector="ToggleButton.tree-expander">
+        <Setter Property="Width" Value="18"/>
+        <Setter Property="Height" Value="22"/>
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="CornerRadius" Value="4"/>
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="HorizontalAlignment" Value="Center"/>
+        <Setter Property="Opacity" Value="0"/>
+        <Setter Property="IsHitTestVisible" Value="False"/>
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Border Background="{TemplateBinding Background}"
+                        CornerRadius="{TemplateBinding CornerRadius}"
+                        Padding="{TemplateBinding Padding}">
+                    <Path Name="PART_Chevron"
+                          Data="M 1,0 L 5,4 L 1,8"
+                          Stroke="{DynamicResource WorkspaceMutedBrush}"
+                          StrokeThickness="1.4"
+                          StrokeLineCap="Round"
+                          StrokeJoin="Round"
+                          Width="6" Height="8"
+                          Stretch="Uniform"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Center"/>
+                </Border>
+            </ControlTemplate>
+        </Setter>
+    </Style>
+    <Style Selector="ToggleButton.tree-expander:checked, ToggleButton.tree-expander:pressed">
         <Setter Property="Background" Value="Transparent"/>
     </Style>
-    <Style Selector="TreeView.workspace-tree TreeViewItem">
-        <Setter Property="MinHeight" Value="30"/>
-        <Setter Property="CornerRadius" Value="5"/>
+    <Style Selector="ToggleButton.tree-expander.has-expander">
+        <Setter Property="Opacity" Value="1"/>
+        <Setter Property="IsHitTestVisible" Value="True"/>
     </Style>
-    <Style Selector="TreeView.workspace-tree TreeViewItem:selected /template/ Border#PART_LayoutRoot, TreeView.workspace-tree TreeViewItem:selected /template/ Border#PART_LayoutRoot:pointerover">
-        <Setter Property="Background" Value="{DynamicResource WorkspaceSelectionBrush}"/>
-        <Setter Property="BorderBrush" Value="Transparent"/>
+    <Style Selector="ToggleButton.tree-expander.has-expander:pointerover">
+        <Setter Property="Background" Value="{DynamicResource WorkspaceHoverBrush}"/>
+    </Style>
+    <Style Selector="ToggleButton.tree-expander:pointerover /template/ Path#PART_Chevron">
+        <Setter Property="Stroke" Value="{DynamicResource WorkspaceTextBrush}"/>
+    </Style>
+    <Style Selector="ToggleButton.tree-expander:checked /template/ Path#PART_Chevron">
+        <Setter Property="RenderTransform" Value="rotate(90deg)"/>
     </Style>
     <Style Selector="Expander.workspace-manage">
         <Setter Property="Background" Value="Transparent"/>

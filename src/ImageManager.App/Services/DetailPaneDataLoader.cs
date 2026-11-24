@@ -22,6 +22,7 @@ public interface IDetailPaneDataLoader
         => LoadAsync(request, publishPreview, cancellationToken);
     bool UsesVersionedPreview => false;
     bool IsKnownPreviewVersionCurrent(string path, string version) => true;
+    bool IsPreviewVersionCurrent(string path, string version) => IsKnownPreviewVersionCurrent(path, version);
 }
 
 /// <summary>Single-file reads only. The caller serializes work, including uncancellable repository/native work.</summary>
@@ -32,6 +33,8 @@ public sealed class DetailPaneDataLoader(IImageMetaReadRepository metaRepo, IThu
     public bool UsesVersionedPreview => thumbCache is IMediaPreviewService;
     public bool IsKnownPreviewVersionCurrent(string path, string version) =>
         thumbCache is not ThumbnailCacheService cache || cache.IsKnownPreviewVersionCurrent(path, version);
+    public bool IsPreviewVersionCurrent(string path, string version) =>
+        thumbCache is not ThumbnailCacheService cache || cache.IsPreviewVersionCurrent(path, version);
 
     public Task<DetailPaneData> LoadAsync(DetailPaneLoadRequest request, CancellationToken cancellationToken)
         => LoadAsync(request, _ => Task.CompletedTask, cancellationToken);
@@ -52,8 +55,8 @@ public sealed class DetailPaneDataLoader(IImageMetaReadRepository metaRepo, IThu
             {
                 if (request.LoadThumbnail && request.FolderCoverMediaPath is { } coverPath)
                 {
-                    var cover = await Task.Run(() => ReadFolderCoverAsync(coverPath, request.DecodeWidth,
-                        cancellationToken), cancellationToken).ConfigureAwait(false);
+                    var cover = await FolderCoverLoader.LoadSelectedAsync(thumbCache, coverPath, request.DecodeWidth,
+                        cancellationToken).ConfigureAwait(false);
                     await publishPreview(cover).ConfigureAwait(false);
                 }
             }
@@ -111,39 +114,6 @@ public sealed class DetailPaneDataLoader(IImageMetaReadRepository metaRepo, IThu
         Action<FolderDetailsSnapshot> reportFolderProgress, CancellationToken ct)
         => request.LoadMetadata && folderDetails != null
             ? await folderDetails.GetAsync(request.Path, new FolderProgress(reportFolderProgress), ct).ConfigureAwait(false) : null;
-
-    private async Task<MediaPreviewResult> ReadFolderCoverAsync(string path, int width, CancellationToken ct)
-    {
-        try
-        {
-            if (thumbCache is ThumbnailCacheService cache)
-            {
-                if (FileTypeConstants.IsImageFile(path))
-                {
-                    var result = await cache.GetOrCreateThumbnailWithDiagnosticsAsync(path, width, ct)
-                        .ConfigureAwait(false);
-                    return result.Data is { Length: > 0 } && result.Version != null
-                        ? new(MediaPreviewState.Ready, result.Data, Version: result.Version)
-                        : new(MediaPreviewState.Failed);
-                }
-
-                var version = cache.GetPreviewVersion(path);
-                var cached = cache.TryGetCachedThumbnail(path, width).Data;
-                return cached is { Length: > 0 } && version != null && cache.IsPreviewVersionCurrent(path, version)
-                    ? new(MediaPreviewState.Ready, cached, Version: version)
-                    : new(MediaPreviewState.Failed);
-            }
-
-            var bytes = FileTypeConstants.IsImageFile(path)
-                ? (await thumbCache.GetOrCreateThumbnailAsync(path, width, ct).ConfigureAwait(false)).Data
-                : null;
-            return bytes is { Length: > 0 } ? new(MediaPreviewState.Ready, bytes) : new(MediaPreviewState.Failed);
-        }
-        catch (Exception) when (!ct.IsCancellationRequested)
-        {
-            return new(MediaPreviewState.Failed);
-        }
-    }
 
     private static async Task<MediaPreviewResult> ReadPreviewAsync(Func<Task<MediaPreviewResult>> read,
         CancellationToken cancellationToken)

@@ -71,6 +71,23 @@ public sealed class LongRunningViewModelTests
                 Completed: true,
                 Cancelled: false);
         }
+
+        public Task<LibraryBuildResult> BuildEntriesAsync(
+            HybridLibraryBuildRequest request,
+            IProgress<LibraryBuildProgress>? progress = null,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new LibraryBuildResult(0, 0, 0, 0, true, false));
+
+        public Task RemoveEntryFromStoreAsync(
+            LibraryBuildTarget target,
+            string entryName,
+            CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task RenameEntryInStoreAsync(
+            LibraryBuildTarget target,
+            string oldName,
+            string newName,
+            CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 
     [Fact]
@@ -128,9 +145,40 @@ public sealed class LongRunningViewModelTests
 
         // Cancel while running
         vm.Cancel();
+        Assert.True(vm.IsCancelling);
+        Assert.Contains("正在停止", vm.StatusText);
         await buildTask.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.False(vm.IsRunning);
+        Assert.False(vm.IsCancelling);
         Assert.Contains("取消", vm.StatusText);
+    }
+
+    [Fact]
+    public async Task Cancel_WhenPartialItemsSaved_DisplaysSavedCountAndResetsFlags()
+    {
+        var buildStarted = new TaskCompletionSource<bool>();
+        var mock = new MockLibraryBuilderService
+        {
+            ShouldDelay = true,
+            TotalItemsToReport = 20,
+            OnBuildStarted = () => buildStarted.TrySetResult(true)
+        };
+
+        var vm = new ArtistDbBuilderViewModel(mock)
+        {
+            ReferenceDir = "C:\\dummy\\path"
+        };
+
+        var buildTask = vm.BuildCommand.ExecuteAsync(null);
+        await buildStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Delay(130); // Let >= 1 simulated item complete
+
+        vm.Cancel();
+        await buildTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.False(vm.IsRunning);
+        Assert.False(vm.IsCancelling);
+        Assert.Contains("已保存", vm.StatusText);
     }
 }

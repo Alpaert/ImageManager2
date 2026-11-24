@@ -6,6 +6,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
+using Avalonia.LogicalTree;
 using Avalonia.Platform.Storage;
 using Avalonia.Styling;
 using CommunityToolkit.Mvvm.Messaging;
@@ -53,6 +54,8 @@ public partial class MainWindow : Window
     private VirtualizingWaterfallPanel? _continuousWaterfallPanel;
     private VirtualizingWaterfallPanel? _pagedWaterfallPanel;
     private bool _pagedViewportUpdatePending;
+    private ResponsiveFolderGridPanel? _folderGridPanel;
+    private bool _folderViewportUpdatePending;
     private ImageDisplayRange _continuousVisibleRange;
     private ContinuousScrollDirection _continuousScrollDirection;
     private int _continuousResizeAnchorIndex;
@@ -62,6 +65,14 @@ public partial class MainWindow : Window
     private bool _continuousInitialLayoutRunning;
     private bool _windowCloseStarted;
     private bool _windowCloseReady;
+    private static readonly DataFormat<string> InternalMediaDragFormat =
+        DataFormat.CreateStringApplicationFormat("image-manager-media-drag");
+    private string? _internalMediaDragKey;
+    private IReadOnlyCollection<MediaReference>? _internalMediaDragSelection;
+    private Border? _virtualDropTarget;
+    private CancellationTokenSource? _virtualTreeSelection;
+    private bool _syncingVirtualTreeSelection;
+    private bool _folderNavigationShortcutRunning;
 
     private sealed record ContinuousResizeAnchor(
         ContinuousImageItemSource Source, string Path, int Index, double RelativeY);
@@ -70,6 +81,8 @@ public partial class MainWindow : Window
     // Accessed only on the UI thread; reserve before the first await and release in finally.
     private FolderOperationScope? _autoTagScope;
     private FolderOperationScope? _characterMatchScope;
+    private FolderOperationScope? _artistMatchScope;
+    private bool _artistMatchGlobalRunning;
     private FolderOperationScope? _clearTagsScope;
     private string? _videoOriginalFrameTargetName;
     private string? _videoOriginalFrameTargetPath;
@@ -99,6 +112,7 @@ public partial class MainWindow : Window
             OnHoverPreviewTimerTick);
         CreateHoverPreviewCloseTimer();
         AddHandler(InputElement.KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
+        BackRequested += OnWindowBackRequested;
         ThumbnailScrollViewer.AddHandler(ScrollViewer.PointerWheelChangedEvent,
             OnThumbnailScrollWheel, RoutingStrategies.Tunnel);
         ThumbnailScrollViewer.AddHandler(PointerPressedEvent, OnThumbnailScrollPointerPressed, RoutingStrategies.Tunnel);
@@ -106,32 +120,20 @@ public partial class MainWindow : Window
         _scrollIdleTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(150), DispatcherPriority.Background,
             OnScrollIdleTimerTick);
         ItemsImages.LayoutUpdated += OnPagedItemsImagesLayoutUpdated;
+        ItemsFolders.LayoutUpdated += OnFolderItemsLayoutUpdated;
         ContinuousItemsImages.LayoutUpdated += OnContinuousItemsImagesLayoutUpdated;
-        LstFolders.AddHandler(TreeViewItem.ExpandedEvent,
-            (_, e) =>
-            {
-                if (e.Source is TreeViewItem tvi && tvi.DataContext is ViewModels.FolderTreeNode node)
-                    node.IsExpanded = true;
-            },
-            RoutingStrategies.Bubble);
-        LstFolders.AddHandler(TreeViewItem.CollapsedEvent,
-            (_, e) =>
-            {
-                if (e.Source is TreeViewItem tvi && tvi.DataContext is ViewModels.FolderTreeNode node)
-                    node.IsExpanded = false;
-            },
-            RoutingStrategies.Bubble);
         LstFolders.AddHandler(InputElement.PointerPressedEvent,
             (_, e) =>
             {
                 if (!e.GetCurrentPoint(LstFolders).Properties.IsRightButtonPressed) return;
                 e.Handled = true;
-                var el = e.Source as Control;
-                while (el != null && el is not TreeViewItem)
-                    el = el.Parent as Control;
-                _rightClickedFolder = (el as TreeViewItem)?.DataContext as ViewModels.FolderTreeNode;
+                var item = (e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true);
+                _rightClickedFolder = item?.DataContext as ViewModels.FolderTreeNode;
             },
             RoutingStrategies.Tunnel);
+        LstFolders.AddHandler(InputElement.KeyDownEvent, OnFolderTreeKeyDown, RoutingStrategies.Tunnel);
+        LstVirtualFolders.AddHandler(InputElement.KeyDownEvent, OnVirtualFolderTreeKeyDown, RoutingStrategies.Tunnel);
+        LstVirtualFolders.AddHandler(DragDrop.DragLeaveEvent, (_, _) => SetVirtualDropTarget(null));
         Closed += (_, _) => Vm.CancelActiveBackgroundTasks();
     }
 
@@ -139,7 +141,7 @@ public partial class MainWindow : Window
     {
         // The built-in preview only decodes images. Video and music remain in
         // the browser and open through their system-default handlers.
-        var fileList = Vm.ActiveFileList.Where(FileTypeConstants.IsImageFile).ToList();
+        var fileList = Vm.ActiveFileList.Where(path => FileTypeConstants.IsImageFile(path) && IsSourceAvailable(path)).ToList();
         if (fileList.Count == 0)
             return;
         int index = fileList.FindIndex(f => string.Equals(f, filePath, StringComparison.OrdinalIgnoreCase));
@@ -189,7 +191,8 @@ public partial class MainWindow : Window
 
     private async Task DeleteSelectedFilesAsync(IEnumerable<string> filePaths)
     {
-        await Vm.DeleteFilesAsync(filePaths);
+        var targets = filePaths.ToArray();
+        if (RequireMediaSources(targets)) await Vm.DeleteFilesAsync(targets);
     }
 
     private async Task CopySelectedImagesToClipboardAsync()
@@ -198,7 +201,7 @@ public partial class MainWindow : Window
         if (topLevel == null) return;
 
         var selectedPaths = GetSelectedFilePaths();
-        if (selectedPaths.Count == 0) return;
+        if (selectedPaths.Count == 0 || !RequireMediaSources(selectedPaths)) return;
 
         try
         {
@@ -218,7 +221,7 @@ public partial class MainWindow : Window
 
     private async Task CopyImageToClipboardAsync(string filePath)
     {
-        if (!File.Exists(filePath)) return;
+        if (!RequireMediaSources([filePath]) || !File.Exists(filePath)) return;
         try
         {
             var topLevel = TopLevel.GetTopLevel(this);
@@ -253,6 +256,7 @@ public partial class MainWindow : Window
         await Vm.InitializeAsync();
         if (_windowCloseStarted)
             return;
+        await SyncVirtualTreeSelectionAsync();
 
         OnlineSearchHelper.SetTempDir(Path.Combine(Vm.AppSettings.DiskCacheDirectory, "search_temp"));
         OnlineSearchHelper.CleanupOldTempFiles();
@@ -261,8 +265,15 @@ public partial class MainWindow : Window
         Vm.ScrollToSelectedRequested += OnScrollToSelected;
         Vm.ScrollSearchResultsToTopRequested += OnScrollSearchResultsToTop;
         Vm.TreeScrollToNodeRequested += OnTreeScrollToNode;
+        if (Vm.SelectedFolderNode is { } startupNode)
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!_windowCloseStarted && ReferenceEquals(Vm.SelectedFolderNode, startupNode))
+                    OnTreeScrollToNode(startupNode);
+            }, DispatcherPriority.Loaded);
         AttachContinuousWaterfallPanelWhenAvailable();
         AttachPagedWaterfallPanelWhenAvailable();
+        AttachFolderGridPanelWhenAvailable();
 
         // Restore startup size
         if (Vm.AppSettings.StartupWidth > 0) Width = Vm.AppSettings.StartupWidth;
@@ -306,6 +317,18 @@ public partial class MainWindow : Window
                 return;
             }
         }
+        if ((e.Key == Key.Back && e.KeyModifiers is KeyModifiers.None or KeyModifiers.Alt) ||
+            (e.Key == Key.BrowserBack && e.KeyModifiers == KeyModifiers.None))
+        {
+            // Both the routed source and the focus owner can sit inside a control template.
+            if (UsesOwnFolderNavigationInput(e.Source) ||
+                UsesOwnFolderNavigationInput(FocusManager?.GetFocusedElement()))
+                return;
+
+            await RunFolderNavigationShortcutAsync(e, goToParent: e.KeyModifiers == KeyModifiers.Alt);
+            return;
+        }
+
         if (e.Source is Visual source &&
             (ReferenceEquals(source, PreviewToggle) || ReferenceEquals(source, RegionPreviewToggle) ||
              source.FindAncestorOfType<DetailPreviewPane>(includeSelf: true) is not null ||
@@ -387,6 +410,55 @@ public partial class MainWindow : Window
             return;
 
         await EditTagForItemAsync(target);
+    }
+
+    private async void OnWindowBackRequested(object? sender, RoutedEventArgs e)
+    {
+        if (UsesOwnFolderNavigationInput(FocusManager?.GetFocusedElement())) return;
+        await RunFolderNavigationShortcutAsync(e, goToParent: false);
+    }
+
+    private async Task RunFolderNavigationShortcutAsync(RoutedEventArgs e, bool goToParent)
+    {
+        if (_windowCloseStarted || DataContext is not MainWindowViewModel { CanUseFolderNavigationShortcuts: true } vm)
+            return;
+
+        e.Handled = true;
+        if (_folderNavigationShortcutRunning) return;
+
+        _folderNavigationShortcutRunning = true;
+        try
+        {
+            if (goToParent)
+                await vm.NavigateToParentAsync();
+            else
+                await vm.NavigateBackAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            // A newer navigation or window shutdown can supersede this request.
+        }
+        catch (Exception ex)
+        {
+            ReportVirtualFolderError(goToParent ? "返回上一级失败" : "返回上一位置失败", ex);
+        }
+        finally
+        {
+            _folderNavigationShortcutRunning = false;
+        }
+    }
+
+    private bool UsesOwnFolderNavigationInput(object? element)
+    {
+        static bool OwnsInput(object item) => item is TextBox or AutoCompleteBox or NumericUpDown or
+            MenuBase or MenuItem or Popup or OverlayLayer or ComboBox { IsDropDownOpen: true };
+
+        if (element is Visual visual &&
+            (TopLevel.GetTopLevel(visual) is { } topLevel && !ReferenceEquals(topLevel, this) ||
+             visual.GetSelfAndVisualAncestors().Any(OwnsInput)))
+            return true;
+
+        return element is ILogical logical && logical.GetSelfAndLogicalAncestors().Any(OwnsInput);
     }
 
     private void OnThumbnailScrollWheel(object? sender, PointerWheelEventArgs e)
@@ -608,45 +680,353 @@ public partial class MainWindow : Window
             Vm.SelectFolderSuggestionCommand.Execute(folder);
     }
 
+    private async void LstVirtualFolders_SelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingVirtualTreeSelection || e.AddedItems.Count == 0) return;
+        if (e.AddedItems[0] is not VirtualFolderTreeNode { Id: > 0 } node)
+        {
+            await SyncVirtualTreeSelectionAsync();
+            return;
+        }
+        CloseHoverPreview();
+        await NavigateToVirtualFolderAsync(node.Id);
+    }
+
+    private async Task NavigateToVirtualFolderAsync(long id)
+    {
+        try { await Vm.NavigateToLocationAsync(BrowseLocation.ForVirtual(id)); }
+        catch (Exception ex) { ReportVirtualFolderError("打开合集失败", ex); }
+    }
+
+    private void OnFolderTreeKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.KeyModifiers != KeyModifiers.None ||
+            e.Key is not (Key.Left or Key.Right) ||
+            UsesOwnFolderNavigationInput(e.Source) ||
+            UsesOwnFolderNavigationInput(FocusManager?.GetFocusedElement()) ||
+            LstFolders.SelectedItem is not ViewModels.FolderTreeNode node)
+            return;
+
+        e.Handled = true;
+        if (e.Key == Key.Right)
+        {
+            if (!node.IsExpanded && node.HasExpander)
+            {
+                node.IsExpanded = true;
+                return;
+            }
+
+            if (node.IsExpanded &&
+                node.Children.FirstOrDefault(c => !ViewModels.FolderTreeNode.IsPlaceholderNode(c)) is { } firstChild)
+            {
+                LstFolders.SelectedItem = firstChild;
+                ScrollTreeItemIntoViewAndFocus(LstFolders, firstChild);
+            }
+            return;
+        }
+
+        if (node.IsExpanded)
+        {
+            node.IsExpanded = false;
+            return;
+        }
+
+        if (node.Depth > 0 &&
+            FindParentInFlattenedTree(Vm.FlattenedFolderTree, node, n => n.Depth) is { } parent)
+        {
+            LstFolders.SelectedItem = parent;
+            ScrollTreeItemIntoViewAndFocus(LstFolders, parent);
+        }
+    }
+
+    private void OnVirtualFolderTreeKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.KeyModifiers != KeyModifiers.None ||
+            e.Key is not (Key.Left or Key.Right) ||
+            UsesOwnFolderNavigationInput(e.Source) ||
+            UsesOwnFolderNavigationInput(FocusManager?.GetFocusedElement()) ||
+            LstVirtualFolders.SelectedItem is not VirtualFolderTreeNode node)
+            return;
+
+        e.Handled = true;
+        if (e.Key == Key.Right)
+        {
+            if (!node.IsExpanded && node.HasExpander)
+            {
+                node.IsExpanded = true;
+                return;
+            }
+
+            if (node.IsExpanded &&
+                node.Children.FirstOrDefault(c => !c.IsPlaceholder) is { } firstChild)
+            {
+                LstVirtualFolders.SelectedItem = firstChild;
+                ScrollTreeItemIntoViewAndFocus(LstVirtualFolders, firstChild);
+            }
+            return;
+        }
+
+        if (node.IsExpanded)
+        {
+            node.IsExpanded = false;
+            return;
+        }
+
+        if (node.Depth > 0 &&
+            FindParentInFlattenedTree(Vm.FlattenedVirtualFolderTree, node, n => n.Depth) is { } parent)
+        {
+            LstVirtualFolders.SelectedItem = parent;
+            ScrollTreeItemIntoViewAndFocus(LstVirtualFolders, parent);
+        }
+    }
+
+    private static TNode? FindParentInFlattenedTree<TNode>(
+        IReadOnlyList<TNode> nodes,
+        TNode target,
+        Func<TNode, int> getDepth) where TNode : class
+    {
+        var targetDepth = getDepth(target);
+        if (targetDepth <= 0) return null;
+
+        var index = -1;
+        for (var i = 0; i < nodes.Count; i++)
+        {
+            if (ReferenceEquals(nodes[i], target))
+            {
+                index = i;
+                break;
+            }
+        }
+
+        for (var i = index - 1; i >= 0; i--)
+        {
+            if (getDepth(nodes[i]) == targetDepth - 1)
+                return nodes[i];
+        }
+        return null;
+    }
+
+    private static void ScrollTreeItemIntoViewAndFocus(ListBox listBox, object item)
+    {
+        listBox.ScrollIntoView(item);
+        listBox.UpdateLayout();
+        var container = listBox.ContainerFromItem(item);
+        container?.BringIntoView();
+        container?.Focus();
+    }
+
+    private async Task SyncVirtualTreeSelectionAsync()
+    {
+        _virtualTreeSelection?.Cancel();
+        using var request = new CancellationTokenSource();
+        _virtualTreeSelection = request;
+        var ct = request.Token;
+        try
+        {
+            VirtualFolderTreeNode? node = null;
+            if (Vm.CurrentLocation?.VirtualFolderId is { } id && Vm.VirtualFolderRepository is { } repository)
+            {
+                var ancestors = await repository.GetAncestorsAsync(id, ct);
+                node = await VirtualFolderTreeNode.FindAndExpandAsync(Vm.VirtualFolderTree, ancestors, repository, ct);
+            }
+            ct.ThrowIfCancellationRequested();
+            _syncingVirtualTreeSelection = true;
+            try { LstVirtualFolders.SelectedItem = node; }
+            finally { _syncingVirtualTreeSelection = false; }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) { ReportVirtualFolderError("定位合集失败", ex); }
+        finally
+        {
+            if (ReferenceEquals(_virtualTreeSelection, request)) _virtualTreeSelection = null;
+        }
+    }
+
+    private static VirtualFolderTreeNode? GetClickedVirtualFolder(object? sender) =>
+        sender is MenuItem { DataContext: VirtualFolderTreeNode { Id: > 0 } node } ? node : null;
+
+    // Only visit materialized nodes: unloaded descendants have no expansion state to clear.
+    private static IEnumerable<T> EnumerateTreeBranch<T>(T root, Func<T, IEnumerable<T>> children)
+    {
+        var pending = new Stack<T>();
+        pending.Push(root);
+        while (pending.TryPop(out var node))
+        {
+            yield return node;
+            foreach (var child in children(node)) pending.Push(child);
+        }
+    }
+
+    private void CollapseFolderBranch_Click(object? sender, RoutedEventArgs e)
+    {
+        if (GetContextMenuFolder(sender) is not { } node) return;
+        foreach (var descendant in EnumerateTreeBranch(node, n => n.Children).Reverse())
+            descendant.IsExpanded = false;
+    }
+
+    private void VirtualFolderContextMenu_Opened(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not ContextMenu menu) return;
+        foreach (var item in menu.Items.OfType<MenuItem>().Where(item => item.Classes.Contains("collapse-branch")))
+            item.IsEnabled = GetClickedVirtualFolder(item) is { } node &&
+                EnumerateTreeBranch(node, n => n.Children).Any(n => n.IsExpanded);
+    }
+
+    private void CollapseVirtualFolderBranch_Click(object? sender, RoutedEventArgs e)
+    {
+        if (GetClickedVirtualFolder(sender) is not { } node) return;
+        foreach (var descendant in EnumerateTreeBranch(node, n => n.Children).Reverse())
+            descendant.IsExpanded = false;
+    }
+
+    private async void CreateVirtualRoot_Click(object? sender, RoutedEventArgs e) =>
+        await CreateVirtualFolderAsync(this, null);
+
+    private async void CreateVirtualChild_Click(object? sender, RoutedEventArgs e)
+    {
+        if (GetClickedVirtualFolder(sender) is { } parent)
+            await CreateVirtualFolderAsync(this, parent);
+    }
+
+    private async Task<bool> CreateVirtualFolderAsync(Window owner, VirtualFolderTreeNode? parent)
+    {
+        if (Vm.VirtualFolderRepository == null) return false;
+        return await ShowVirtualFolderNameDialogAsync(owner, parent == null ? "新建合集" : "新建子合集",
+            parent?.FullPath, null, async name => { await Vm.CreateVirtualFolderAsync(parent?.Id, name); });
+    }
+
+    private async void RenameVirtualFolder_Click(object? sender, RoutedEventArgs e)
+    {
+        if (GetClickedVirtualFolder(sender) is { } node)
+            await ShowVirtualFolderNameDialogAsync(this, "重命名合集", node.FullPath,
+                node.Name, name => Vm.RenameVirtualFolderAsync(node.Id, name));
+    }
+
+    private async Task<bool> ShowVirtualFolderNameDialogAsync(Window owner, string title, string? path,
+        string? initialName, Func<string, Task> saveAsync)
+    {
+        var window = new Window
+        {
+            Title = title, Width = 410, SizeToContent = SizeToContent.Height, CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false
+        };
+        var name = new TextBox { Text = initialName, PlaceholderText = "输入合集名称" };
+        var error = new TextBlock { TextWrapping = Avalonia.Media.TextWrapping.Wrap, IsVisible = false };
+        var save = new Button { Content = "保存", IsDefault = true };
+        var cancel = new Button { Content = "取消", IsCancel = true };
+        var body = new StackPanel { Spacing = 10, Margin = new Thickness(20) };
+        if (path != null) body.Children.Add(new TextBlock { Text = path, TextWrapping = Avalonia.Media.TextWrapping.Wrap });
+        body.Children.Add(name);
+        body.Children.Add(error);
+        body.Children.Add(new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right,
+            Spacing = 8, Children = { cancel, save }
+        });
+        window.Content = body;
+        window.Opened += (_, _) => { name.Focus(); name.SelectAll(); };
+        window.Closing += (_, args) => { if (!save.IsEnabled) args.Cancel = true; };
+        cancel.Click += (_, _) => window.Close(false);
+        save.Click += async (_, _) =>
+        {
+            save.IsEnabled = cancel.IsEnabled = name.IsEnabled = false;
+            error.IsVisible = false;
+            var saved = false;
+            try
+            {
+                await saveAsync(name.Text ?? string.Empty);
+                saved = true;
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error($"{title}失败：{ex}");
+                error.Text = MainWindowViewModel.DescribeVirtualFolderError(ex);
+                error.IsVisible = true;
+            }
+            finally { save.IsEnabled = cancel.IsEnabled = name.IsEnabled = true; }
+            if (saved) window.Close(true);
+            else name.Focus();
+        };
+        return await window.ShowDialog<bool>(owner);
+    }
+
+    private async void DeleteVirtualFolder_Click(object? sender, RoutedEventArgs e)
+    {
+        if (GetClickedVirtualFolder(sender) is not { } node || Vm.VirtualFolderRepository is not { } repository) return;
+        try
+        {
+            var changed = false;
+            while (!_windowCloseStarted)
+            {
+                var ancestors = await repository.GetAncestorsAsync(node.Id);
+                var plan = await repository.PreviewDeleteAsync(node.Id);
+                var description = $"将删除此合集、{plan.DescendantCount} 个子合集和 {plan.MembershipCount} 条关联，涉及 {plan.MediaCount} 项媒体。源文件会保留。";
+                if (changed) description = $"删除范围已变化，请重新确认。\n{description}";
+                if (!await Settings.FolderActionDialog.ShowConfirmAsync(this, "删除合集", "确认删除",
+                        string.Join(" / ", ancestors.Select(folder => folder.Name)), description, "删除合集")) return;
+                try
+                {
+                    await Vm.DeleteVirtualFolderAsync(node.Id, plan.SnapshotToken,
+                        ancestors.Where(folder => folder.Id != node.Id).Select(folder => folder.Id).ToArray());
+                    return;
+                }
+                catch (VirtualFolderOperationException ex) when (ex.Code == VirtualFolderError.ScopeChanged)
+                {
+                    changed = true;
+                }
+            }
+        }
+        catch (Exception ex) { ReportVirtualFolderError("删除合集失败", ex); }
+    }
+
+    private void ReportVirtualFolderError(string operation, Exception ex)
+    {
+        AppLogger.Error($"{operation}：{ex}");
+        if (!_windowCloseStarted) Vm.StatusText = $"{operation}：{MainWindowViewModel.DescribeVirtualFolderError(ex)}";
+    }
+
     private void LstFolders_DragOver(object? sender, Avalonia.Input.DragEventArgs e)
     {
-        e.DragEffects = Avalonia.Input.DragDropEffects.Copy;
+        if (ReferenceEquals(sender, LstVirtualFolders))
+        {
+            var row = GetVirtualDropRow(e);
+            var canDrop = row?.DataContext is VirtualFolderTreeNode { Id: > 0 } && GetInternalDragSelection(e) != null;
+            SetVirtualDropTarget(canDrop ? row : null);
+            e.DragEffects = canDrop ? DragDropEffects.Copy : DragDropEffects.None;
+        }
+        else
+        {
+            SetVirtualDropTarget(null);
+            e.DragEffects = GetPhysicalDropNode(e) is { Path.Length: > 0 } ? DragDropEffects.Copy : DragDropEffects.None;
+        }
         e.Handled = true;
     }
 
     private async void LstFolders_Drop(object? sender, Avalonia.Input.DragEventArgs e)
     {
+        e.Handled = true;
         try
         {
+            if (ReferenceEquals(sender, LstVirtualFolders))
+            {
+                var target = GetVirtualDropRow(e)?.DataContext as VirtualFolderTreeNode;
+                var selection = GetInternalDragSelection(e);
+                SetVirtualDropTarget(null);
+                if (target is { Id: > 0 } && selection is not null)
+                    await Vm.AddToVirtualFolderAsync(target.Id, selection);
+                return;
+            }
+
+            var targetFolder = GetPhysicalDropNode(e)?.Path;
+            if (string.IsNullOrEmpty(targetFolder)) return;
             var filePaths = ExtractAllFilePaths(e);
             if (filePaths.Count == 0) return;
 
-            // Get target folder from selected or hovered tree item
-            string? targetFolder = null;
-            if (sender is TreeView tv)
+            var copied = await Task.Run(() =>
             {
-                targetFolder = (tv.SelectedItem as ViewModels.FolderTreeNode)?.Path;
-                if (string.IsNullOrEmpty(targetFolder))
-                {
-                    var pos = e.GetPosition(tv);
-                    var element = tv.InputHitTest(pos) as Avalonia.Visual;
-                    while (element != null)
-                    {
-                        if (element is TreeViewItem tvi && tvi.DataContext is ViewModels.FolderTreeNode fn)
-                        {
-                            targetFolder = fn.Path;
-                            break;
-                        }
-                        element = element.GetVisualParent();
-                    }
-                }
-            }
-
-            if (string.IsNullOrEmpty(targetFolder) || !Directory.Exists(targetFolder)) return;
-
-            await Task.Run(() =>
-            {
-                Directory.CreateDirectory(targetFolder);
+                if (!Directory.Exists(targetFolder)) return 0;
+                var count = 0;
                 foreach (var sourcePath in filePaths)
                 {
                     if (!File.Exists(sourcePath)) continue;
@@ -655,17 +1035,51 @@ public partial class MainWindow : Window
                         var destPath = Common.Helpers.PathHelper.GetNonConflictingPath(
                             Path.Combine(targetFolder, Path.GetFileName(sourcePath)));
                         File.Copy(sourcePath, destPath);
+                        count++;
                     }
-                    catch { }
+                    catch (Exception ex) { AppLogger.Warn($"复制文件失败：{sourcePath}，{ex.Message}"); }
                 }
+                return count;
             });
 
             if (IsFolderWithinCurrentView(targetFolder))
                 await Vm.RefreshCurrentFolderFromDiskAsync("folder-drop");
 
-            Vm.StatusText = $"已复制 {filePaths.Count} 个文件到目标文件夹";
+            Vm.StatusText = copied == filePaths.Count
+                ? $"已复制 {copied} 个文件到目标文件夹"
+                : $"已复制 {copied} 个文件，{filePaths.Count - copied} 个文件未能复制。";
         }
-        catch { }
+        catch (Exception ex) { ReportVirtualFolderError("添加或复制媒体失败", ex); }
+    }
+
+    private FolderTreeNode? GetPhysicalDropNode(DragEventArgs e) =>
+        (LstFolders.InputHitTest(e.GetPosition(LstFolders)) as Visual)?
+            .FindAncestorOfType<ListBoxItem>(includeSelf: true)?.DataContext as FolderTreeNode;
+
+    private Border? GetVirtualDropRow(DragEventArgs e)
+    {
+        var hit = LstVirtualFolders.InputHitTest(e.GetPosition(LstVirtualFolders)) as Visual;
+        for (var element = hit; element != null && !ReferenceEquals(element, LstVirtualFolders); element = element.GetVisualParent())
+        {
+            if (element is Border border && border.Classes.Contains("virtual-folder-row"))
+                return border;
+            if (element is ListBoxItem item)
+                return item.GetVisualDescendants().OfType<Border>()
+                    .FirstOrDefault(border => border.Classes.Contains("virtual-folder-row"));
+        }
+        return null;
+    }
+
+    private IReadOnlyCollection<MediaReference>? GetInternalDragSelection(DragEventArgs e) =>
+        _internalMediaDragKey != null && e.DataTransfer.TryGetValue(InternalMediaDragFormat) == _internalMediaDragKey
+            ? _internalMediaDragSelection : null;
+
+    private void SetVirtualDropTarget(Border? border)
+    {
+        if (ReferenceEquals(_virtualDropTarget, border)) return;
+        _virtualDropTarget?.Classes.Remove("virtual-drop-target");
+        _virtualDropTarget = border;
+        _virtualDropTarget?.Classes.Add("virtual-drop-target");
     }
 
     private bool IsFolderWithinCurrentView(string targetFolder)
@@ -691,62 +1105,10 @@ public partial class MainWindow : Window
     /// <summary>Extract ALL file paths from DragEventArgs (not just images)</summary>
     private static List<string> ExtractAllFilePaths(Avalonia.Input.DragEventArgs e)
     {
-        var result = new List<string>();
-        var dt = e.DataTransfer;
-        if (dt == null) return result;
-
-        foreach (var item in dt.Items)
-        {
-            try
-            {
-                var m = item.GetType().GetMethod("GetText");
-                if (m != null)
-                {
-                    var text = m.Invoke(item, null) as string;
-                    if (!string.IsNullOrEmpty(text))
-                    {
-                        foreach (var line in text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
-                        {
-                            var p = line.Trim();
-                            if (File.Exists(p)) result.Add(p);
-                        }
-                    }
-                }
-            }
-            catch { }
-            try
-            {
-                foreach (var fmt in item.Formats)
-                {
-                    try
-                    {
-                        var raw = item.TryGetRaw(fmt);
-                        if (raw is string s && File.Exists(s)) result.Add(s);
-                        if (raw is System.Collections.IEnumerable en)
-                        {
-                            foreach (var obj in en)
-                            {
-                                if (obj is string ps && File.Exists(ps)) result.Add(ps);
-                                try
-                                {
-                                    var pathProp = obj?.GetType().GetProperty("Path");
-                                    if (pathProp != null)
-                                    {
-                                        var uri = pathProp.GetValue(obj);
-                                        var localPath = uri?.GetType().GetProperty("LocalPath")?.GetValue(uri) as string;
-                                        if (localPath != null && File.Exists(localPath)) result.Add(localPath);
-                                    }
-                                }
-                                catch { }
-                            }
-                        }
-                    }
-                    catch { }
-                }
-            }
-            catch { }
-        }
-        return result;
+        var data = e.DataTransfer;
+        var storagePaths = data.TryGetFiles()?.Select(item => item.TryGetLocalPath()).OfType<string>() ?? [];
+        var textPaths = data.TryGetText()?.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
+        return storagePaths.Concat(textPaths).Where(Path.IsPathFullyQualified).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     // ==================== Toolbar Buttons ====================
@@ -883,7 +1245,8 @@ public partial class MainWindow : Window
         _selectedFolderCard = folder;
         folder.IsSelected = true;
         Vm.ReplaceSelectedFiles(Array.Empty<string>());
-        Vm.FocusDetailFolder(folder.FolderPath);
+        if (folder.VirtualFolderId is { } virtualId) Vm.FocusVirtualFolder(virtualId);
+        else Vm.FocusDetailFolder(folder.FolderPath);
     }
 
     private void ImagePanelHost_PointerPressed(object? sender, Avalonia.Input.PointerPressedEventArgs e)
@@ -1122,7 +1485,7 @@ public partial class MainWindow : Window
     {
         if (sender is not Border border || border.DataContext is not ImageViewItem item)
             return;
-        if (!FileTypeConstants.IsImageFile(item.FilePath) || !File.Exists(item.FilePath))
+        if (!IsSourceAvailable(item.FilePath) || !FileTypeConstants.IsImageFile(item.FilePath) || !File.Exists(item.FilePath))
             return;
 
         var pointer = this.PointToScreen(e.GetPosition(this));
@@ -1343,6 +1706,9 @@ public partial class MainWindow : Window
 
     private void OnViewModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
+        if (e.PropertyName is nameof(MainWindowViewModel.CurrentLocation) or nameof(MainWindowViewModel.VirtualFolderTree))
+            _ = SyncVirtualTreeSelectionAsync();
+
         if (e.PropertyName == nameof(MainWindowViewModel.Images))
         {
             StopWheelAnimation();
@@ -1758,6 +2124,41 @@ public partial class MainWindow : Window
     private void OnPagedItemsImagesLayoutUpdated(object? sender, EventArgs e) =>
         AttachPagedWaterfallPanelWhenAvailable();
 
+    private void OnFolderItemsLayoutUpdated(object? sender, EventArgs e) =>
+        AttachFolderGridPanelWhenAvailable();
+
+    private void AttachFolderGridPanelWhenAvailable()
+    {
+        if (ItemsFolders.ItemsPanelRoot is not ResponsiveFolderGridPanel panel ||
+            ReferenceEquals(panel, _folderGridPanel))
+            return;
+
+        if (_folderGridPanel is not null)
+            _folderGridPanel.ViewportRangeChanged -= OnFolderViewportRangeChanged;
+
+        _folderGridPanel = panel;
+        panel.ViewportRangeChanged += OnFolderViewportRangeChanged;
+        QueueFolderViewportUpdate();
+    }
+
+    private void OnFolderViewportRangeChanged(object? sender, EventArgs e) =>
+        QueueFolderViewportUpdate();
+
+    private void QueueFolderViewportUpdate()
+    {
+        if (_folderViewportUpdatePending || _windowCloseStarted)
+            return;
+
+        _folderViewportUpdatePending = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _folderViewportUpdatePending = false;
+            if (_windowCloseStarted || _folderGridPanel is not { } panel || DataContext is not MainWindowViewModel vm)
+                return;
+            vm.UpdateFolderViewportRange(panel.CurrentVisibleRange, panel.CurrentRetainedRange);
+        }, DispatcherPriority.Background);
+    }
+
     private void AttachPagedWaterfallPanelWhenAvailable()
     {
         if (ItemsImages.ItemsPanelRoot is not VirtualizingWaterfallPanel panel || ReferenceEquals(panel, _pagedWaterfallPanel))
@@ -1829,7 +2230,37 @@ public partial class MainWindow : Window
         Vm.UpdateContinuousDisplayViewport(_continuousVisibleRange, range, _continuousScrollDirection);
     }
 
-    private void ThumbnailContextMenu_Opened(object? sender, RoutedEventArgs e) => CloseHoverPreview();
+    private void ThumbnailContextMenu_Opened(object? sender, RoutedEventArgs e)
+    {
+        CloseHoverPreview();
+        if (sender is not ContextMenu menu ||
+            (menu.PlacementTarget as Control)?.DataContext is not ImageViewItem clicked) return;
+
+        var selection = GetTargetFilePathsForContextMenu(clicked);
+        var missing = GetAvailability(clicked.FilePath) == MediaAvailability.Missing;
+        var scoped = Vm.TryCaptureVirtualMembershipScope(out _, out _);
+        var canOperateOnSelection = selection.All(IsSourceAvailable);
+        var unavailableMessage = selection.Select(SourceUnavailableMessage).FirstOrDefault(message => message != null);
+        foreach (var item in menu.Items.OfType<MenuItem>())
+        {
+            var needsSource = item.Classes.Contains("needs-source");
+            var needsSelectionSources = item.Classes.Contains("needs-selection-sources");
+            if (needsSource || needsSelectionSources)
+            {
+                item.IsEnabled = needsSource ? IsSourceAvailable(clicked.FilePath) : canOperateOnSelection;
+                ToolTip.SetTip(item, needsSource ? SourceUnavailableMessage(clicked.FilePath) : unavailableMessage);
+                ToolTip.SetShowOnDisabled(item, true);
+            }
+            if (item.Classes.Contains("virtual-add")) item.IsVisible = Vm.VirtualFolderRepository != null;
+            if (item.Classes.Contains("recog-link")) item.IsVisible = Vm.RecognitionLibraryRepository != null;
+            if (item.Classes.Contains("virtual-remove"))
+            {
+                item.IsVisible = scoped;
+                item.Header = missing ? "移除失效关联…" : "从合集中移除…";
+            }
+            if (item.Classes.Contains("virtual-relink")) item.IsVisible = missing && Vm.GetMediaId(clicked.FilePath) != null;
+        }
+    }
 
     private async void Thumbnail_PointerMoved(object? sender, Avalonia.Input.PointerEventArgs e)
     {
@@ -1840,7 +2271,7 @@ public partial class MainWindow : Window
         _pendingClick = null; // movement cancels deferred single-select
         var point = e.GetCurrentPoint(border);
         var pointer = this.PointToScreen(e.GetPosition(this));
-        if (!point.Properties.IsLeftButtonPressed)
+        if (!point.Properties.IsLeftButtonPressed && IsSourceAvailable(item.FilePath))
         {
             if (_hoverPreviewCandidate != item || !ReferenceEquals(_hoverPreviewSource, border))
                 BeginHoverPreview(border, item, pointer);
@@ -1850,7 +2281,9 @@ public partial class MainWindow : Window
 
         if (!point.Properties.IsLeftButtonPressed) return;
         CloseHoverPreview();
-        if (_dragPressArgs == null) return;
+        if (_dragPressArgs == null || _internalMediaDragKey != null) return;
+        var dragPress = _dragPressArgs;
+        _dragPressArgs = null;
 
         // Ensure the dragged item is selected
         if (!Vm.IsFileSelected(item.FilePath))
@@ -1858,11 +2291,14 @@ public partial class MainWindow : Window
             Vm.ReplaceSelectedFiles(new[] { item.FilePath });
         }
 
-        var filePaths = GetSelectedFilePaths().Where(File.Exists).ToList();
-        if (filePaths.Count == 0) return;
+        var filePaths = GetSelectedFilePaths();
+        if (filePaths.Count == 0 || !RequireMediaSources(filePaths)) return;
+        var dragKey = Guid.NewGuid().ToString("N");
+        _internalMediaDragKey = dragKey;
 
         try
         {
+            _internalMediaDragSelection = await Vm.ResolveMediaReferencesAsync(filePaths);
             var dt = new Avalonia.Input.DataTransfer();
             var topLevel = TopLevel.GetTopLevel(border);
             if (topLevel?.StorageProvider != null)
@@ -1892,17 +2328,23 @@ public partial class MainWindow : Window
                 // One text item with all paths (for internal handlers: search zone, folder list)
                 var textItem = new Avalonia.Input.DataTransferItem();
                 textItem.SetText(string.Join("\r\n", filePaths));
+                textItem.Set(InternalMediaDragFormat, dragKey);
                 dt.Add(textItem);
             }
 
             if (dt.Items.Count == 0) return;
 
             await Avalonia.Input.DragDrop.DoDragDropAsync(
-                _dragPressArgs, dt,
+                dragPress, dt,
                 Avalonia.Input.DragDropEffects.Copy);
         }
-        catch { }
-        finally { _dragPressArgs = null; }
+        catch (Exception ex) { ReportVirtualFolderError("拖动媒体失败", ex); }
+        finally
+        {
+            _internalMediaDragKey = null;
+            _internalMediaDragSelection = null;
+            SetVirtualDropTarget(null);
+        }
     }
 
     // ==================== Thumbnail Interaction ====================
@@ -1917,7 +2359,7 @@ public partial class MainWindow : Window
 
     private async Task OpenMediaFileAsync(string filePath)
     {
-        if (!File.Exists(filePath)) return;
+        if (!RequireMediaSources([filePath]) || !File.Exists(filePath)) return;
 
         // Video and music: open with their system-default player.
         if (FileTypeConstants.IsVideoFile(filePath) || FileTypeConstants.IsMusicFile(filePath))
@@ -1997,6 +2439,163 @@ public partial class MainWindow : Window
             : new List<string> { clickedItem.FilePath };
     }
 
+    private MediaAvailability GetAvailability(string path) => Vm.GetMediaAvailability(path);
+
+    private bool IsSourceAvailable(string path) => GetAvailability(path) is MediaAvailability.Available or MediaAvailability.Unknown;
+
+    private string? SourceUnavailableMessage(string path) => GetAvailability(path) switch
+    {
+        MediaAvailability.Missing => $"源文件缺失：{path}",
+        MediaAvailability.Unreadable => $"无法读取源文件：{path}",
+        _ => null
+    };
+
+    private bool RequireMediaSources(IEnumerable<string> paths)
+    {
+        var message = paths.Select(SourceUnavailableMessage).FirstOrDefault(error => error != null);
+        if (message == null) return true;
+        Vm.StatusText = message;
+        return false;
+    }
+
+    private async void MenuAddToVirtualFolder_Click(object? sender, RoutedEventArgs e)
+    {
+        if (GetCtxItem(sender) is not { } clicked || Vm.VirtualFolderRepository is not { } repository) return;
+        var paths = GetTargetFilePathsForContextMenu(clicked);
+        if (!RequireMediaSources(paths)) return;
+        try
+        {
+            var selection = await Vm.ResolveMediaReferencesAsync(paths);
+            using var model = new VirtualFolderPickerViewModel(repository, selection.Count,
+                (id, ct) => Vm.AddToVirtualFolderAsync(id, selection, ct));
+            var window = new VirtualFolderPickerWindow
+            {
+                DataContext = model, CreateRootAsync = owner => CreateVirtualFolderAsync(owner, null)
+            };
+            await window.ShowDialog<bool>(this);
+        }
+        catch (Exception ex) { ReportVirtualFolderError("打开合集选择器失败", ex); }
+    }
+
+    private async void MenuLinkToArtistLibrary_Click(object? sender, RoutedEventArgs e)
+        => await LinkSelectedImagesToLibraryAsync(sender, LibraryBuildTarget.Artist);
+
+    private async void MenuLinkToCharacterLibrary_Click(object? sender, RoutedEventArgs e)
+        => await LinkSelectedImagesToLibraryAsync(sender, LibraryBuildTarget.Character);
+
+    private async Task LinkSelectedImagesToLibraryAsync(object? sender, LibraryBuildTarget target)
+    {
+        if (GetCtxItem(sender) is not { } clicked || Vm.RecognitionLibraryRepository is not { } repository)
+            return;
+
+        var imagePaths = GetTargetFilePathsForContextMenu(clicked)
+            .Where(FileTypeConstants.IsImageFile)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (imagePaths.Count == 0)
+        {
+            Vm.StatusText = "选中的项目中没有可用于建库的图片文件。";
+            return;
+        }
+
+        if (!RequireMediaSources(imagePaths))
+            return;
+
+        try
+        {
+            await Vm.EnsureRecognitionStoreSyncedAsync(target);
+            var selection = await Vm.ResolveMediaReferencesAsync(imagePaths);
+            var model = new RecognitionSamplePickerViewModel(repository, target, selection);
+            var window = new Settings.RecognitionSamplePickerWindow { DataContext = model };
+            if (await window.ShowDialog<bool>(this) && model.Result is { } res)
+            {
+                Vm.StatusText = res.AddedCount > 0
+                    ? $"已将 {res.AddedCount} 张图片链接到「{res.EntryName}」（请前往自定义识别库管理点击「开始建库」生效）"
+                    : $"选中的图片均已在「{res.EntryName}」的样本列表中。";
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error($"链接建库样本失败: {ex}");
+            Vm.StatusText = $"链接建库样本失败: {ex.Message}";
+        }
+    }
+
+    private async void MenuRemoveVirtualMemberships_Click(object? sender, RoutedEventArgs e)
+    {
+        if (GetCtxItem(sender) is { } clicked)
+            await RemoveVirtualMembershipsAsync(GetTargetFilePathsForContextMenu(clicked));
+    }
+
+    private async Task RemoveVirtualMembershipsAsync(IReadOnlyList<string> paths)
+    {
+        if (Vm.VirtualFolderRepository is not { } repository ||
+            !Vm.TryCaptureVirtualMembershipScope(out var root, out var recursive)) return;
+        try
+        {
+            var references = await Vm.ResolveMediaReferencesAsync(paths);
+            var mediaPaths = references.Where(reference => reference.ImageMetaId.HasValue)
+                .ToLookup(reference => reference.ImageMetaId!.Value, reference => reference.FilePath);
+            var mediaIds = mediaPaths.Select(group => group.Key).ToArray();
+            var memberships = await repository.GetMembershipsAsync(root, recursive, mediaIds);
+            if (memberships.Count == 0)
+            {
+                Vm.StatusText = "当前范围内已无可移出的关联。";
+                return;
+            }
+            if (recursive)
+            {
+                var folderPaths = new Dictionary<long, string>();
+                foreach (var folderId in memberships.Select(member => member.VirtualFolderId).Distinct())
+                {
+                    var ancestry = await repository.GetAncestorsAsync(folderId);
+                    folderPaths[folderId] = string.Join(" / ", ancestry.Select(folder => folder.Name));
+                }
+                var candidates = memberships.Select(member => new VirtualMembershipRemovalWindow.Candidate(
+                    member, mediaPaths[member.ImageMetaId].First(), folderPaths[member.VirtualFolderId]))
+                    .OrderBy(candidate => candidate.FileName, StringComparer.CurrentCultureIgnoreCase)
+                    .ThenBy(candidate => candidate.FilePath, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(candidate => candidate.FolderPath, StringComparer.CurrentCultureIgnoreCase).ToArray();
+                var window = new VirtualMembershipRemovalWindow(candidates);
+                var selected = await window.ShowDialog<VirtualFolderMembership[]?>(this);
+                if (selected is not { Length: > 0 }) return;
+                memberships = selected;
+            }
+            await Vm.RemoveVirtualMembershipsAsync(root, recursive, memberships);
+        }
+        catch (Exception ex) { ReportVirtualFolderError("从合集中移除失败", ex); }
+    }
+
+    private async void MenuRelinkVirtualMedia_Click(object? sender, RoutedEventArgs e)
+    {
+        if (GetCtxItem(sender) is { } clicked)
+            await RelinkMissingMediaAsync(clicked.FilePath);
+    }
+
+    private async Task RelinkMissingMediaAsync(string path)
+    {
+        if (GetAvailability(path) != MediaAvailability.Missing || Vm.GetMediaId(path) is not { } id) return;
+        try
+        {
+            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = $"为「{Path.GetFileName(path)}」选择新位置", AllowMultiple = false,
+                FileTypeFilter = [new FilePickerFileType("支持的媒体")
+                {
+                    Patterns = FileTypeConstants.AllMediaExtensions.Select(extension => $"*{extension}").ToArray()
+                }]
+            });
+            if (files.Count == 0) return;
+            if (files[0].TryGetLocalPath() is not { } newPath)
+            {
+                Vm.StatusText = "请选择本地媒体文件。";
+                return;
+            }
+            await Vm.RelinkVirtualMediaAsync(id, path, newPath);
+        }
+        catch (Exception ex) { ReportVirtualFolderError("重新定位失败", ex); }
+    }
+
     private async void MenuEditTag_Click(object? sender, RoutedEventArgs e)
     {
         var clicked = GetCtxItem(sender);
@@ -2037,6 +2636,7 @@ public partial class MainWindow : Window
 
     private async Task RegenerateThumbnailsForFilesAsync(IReadOnlyList<string> paths, bool musicCover = false)
     {
+        if (!RequireMediaSources(paths)) return;
         if (paths.Count == 0) return;
         var items = CreateTemporaryImageItems(paths);
         items.AddRange(Vm.GetMaterializedThumbnailItems(paths));
@@ -2066,13 +2666,17 @@ public partial class MainWindow : Window
             }
         }
 
+        using var ratingEditor = Vm.CreateSingleRatingEditor(item.FilePath);
         var tagVm = new TagEditViewModel(
             string.Join(", ", currentTags),
             allTags,
             Vm.AppSettings.FavoriteTags,
             Vm.AppSettings.MaxTagSuggestionCount,
             onRenameTag: (oldName, newName) => Vm.RenameTagAsync(oldName, newName),
-            onMergeTags: (oldName, newName) => Vm.MergeTagsAsync(oldName, newName));
+            onMergeTags: (oldName, newName) => Vm.MergeTagsAsync(oldName, newName))
+        {
+            RatingEditor = ratingEditor
+        };
 
         var win = new Settings.TagEditWindow { DataContext = tagVm };
         win.WindowStartupLocation = WindowStartupLocation.Manual;
@@ -2151,6 +2755,7 @@ public partial class MainWindow : Window
             }
         }
 
+        using var ratingEditor = Vm.CreateBatchRatingEditor(filePaths);
         var tagVm = new TagEditViewModel(
             intersection,
             allTags,
@@ -2179,7 +2784,10 @@ public partial class MainWindow : Window
                     item.Tags.Clear();
                 await Vm.ClearTagsFromImagesBatchAsync(
                     items.Select(i => i.FilePath).ToList());
-            });
+            })
+        {
+            RatingEditor = ratingEditor
+        };
 
         var win = new Settings.TagEditWindow { DataContext = tagVm };
         win.Title = $"编辑 Tag — {items.Count} 张图片";
@@ -2209,6 +2817,7 @@ public partial class MainWindow : Window
         var filePaths = ctxItem is null
             ? GetSelectedFilePaths()
             : GetTargetFilePathsForContextMenu(ctxItem);
+        if (!RequireMediaSources(filePaths)) return;
         if (filePaths.Count == 0)
         {
             Vm.StatusText = "未找到图片";
@@ -2241,7 +2850,7 @@ public partial class MainWindow : Window
 
     private async void MenuRegionSearch_Click(object? sender, RoutedEventArgs e)
     {
-        if (GetCtxItem(sender) is { } item)
+        if (GetCtxItem(sender) is { } item && RequireMediaSources([item.FilePath]))
             await OpenRegionSearchAsync(item.FilePath);
     }
 
@@ -2253,6 +2862,7 @@ public partial class MainWindow : Window
 
     private async Task SearchSimilarForFileAsync(string path, SimilaritySearchMode? requestedMode = null)
     {
+        if (!RequireMediaSources([path])) return;
         var version = ++_regionOpenVersion;
         var mode = requestedMode ?? (SimilaritySearchMode)Math.Clamp(Vm.SelectedSimilarityMode, 0, 3);
         ImageSearchButtonA.Flyout?.Hide();
@@ -2272,7 +2882,7 @@ public partial class MainWindow : Window
     private async void MenuSearchOnline_Click(object? sender, RoutedEventArgs e)
     {
         var item = GetCtxItem(sender);
-        if (item == null || !File.Exists(item.FilePath)) return;
+        if (item == null || !RequireMediaSources([item.FilePath]) || !File.Exists(item.FilePath)) return;
 
         var tag = (sender as MenuItem)?.Tag as string;
         if (string.IsNullOrEmpty(tag)) return;
@@ -2293,7 +2903,7 @@ public partial class MainWindow : Window
     private void MenuOpenInExplorer_Click(object? sender, RoutedEventArgs e)
     {
         var item = GetCtxItem(sender);
-        if (item != null && File.Exists(item.FilePath))
+        if (item != null && RequireMediaSources([item.FilePath]) && File.Exists(item.FilePath))
             OpenInExplorer(item.FilePath);
     }
 
@@ -2303,7 +2913,7 @@ public partial class MainWindow : Window
         if (clicked == null) return;
         var filePaths = GetTargetFilePathsForContextMenu(clicked);
         if (filePaths.Count > 0)
-            await Vm.DeleteFilesAsync(filePaths);
+            await DeleteSelectedFilesAsync(filePaths);
     }
 
     private async void MenuCopyFileToFolder_Click(object? sender, RoutedEventArgs e)
@@ -2322,6 +2932,7 @@ public partial class MainWindow : Window
 
     private async Task TransferFilesToFolderAsync(IReadOnlyList<string> filePaths, bool move)
     {
+        if (!RequireMediaSources(filePaths)) return;
         var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
         {
             Title = move ? "选择要移动到的目标文件夹（剪贴）" : "选择要复制到的目标文件夹",
@@ -2383,8 +2994,16 @@ public partial class MainWindow : Window
                 }
                 return;
             }
+            if (action is not (DetailPaneAction.EditTags or DetailPaneAction.CopyPath or DetailPaneAction.Relink or
+                DetailPaneAction.RemoveInvalidMembership) && !RequireMediaSources([path])) return;
             switch (action)
             {
+                case DetailPaneAction.Relink:
+                    await RelinkMissingMediaAsync(path);
+                    break;
+                case DetailPaneAction.RemoveInvalidMembership:
+                    await RemoveVirtualMembershipsAsync([path]);
+                    break;
                 case DetailPaneAction.Open:
                     await OpenMediaFileAsync(path);
                     break;
@@ -2442,10 +3061,8 @@ public partial class MainWindow : Window
 
     private async void MenuRefreshFolder_Click(object? sender, RoutedEventArgs e)
     {
-        if (Vm.ShowAllSubfolders)
-            await Vm.RebuildFileListAsync();
-        else
-            await Vm.SyncCurrentFolderAsync();
+        try { await Vm.RefreshLocationWithCoversAsync(); }
+        catch (Exception ex) { ReportVirtualFolderError("刷新当前位置失败", ex); }
     }
 
     private async void MenuWallpaperSettings_Click(object? sender, RoutedEventArgs e)
@@ -2696,12 +3313,8 @@ public partial class MainWindow : Window
     private void LstFolders_PointerPressed(object? sender, Avalonia.Input.PointerPressedEventArgs e)
     {
         var pt = e.GetCurrentPoint(LstFolders);
-
-        var element = e.Source as Control;
-        while (element != null && element is not TreeViewItem)
-            element = element.Parent as Control;
-
-        if (element is not TreeViewItem { DataContext: ViewModels.FolderTreeNode fi })
+        var item = (e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true);
+        if (item is not { DataContext: ViewModels.FolderTreeNode fi })
             return;
 
         if (pt.Properties.IsRightButtonPressed) return; // handled in Tunnel
@@ -2773,7 +3386,12 @@ public partial class MainWindow : Window
 
     private async void FolderCard_DoubleTapped(object? sender, TappedEventArgs e)
     {
-        CaptureFolderCard(sender);
+        if (CaptureFolderCard(sender)?.VirtualFolderId is { } id)
+        {
+            e.Handled = true;
+            await NavigateToVirtualFolderAsync(id);
+            return;
+        }
         if (await TryOpenFolderPathAsync(_folderCardPath))
             e.Handled = true;
     }
@@ -2789,15 +3407,21 @@ public partial class MainWindow : Window
             SelectFolderCard(folder);
     }
 
-    private async void FolderBreadcrumb_NavigateRequested(object? sender, BreadcrumbNavigationEventArgs e) =>
-        await TryOpenFolderPathAsync(e.Path);
+    private async void FolderBreadcrumb_NavigateRequested(object? sender, BreadcrumbNavigationEventArgs e)
+    {
+        if (e.VirtualFolderId is { } id) await NavigateToVirtualFolderAsync(id);
+        else await TryOpenFolderPathAsync(e.Path);
+    }
 
     private async void WorkspaceFolderTitle_Click(object? sender, RoutedEventArgs e) =>
         await TryOpenFolderPathAsync(Vm.CurrentFolder);
 
     private void FolderCardContextMenu_Opened(object? sender, RoutedEventArgs e)
     {
-        var folder = CaptureFolderCard((sender as ContextMenu)?.PlacementTarget);
+        if (sender is not ContextMenu menu) return;
+        var folder = CaptureFolderCard(menu.PlacementTarget);
+        foreach (var item in menu.Items.OfType<Control>())
+            item.IsVisible = folder?.VirtualFolderId.HasValue != true;
         if (folder != null)
             SelectFolderCard(folder);
     }
@@ -2846,10 +3470,9 @@ public partial class MainWindow : Window
         {
             Vm.SuppressDeletedEvent();
             await Task.Run(() => Directory.Delete(path, recursive: true));
-            await Vm.RefreshFolderTreeAsync();
-            await Vm.RefreshFolderItemsAsync();
+            await Vm.HandleLocalFolderDeletedAsync(path);
             if (string.Equals(Vm.CurrentFolder, path, StringComparison.OrdinalIgnoreCase))
-                await Vm.LoadFolderAsync(Path.GetDirectoryName(path) ?? Vm.CurrentFolder);
+                await Vm.LoadFolderAfterDeletionAsync(Path.GetDirectoryName(path) ?? Vm.CurrentFolder);
             else
                 await Vm.SyncCurrentFolderAsync();
             Vm.StatusText = $"已删除文件夹：{Path.GetFileName(path)}";
@@ -2883,7 +3506,7 @@ public partial class MainWindow : Window
         try
         {
             await Task.Run(() => CopyDirectory(_folderCardPath, destination));
-            await Vm.RefreshFolderItemsAsync();
+            await Vm.HandleLocalFolderCreatedOrCopiedAsync(destination);
             Vm.StatusText = $"已复制文件夹到：{targetRoot}";
         }
         catch (Exception ex) { Vm.StatusText = $"复制文件夹失败：{ex.Message}"; }
@@ -2950,8 +3573,17 @@ public partial class MainWindow : Window
     private void RefreshFolderMenuState()
     {
         if (DataContext is not MainWindowViewModel vm) return;
+        FolderCollapseBranchMenu.IsEnabled = GetContextMenuFolder(null) is { } node &&
+            EnumerateTreeBranch(node, n => n.Children).Any(n => n.IsExpanded);
         FolderAutoTagMenu.IsEnabled = !vm.IsAutoTagRunning;
         FolderCharacterMenu.IsEnabled = _characterMatchScope == null;
+        var artistRunning = _artistMatchScope != null || _artistMatchGlobalRunning;
+        FolderArtistMenu.IsEnabled = !artistRunning;
+        FolderStopArtistMenu.IsVisible = artistRunning;
+        FolderStopArtistMenu.IsEnabled = artistRunning;
+        MenuMatchAllArtistsItem.IsEnabled = !artistRunning && _clearTagsScope == null;
+        MenuStopAllArtistsItem.IsVisible = artistRunning;
+        MenuStopAllArtistsItem.IsEnabled = artistRunning;
         FolderClearTagsMenu.IsEnabled = _clearTagsScope == null;
         var videoRunning = Volatile.Read(ref _videoOriginalFrameBatchRunning) != 0;
         FolderVideoMenu.IsEnabled = !videoRunning;
@@ -3055,9 +3687,10 @@ public partial class MainWindow : Window
             "清空标签");
         if (recursive == null) return;
         var scope = FolderOperationScope.ForFolder(folder.Path, recursive.Value);
-        if (_clearTagsScope != null || _autoTagScope?.Overlaps(scope) == true || _characterMatchScope?.Overlaps(scope) == true)
+        if (_clearTagsScope != null || _autoTagScope?.Overlaps(scope) == true || _characterMatchScope?.Overlaps(scope) == true ||
+            _artistMatchGlobalRunning || _artistMatchScope?.Overlaps(scope) == true)
         {
-            Vm.StatusText = "目标范围正在打标、匹配角色标签或清空标签，请等待完成后重试。";
+            Vm.StatusText = "目标范围正在打标、匹配角色/画师标签或清空标签，请等待完成后重试。";
             return;
         }
         _clearTagsScope = scope;
@@ -3103,6 +3736,85 @@ public partial class MainWindow : Window
             _characterMatchScope = null;
             RefreshFolderMenuState();
         }
+    }
+
+    private string? BuildLegacyArtistStoreWarning() =>
+        Vm.HasLegacyArtistStoreDimensionMismatch
+            ? $"检测到旧版 {Vm.LoadedArtistStoreDimension} 维 (PixAI) 自训练画师库已停用；本次将跳过自训练库（若已启用兜底仍可使用内置 44k 画师头）。可在「AI → 画师嵌入库构建」中一键重建为 256 维 Kaloscope 3.0 画师库。"
+            : null;
+
+    private async void MenuMatchArtistsRecursive_Click(object? sender, RoutedEventArgs e)
+    {
+        var folder = CaptureContextMenuFolder(sender);
+        if (folder == null || _artistMatchScope != null || _artistMatchGlobalRunning) return;
+
+        var warning = BuildLegacyArtistStoreWarning();
+        var mode = await Settings.FolderActionDialog.ShowArtistMatchModeAsync(
+            this, folder.DisplayName, folder.Path, warning);
+        if (mode == null) return;
+
+        var scope = FolderOperationScope.ForFolder(folder.Path, true);
+        if (_artistMatchScope != null || _artistMatchGlobalRunning || IsBlockedByTagClear(scope)) return;
+
+        _artistMatchScope = scope;
+        RefreshFolderMenuState();
+        try
+        {
+            await Vm.RunArtistMatchAsync(folder.Path, mode.Value, recursive: true);
+        }
+        finally
+        {
+            _artistMatchScope = null;
+            RefreshFolderMenuState();
+        }
+    }
+
+    private async void MenuMatchAllArtists_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_artistMatchScope != null || _artistMatchGlobalRunning || _clearTagsScope != null)
+        {
+            Vm.StatusText = _clearTagsScope != null
+                ? "正在清空标签，请等待完成后再执行全库画师识别。"
+                : "已有画师识别任务正在运行。";
+            return;
+        }
+
+        var warning = BuildLegacyArtistStoreWarning();
+        var mode = await Settings.FolderActionDialog.ShowArtistMatchModeAsync(
+            this, "全库图片", "全部未归档文件夹", warning);
+        if (mode == null) return;
+
+        if (_artistMatchScope != null || _artistMatchGlobalRunning || _clearTagsScope != null)
+        {
+            Vm.StatusText = _clearTagsScope != null
+                ? "正在清空标签，请等待完成后再执行全库画师识别。"
+                : "已有画师识别任务正在运行。";
+            return;
+        }
+
+        _artistMatchGlobalRunning = true;
+        RefreshFolderMenuState();
+        try
+        {
+            await Vm.RunArtistMatchAsync(null, mode.Value, recursive: true);
+        }
+        finally
+        {
+            _artistMatchGlobalRunning = false;
+            RefreshFolderMenuState();
+        }
+    }
+
+    private void MenuStopArtistMatch_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_artistMatchScope == null && !_artistMatchGlobalRunning) return;
+        Vm.CancelArtistMatch();
+        Vm.StatusText = "正在停止 Kaloscope 画师识别…";
+    }
+
+    private void MenuReleaseKaloscopeSession_Click(object? sender, RoutedEventArgs e)
+    {
+        Vm.ReleaseKaloscopeSession();
     }
 
     private void MenuStopVideoOriginalFrames_Click(object? sender, RoutedEventArgs e)
@@ -3507,26 +4219,18 @@ public partial class MainWindow : Window
         }, DispatcherPriority.Loaded);
     }
 
-    private async void OnTreeScrollToNode(ViewModels.FolderTreeNode node)
+    private void OnTreeScrollToNode(ViewModels.FolderTreeNode node)
     {
-        // Retry with increasing delays. After ExpandAndHighlightFolderAsync expands
-        // the path, TreeViewItem containers take time to materialize (especially for
-        // large trees where virtualization may defer container creation).
-        const int maxAttempts = 10;
-        for (var attempt = 0; attempt < maxAttempts; attempt++)
+        if (_windowCloseStarted) return;
+        if (!Dispatcher.UIThread.CheckAccess())
         {
-            var scrolled = await App.UI.InvokeAsync(() =>
-            {
-                LstFolders.UpdateLayout();
-                var container = LstFolders.TreeContainerFromItem(node);
-                if (container == null) return false;
-                container.BringIntoView();
-                return true;
-            });
-            if (scrolled) return;
-            await Task.Delay(Math.Min(100 * (attempt + 1), 400));
+            Dispatcher.UIThread.Post(() => OnTreeScrollToNode(node));
+            return;
         }
-        AppLogger.Warn($"[TreeScroll] 滚动失败: {node.Path}");
+        LstFolders.UpdateLayout();
+        LstFolders.ScrollIntoView(node);
+        LstFolders.UpdateLayout();
+        LstFolders.ContainerFromItem(node)?.BringIntoView();
     }
 
     // ==================== Window Closing ====================
@@ -3541,6 +4245,7 @@ public partial class MainWindow : Window
             return;
 
         _windowCloseStarted = true;
+        _virtualTreeSelection?.Cancel();
         ++_regionOpenVersion;
         RegionSearchEditor.CancelInteraction();
         Vm.SuspendRegionSearch();
@@ -3556,6 +4261,12 @@ public partial class MainWindow : Window
         Vm.PageManager.ThumbnailRefreshRequested -= RefreshPagedViewportThumbnails;
         Vm.PageManager.ClearPagedViewport();
         ItemsImages.LayoutUpdated -= OnPagedItemsImagesLayoutUpdated;
+        ItemsFolders.LayoutUpdated -= OnFolderItemsLayoutUpdated;
+        if (_folderGridPanel is not null)
+        {
+            _folderGridPanel.ViewportRangeChanged -= OnFolderViewportRangeChanged;
+            _folderGridPanel = null;
+        }
         if (_pagedWaterfallPanel is not null)
         {
             _pagedWaterfallPanel.PagedViewportChanged -= OnPagedViewportChanged;
@@ -3586,6 +4297,10 @@ public partial class MainWindow : Window
         Vm.ScrollSearchResultsToTopRequested -= OnScrollSearchResultsToTop;
         Vm.TreeScrollToNodeRequested -= OnTreeScrollToNode;
         Vm.ShutdownBackgroundWork();
+        try { await Vm.WaitForArtistMatchShutdownAsync(TimeSpan.FromSeconds(5)); }
+        catch (Exception ex) { AppLogger.Warn($"等待画师识别停止超时或失败: {ex.Message}"); }
+        try { await Vm.FlushFolderTreeCacheAsync().WaitAsync(TimeSpan.FromSeconds(2)); }
+        catch (Exception ex) { AppLogger.Warn($"保存目录树缓存超时或失败: {ex.Message}"); }
         App.ReleasePreviewServices();
         try
         {
@@ -3665,6 +4380,14 @@ public partial class MainWindow : Window
                     Vm.AppSettings.CharacterMatchThreshold = memVm.CharacterMatchThreshold;
                     Vm.AppSettings.CharacterMaxMatchesPerImage = Math.Clamp(memVm.CharacterMaxMatches, 1, 5);
                     Vm.AppSettings.SingleModelMinConfidence = memVm.SingleModelMinConfidence;
+                    Vm.AppSettings.EnableKaloscopeAutoTagIntegration = memVm.EnableKaloscopeAutoTagIntegration;
+                    Vm.AppSettings.KaloscopeArtistSimilarityThreshold = memVm.KaloscopeArtistSimilarityThreshold;
+                    Vm.AppSettings.KaloscopeArtistMarginThreshold = memVm.KaloscopeArtistMarginThreshold;
+                    Vm.AppSettings.KaloscopeEnableBuiltInFallback = memVm.KaloscopeEnableBuiltInFallback;
+                    Vm.AppSettings.KaloscopeBuiltInProbThreshold = memVm.KaloscopeBuiltInProbThreshold;
+                    Vm.AppSettings.KaloscopeBatchSize = memVm.KaloscopeBatchSize;
+                    Vm.AppSettings.KaloscopeGpuMemLimitMb = memVm.KaloscopeGpuMemLimitMb;
+                    Vm.AppSettings.KaloscopeAutoReleaseSessionOnIdle = memVm.KaloscopeAutoReleaseSessionOnIdle;
                     await Vm.SaveSettingsAsync();
 
                     if (pathChanged)
@@ -3681,7 +4404,15 @@ public partial class MainWindow : Window
                     await ShowInfoDialogAsync($"无法保存缓存设置：{ex.Message}", win);
                     return false;
                 }
-            });
+            },
+            Vm.AppSettings.EnableKaloscopeAutoTagIntegration,
+            Vm.AppSettings.KaloscopeArtistSimilarityThreshold,
+            Vm.AppSettings.KaloscopeArtistMarginThreshold,
+            Vm.AppSettings.KaloscopeEnableBuiltInFallback,
+            Vm.AppSettings.KaloscopeBuiltInProbThreshold,
+            Vm.AppSettings.KaloscopeBatchSize,
+            Vm.AppSettings.KaloscopeGpuMemLimitMb,
+            Vm.AppSettings.KaloscopeAutoReleaseSessionOnIdle);
 
         win = new Settings.MemorySettingWindow { DataContext = memVm };
         await win.ShowDialog(this);
@@ -3734,50 +4465,18 @@ public partial class MainWindow : Window
     }
 
     private async void MenuArtistDbBuilder_Click(object? sender, RoutedEventArgs e)
-    {
-        var vm = Vm.CreateArtistDbBuilderViewModel(LibraryBuildTarget.Artist);
-
-        vm.OnSelectFolder = async _ =>
-        {
-            var result = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
-            {
-                Title = "选择画师参考图根目录（子文件夹名为画师名）",
-                AllowMultiple = false
-            });
-            if (result.Count > 0)
-                vm.ReferenceDir = result[0].Path.LocalPath;
-        };
-
-        var win = new Settings.ArtistDbBuilderWindow
-        {
-            DataContext = vm,
-            Title = "画师嵌入库构建工具"
-        };
-        win.Closing += (_, _) => vm.Cancel();
-        await win.ShowDialog(this);
-    }
+        => await OpenCustomLibraryManagerAsync(LibraryBuildTarget.Artist);
 
     private async void MenuCharacterDbBuilder_Click(object? sender, RoutedEventArgs e)
+        => await OpenCustomLibraryManagerAsync(LibraryBuildTarget.Character);
+
+    private async Task OpenCustomLibraryManagerAsync(LibraryBuildTarget initialTab)
     {
-        var vm = Vm.CreateArtistDbBuilderViewModel(LibraryBuildTarget.Character);
-
-        vm.OnSelectFolder = async _ =>
+        var vm = Vm.CreateCustomLibraryManagerViewModel(initialTab);
+        var win = new Settings.CustomLibraryManagerWindow
         {
-            var result = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
-            {
-                Title = "选择角色参考图根目录（子文件夹名为角色名）",
-                AllowMultiple = false
-            });
-            if (result.Count > 0)
-                vm.ReferenceDir = result[0].Path.LocalPath;
+            DataContext = vm
         };
-
-        var win = new Settings.ArtistDbBuilderWindow
-        {
-            DataContext = vm,
-            Title = "角色嵌入库构建工具"
-        };
-        win.Closing += (_, _) => vm.Cancel();
         await win.ShowDialog(this);
     }
 

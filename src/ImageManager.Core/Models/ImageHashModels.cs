@@ -14,7 +14,8 @@ public sealed record ImageHashUpdateItem(
     string? PerceptualHash,
     int? Width,
     int? Height,
-    int HashStatus);
+    int HashStatus,
+    long ExpectedSourceRevision = 0);
 
 /// <summary>
 /// Result of an ImageHash update batch operation.

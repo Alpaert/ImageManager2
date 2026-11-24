@@ -143,21 +143,35 @@ public class TagSearchEngine : ITagSearchEngine, IDisposable
         }
     }
 
+    public Task SearchByTagAsync(string raw, List<string> allFiles, bool alreadyShowingSearch,
+        Action<List<TagCount>> setSuggestions) =>
+        SearchByTagAsync(raw, allFiles, alreadyShowingSearch, setSuggestions, CancellationToken.None);
+
     public async Task SearchByTagAsync(string raw, List<string> allFiles, bool alreadyShowingSearch,
-        Action<List<TagCount>> setSuggestions)
+        Action<List<TagCount>> setSuggestions, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         Interlocked.Increment(ref _coTagContextVersion);
         _coTagMode = false;
         InvalidateCoTagQuerySession();
         _lastSearchText = string.Empty;
         _fullCoTags.Clear();
 
+        if (allFiles.Count == 0)
+        {
+            SearchResultFiles = new();
+            SendSearchCompleted(statusText: "", opName: "");
+            return;
+        }
+
         // Special keyword: -every = find images with no tags
         if (string.Equals(raw, "-every", StringComparison.OrdinalIgnoreCase))
         {
-            var untagged = await _metaRepo.GetFilePathsWithNoTagsAsync();
+            var untagged = await Task.Run(() => _metaRepo.GetFilePathsWithNoTagsAsync(), cancellationToken);
             var everyFileSet = new HashSet<string>(allFiles, StringComparer.OrdinalIgnoreCase);
-            SearchResultFiles = untagged.Where(p => everyFileSet.Contains(p)).ToList();
+            var matches = untagged.Where(p => everyFileSet.Contains(p)).ToList();
+            cancellationToken.ThrowIfCancellationRequested();
+            SearchResultFiles = matches;
 
             if (SearchResultFiles.Count == 0)
             {
@@ -205,10 +219,13 @@ public class TagSearchEngine : ITagSearchEngine, IDisposable
         // Pure-exclude mode
         if (string.IsNullOrWhiteSpace(includePart) && excludeTags.Count > 0)
         {
-            var excludedPaths = await _metaRepo.GetFilePathsExcludingTagsAsync(excludeTags, excludeIsAnd);
+            var excludedPaths = await Task.Run(() =>
+                _metaRepo.GetFilePathsExcludingTagsAsync(excludeTags, excludeIsAnd), cancellationToken);
             var pureFileSet = new HashSet<string>(allFiles, StringComparer.OrdinalIgnoreCase);
-            SearchResultFiles = excludedPaths.Where(p => pureFileSet.Contains(p)).ToList();
-            SearchResultFiles.Sort(StringComparer.OrdinalIgnoreCase);
+            var matches = excludedPaths.Where(p => pureFileSet.Contains(p)).ToList();
+            matches.Sort(StringComparer.OrdinalIgnoreCase);
+            cancellationToken.ThrowIfCancellationRequested();
+            SearchResultFiles = matches;
 
             if (SearchResultFiles.Count == 0)
             {
@@ -279,25 +296,28 @@ public class TagSearchEngine : ITagSearchEngine, IDisposable
         List<string> taggedPaths;
         if (isAndEach)
         {
-            taggedPaths = await _metaRepo.GetFilePathsByTagAndEachAsync(tags, baseIsAnd, eachTags,
-                excludeTags.Count > 0 ? excludeTags : null);
+            taggedPaths = await Task.Run(() => _metaRepo.GetFilePathsByTagAndEachAsync(tags, baseIsAnd, eachTags,
+                excludeTags.Count > 0 ? excludeTags : null), cancellationToken);
         }
         else if (excludeTags.Count > 0)
         {
-            taggedPaths = await _metaRepo.GetFilePathsByTagsExcludingAsync(tags, isAnd, excludeTags);
+            taggedPaths = await Task.Run(() =>
+                _metaRepo.GetFilePathsByTagsExcludingAsync(tags, isAnd, excludeTags), cancellationToken);
         }
         else if (tags.Count == 1)
         {
-            taggedPaths = await _metaRepo.GetFilePathsByTagAsync(tags[0]);
+            taggedPaths = await Task.Run(() => _metaRepo.GetFilePathsByTagAsync(tags[0]), cancellationToken);
         }
         else
         {
-            taggedPaths = await _metaRepo.GetFilePathsByTagsAsync(tags, isAnd);
+            taggedPaths = await Task.Run(() => _metaRepo.GetFilePathsByTagsAsync(tags, isAnd), cancellationToken);
         }
 
         var fileSet = new HashSet<string>(allFiles, StringComparer.OrdinalIgnoreCase);
-        SearchResultFiles = taggedPaths.Where(p => fileSet.Contains(p)).ToList();
-        SearchResultFiles.Sort(StringComparer.OrdinalIgnoreCase);
+        var taggedMatches = taggedPaths.Where(p => fileSet.Contains(p)).ToList();
+        taggedMatches.Sort(StringComparer.OrdinalIgnoreCase);
+        cancellationToken.ThrowIfCancellationRequested();
+        SearchResultFiles = taggedMatches;
 
         _coTagMode = true;
         _lastSearchText = raw;

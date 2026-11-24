@@ -537,7 +537,11 @@ public sealed class FakeArtistEmbeddingStore : IArtistEmbeddingStore
     public Dictionary<string, int> ImageCounts { get; } = new(StringComparer.OrdinalIgnoreCase);
     public IReadOnlyDictionary<string, float[]> Artists => ArtistsDict;
     public int Count => ArtistsDict.Count;
-    public ArtistStoreSnapshot CurrentSnapshot => new("v1", ArtistsDict, ImageCounts);
+    public int ExpectedEmbeddingDim => KaloscopeArtistConstants.EmbeddingDim;
+    public int LoadedEmbeddingDim => KaloscopeArtistConstants.EmbeddingDim;
+    public bool IsDimensionCompatible => true;
+    public bool IsLegacyDimensionMismatch => false;
+    public ArtistStoreSnapshot CurrentSnapshot => new("v1", ArtistsDict, ImageCounts, KaloscopeArtistConstants.EmbeddingDim);
 
     public void SwapSnapshot(ArtistStoreSnapshot newSnapshot) { }
     public int GetImageCount(string artistName) => ImageCounts.GetValueOrDefault(artistName, 1);
@@ -549,6 +553,7 @@ public sealed class FakeArtistEmbeddingStore : IArtistEmbeddingStore
         ImageCounts[artistName] = imageCount;
     }
     public (string artistName, double similarity)? Search(float[] queryEmbedding, double minSimilarity = 0.6) => null;
+    public ArtistStoreSearchMatch? SearchWithMargin(ReadOnlySpan<float> queryEmbedding, double minSimilarity, double minMargin) => null;
     public void Save(string path) { }
     public void Load(string path) { }
     public void LoadVersioned(string storeDir) { }

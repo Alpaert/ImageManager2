@@ -1,7 +1,7 @@
 namespace ImageManager.Core.Models;
 
 public record CharacterMatchRequest(
-    string FolderPath,
+    string? FolderPath,
     bool Recursive = true,
     double MatchThreshold = 0.35,
     int MaxMatchesPerImage = 1,

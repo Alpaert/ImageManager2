@@ -15,6 +15,7 @@ public class TagDisplayItem
 
 public partial class TagEditViewModel : ViewModelBase
 {
+    public RatingEditorViewModel? RatingEditor { get; init; }
     private readonly List<TagCount> _allTagCounts;
     private readonly IList<string> _favoriteTagsBacking;
     private readonly Func<string, string, Task<RenameResult>>? _onRenameTag;

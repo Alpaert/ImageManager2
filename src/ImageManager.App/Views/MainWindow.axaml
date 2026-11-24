@@ -34,10 +34,10 @@
 				<Border.ContextMenu>
 					<ContextMenu Opened="ThumbnailContextMenu_Opened">
 						<MenuItem Header="编辑 Tag" Click="MenuEditTag_Click" IsVisible="{Binding ShowStandardContextMenuItems}"/>
-						<MenuItem Header="自动打标" Click="MenuAutoTag_Click" IsVisible="{Binding ShowStandardContextMenuItems}"/>
+						<MenuItem Header="自动打标" Click="MenuAutoTag_Click" Classes="needs-selection-sources" IsVisible="{Binding ShowStandardContextMenuItems}"/>
 						<MenuItem Header="清空选中图片的标签" Click="MenuClearSelectedTags_Click" IsVisible="{Binding ShowStandardContextMenuItems}"/>
-						<MenuItem Header="复制图片到剪贴板" Click="MenuCopyImage_Click" IsVisible="{Binding ShowStandardContextMenuItems}"/>
-						<MenuItem Header="查找相似图片" IsVisible="{Binding ShowStandardContextMenuItems}">
+						<MenuItem Header="复制图片到剪贴板" Click="MenuCopyImage_Click" Classes="needs-source" IsVisible="{Binding ShowStandardContextMenuItems}"/>
+						<MenuItem Header="查找相似图片" Classes="needs-source" IsVisible="{Binding ShowStandardContextMenuItems}">
 							<MenuItem Header="框选搜图…" Click="MenuRegionSearch_Click"/>
 							<MenuItem Header="感知相似" Tag="0" Click="MenuFindSimilar_Click"/>
 							<MenuItem Header="语义相似" Tag="1" Click="MenuFindSimilar_Click"/>
@@ -45,7 +45,7 @@
 							<MenuItem Header="颜色相似" Tag="3" Click="MenuFindSimilar_Click"/>
 						</MenuItem>
 						<Separator IsVisible="{Binding ShowStandardContextMenuItems}"/>
-						<MenuItem Header="在线搜图" IsVisible="{Binding ShowStandardContextMenuItems}">
+						<MenuItem Header="在线搜图" Classes="needs-source" IsVisible="{Binding ShowStandardContextMenuItems}">
 							<MenuItem Header="不要来回切换ip地址，容易被搜图网站ban"/>
 							<MenuItem Header="搜图网站比较慢，打开网页可能时间较久"/>
 							<MenuItem Header="Multi（大杂烩搜图）" Click="MenuSearchOnline_Click" Tag="iqdb"/>
@@ -59,16 +59,24 @@
 							<MenuItem Header="Soutubot（本子）" Click="MenuSearchOnline_Click" Tag="soutubot"/>
 							<MenuItem Header="Danbooru IQDB" Click="MenuSearchOnline_Click" Tag="danbooru_iqdb"/>
 						</MenuItem>
-						<MenuItem Header="重新生成缩略图" Click="MenuRegenerateThumbnail_Click" IsVisible="{Binding ShowStandardContextMenuItems}"/>
-						<MenuItem Header="重新读取封面并生成缩略图" Click="MenuRegenerateMusicCover_Click" IsVisible="{Binding IsMusic}"/>
-						<MenuItem Header="在资源管理器中打开" Click="MenuOpenInExplorer_Click"/>
+						<MenuItem Header="重新生成缩略图" Click="MenuRegenerateThumbnail_Click" Classes="needs-selection-sources" IsVisible="{Binding ShowStandardContextMenuItems}"/>
+						<MenuItem Header="重新读取封面并生成缩略图" Click="MenuRegenerateMusicCover_Click" Classes="needs-selection-sources" IsVisible="{Binding IsMusic}"/>
+						<MenuItem Header="在资源管理器中打开" Click="MenuOpenInExplorer_Click" Classes="needs-source"/>
 						<Separator IsVisible="{Binding ShowStandardContextMenuItems}"/>
-						<MenuItem Header="删除文件" Click="MenuDeleteFile_Click"/>
+						<MenuItem Header="添加到合集…" Click="MenuAddToVirtualFolder_Click" Classes="needs-selection-sources virtual-add"/>
+						<MenuItem Header="链接到建库样本" Classes="needs-selection-sources recog-link">
+							<MenuItem Header="画师库…" Click="MenuLinkToArtistLibrary_Click"/>
+							<MenuItem Header="角色库…" Click="MenuLinkToCharacterLibrary_Click"/>
+						</MenuItem>
+						<MenuItem Header="从合集中移除…" Click="MenuRemoveVirtualMemberships_Click" Classes="virtual-remove"/>
+						<MenuItem Header="重新定位…" Click="MenuRelinkVirtualMedia_Click" Classes="virtual-relink"/>
+						<Separator/>
+						<MenuItem Header="删除源文件" Click="MenuDeleteFile_Click" Classes="needs-selection-sources"/>
 						<Separator IsVisible="{Binding ShowStandardContextMenuItems}"/>
-						<MenuItem Header="复制到其他文件夹..." Click="MenuCopyFileToFolder_Click"/>
-						<MenuItem Header="移动到其他文件夹..." Click="MenuMoveFileToFolder_Click"/>
+						<MenuItem Header="复制到其他文件夹..." Click="MenuCopyFileToFolder_Click" Classes="needs-selection-sources"/>
+						<MenuItem Header="移动到其他文件夹..." Click="MenuMoveFileToFolder_Click" Classes="needs-selection-sources"/>
 						<Separator IsVisible="{Binding ShowStandardContextMenuItems}"/>
-						<MenuItem Header="刷新当前文件夹" Click="MenuRefreshFolder_Click" IsVisible="{Binding ShowStandardContextMenuItems}"/>
+						<MenuItem Header="刷新当前位置" Click="MenuRefreshFolder_Click" IsVisible="{Binding ShowStandardContextMenuItems}"/>
 					</ContextMenu>
 				</Border.ContextMenu>
 				<Grid>
@@ -92,9 +100,22 @@
 									Height="{Binding $parent[Window].DataContext.GridThumbnailHeight}"
 									ThumbnailData="{Binding ThumbnailData}"
 									Stretch="{Binding $parent[Window].DataContext.ThumbnailImageStretch}"/>
+							<Border VerticalAlignment="Center" HorizontalAlignment="Center" Padding="8,4" CornerRadius="5"
+									Background="#BE18181C" IsHitTestVisible="False"
+									IsVisible="{Binding AvailabilityMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+								<StackPanel Spacing="2">
+									<TextBlock Text="{Binding AvailabilityMessage}" Foreground="White" FontSize="11" HorizontalAlignment="Center"/>
+									<TextBlock Text="{Binding FileName}" Foreground="White" FontSize="10" TextTrimming="CharacterEllipsis"/>
+								</StackPanel>
+							</Border>
 							<!-- Music files without embedded artwork retain the card layout and show a clear in-place placeholder. -->
-							<Panel IsVisible="{Binding ShowMusicPlaceholder}"
-									IsHitTestVisible="False">
+							<Panel IsHitTestVisible="False">
+								<Panel.IsVisible>
+									<MultiBinding Converter="{x:Static avconv:BoolConverters.And}">
+										<Binding Path="ShowMusicPlaceholder"/>
+										<Binding Path="IsSourceAvailable"/>
+									</MultiBinding>
+								</Panel.IsVisible>
 								<Border Width="48" Height="48"
 										Background="#80000000"
 										CornerRadius="24"
@@ -108,6 +129,16 @@
 											VerticalAlignment="Center"/>
 								</Border>
 							</Panel>
+							<Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="6" Padding="5,2"
+									Background="#A0000000" CornerRadius="4" IsHitTestVisible="False">
+								<Border.IsVisible>
+									<MultiBinding Converter="{x:Static avconv:BoolConverters.And}">
+										<Binding Path="HasPersonalRating"/>
+										<Binding Path="$parent[Window].DataContext.ShowThumbnailRating"/>
+									</MultiBinding>
+								</Border.IsVisible>
+								<TextBlock Text="{Binding PersonalRatingBadge}" Foreground="#FFF0C0" FontSize="11"/>
+							</Border>
 							<!-- Media-type badges keep artwork thumbnails distinguishable from images. -->
 							<Border IsVisible="{Binding IsVideo}"
 									Width="24" Height="24" Margin="6"
@@ -150,8 +181,13 @@
 								</StackPanel>
 							</Border>
 							<!-- Video play control stays prominent without competing with the type badge. -->
-							<Panel IsVisible="{Binding IsVideo}"
-									IsHitTestVisible="False">
+							<Panel IsHitTestVisible="False">
+								<Panel.IsVisible>
+									<MultiBinding Converter="{x:Static avconv:BoolConverters.And}">
+										<Binding Path="IsVideo"/>
+										<Binding Path="IsSourceAvailable"/>
+									</MultiBinding>
+								</Panel.IsVisible>
 								<Border Width="48" Height="48"
 										Background="#80000000"
 										CornerRadius="24"
@@ -203,8 +239,15 @@
 				<Grid RowDefinitions="*,Auto,Auto" MinHeight="150">
 					<Border Grid.Row="0" Margin="5" CornerRadius="4" ClipToBounds="True"
 							Background="{DynamicResource InputBgBrush}">
-						<Image Source="{ReflectionBinding ThumbnailData, Converter={StaticResource FolderBytesToBitmap}}"
-							   Stretch="UniformToFill"/>
+						<Grid>
+							<Path Width="36" Height="36" Stretch="Uniform" Opacity="0.55"
+								  HorizontalAlignment="Center" VerticalAlignment="Center"
+								  IsVisible="{Binding !HasThumbnail}" StrokeThickness="1.4"
+								  Stroke="{DynamicResource MutedFgBrush}"
+								  Data="M2,5 H8 L10,7 H20 V17 H2 Z"/>
+							<Image Source="{ReflectionBinding ThumbnailData, Converter={StaticResource FolderBytesToBitmap}}"
+								   Stretch="UniformToFill"/>
+						</Grid>
 					</Border>
 							<TextBlock Grid.Row="1" Text="{ReflectionBinding DisplayName}"
 							   Margin="8,2,8,0" FontWeight="SemiBold"
@@ -222,10 +265,6 @@
 	</Window.Resources>
 	<Window.Styles>
 		<StyleInclude Source="avares://ImageManager.App/Views/MainWindowStyles.axaml"/>
-		<Style Selector="TreeViewItem">
-			<Setter Property="Padding" Value="0"/>
-			<Setter Property="IsExpanded" Value="{ReflectionBinding IsExpanded, Mode=TwoWay}"/>
-		</Style>
 		<Style Selector="MenuItem">
 			<Setter Property="Foreground" Value="{DynamicResource AppFgBrush}" />
 		</Style>
@@ -273,7 +312,7 @@
                         </StackPanel>
                     </Border>
                     <Grid ColumnDefinitions="*,Auto" Margin="9,21,0,0" Height="28">
-                        <TextBlock Text="图片文件夹" Classes="workspace-meta"/>
+                        <TextBlock Text="本地文件夹" Classes="workspace-meta"/>
                         <ToggleButton x:Name="WorkspaceFolderManage" Grid.Column="1" Content="管理"
                                       Background="Transparent" BorderThickness="0" CornerRadius="5"
                                       Padding="7,2" FontSize="12" ToolTip.Tip="管理图片文件夹"/>
@@ -350,6 +389,10 @@
                                 <Separator/>
                                 <MenuItem Header="画师嵌入库构建" Click="MenuArtistDbBuilder_Click"/>
                                 <MenuItem Header="角色嵌入库构建" Click="MenuCharacterDbBuilder_Click"/>
+                                <Separator/>
+                                <MenuItem x:Name="MenuMatchAllArtistsItem" Header="全库识别画师标签 (Kaloscope)…" Click="MenuMatchAllArtists_Click"/>
+                                <MenuItem x:Name="MenuStopAllArtistsItem" Header="停止画师识别" IsVisible="False" Click="MenuStopArtistMatch_Click"/>
+                                <MenuItem Header="释放 Kaloscope 显存" Click="MenuReleaseKaloscopeSession_Click"/>
                             </MenuItem>
                             <MenuItem Header="工具">
                                 <MenuItem Header="标签管理" Click="MenuTagManage_Click"/>
@@ -360,19 +403,25 @@
                     </DockPanel>
                 </Border>
 
-                <TreeView x:Name="LstFolders" Classes="workspace-tree" Margin="12,0,12,6"
-                          ItemsSource="{Binding FolderTree}"
-                          SelectedItem="{Binding SelectedFolderNode}"
-                          SelectionChanged="LstFolders_SelectionChanged"
-                          DragDrop.AllowDrop="True"
-                          DragDrop.DragOver="LstFolders_DragOver"
-                          DragDrop.Drop="LstFolders_Drop"
-                          PointerPressed="LstFolders_PointerPressed"
-                          ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-                    <TreeView.ContextMenu>
+                <Grid RowDefinitions="*,Auto,*">
+                <ListBox x:Name="LstFolders" Classes="workspace-tree" Margin="12,0,12,6"
+                         ItemsSource="{Binding FlattenedFolderTree}"
+                         SelectedItem="{Binding SelectedFolderNode, Mode=TwoWay}"
+                         SelectionChanged="LstFolders_SelectionChanged"
+                         DragDrop.AllowDrop="True"
+                         DragDrop.DragOver="LstFolders_DragOver"
+                         DragDrop.Drop="LstFolders_Drop"
+                         PointerPressed="LstFolders_PointerPressed"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.ItemsPanel>
+                        <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
+                    </ListBox.ItemsPanel>
+                    <ListBox.ContextMenu>
                         <ContextMenu Opened="FolderContextMenu_Opened">
                             <MenuItem x:Name="FolderAutoTagMenu" Header="自动打标…" Click="MenuComputeAutoTags_Click"/>
                             <MenuItem x:Name="FolderCharacterMenu" Header="匹配角色标签…" Click="MenuMatchCharacterEmbeddingsRecursive_Click"/>
+                            <MenuItem x:Name="FolderArtistMenu" Header="识别画师标签 (Kaloscope)…" Click="MenuMatchArtistsRecursive_Click"/>
+                            <MenuItem x:Name="FolderStopArtistMenu" Header="停止画师识别" IsVisible="False" Click="MenuStopArtistMatch_Click"/>
                             <Separator/>
                             <MenuItem Header="计算图片指纹…" Click="MenuComputeHashes_Click"/>
                             <MenuItem x:Name="FolderVideoMenu" Header="生成视频原始帧…" Click="MenuComputeVideoOriginalFramesRecursive_Click"/>
@@ -381,20 +430,71 @@
 							<MenuItem x:Name="FolderStopPrewarmThumbnailsMenu" Header="停止媒体缩略图预生成" IsVisible="False" Click="MenuStopPrewarmMediaThumbnails_Click"/>
                             <Separator/>
                             <MenuItem Header="设置显示名称…" Click="MenuRenameFolder_Click"/>
+                            <MenuItem x:Name="FolderCollapseBranchMenu" Header="收起此分支" Click="CollapseFolderBranch_Click"/>
+                            <Separator/>
                             <MenuItem Header="归档文件夹" Click="MenuArchiveFolder_Click"/>
                             <MenuItem x:Name="FolderClearTagsMenu" Header="清空标签…" Click="MenuClearFolderTags_Click"/>
                         </ContextMenu>
-                    </TreeView.ContextMenu>
-                    <TreeView.ItemTemplate>
-                        <TreeDataTemplate ItemsSource="{Binding Children}">
-                            <Border Padding="4" CornerRadius="4" ToolTip.Tip="{Binding Path}"
-                                    Background="{Binding HighlightColor, Converter={StaticResource HexToBrush}}">
-                                <TextBlock Text="{Binding DisplayName}" FontSize="13"
-                                           TextTrimming="CharacterEllipsis"/>
-                            </Border>
-                        </TreeDataTemplate>
-                    </TreeView.ItemTemplate>
-                </TreeView>
+                    </ListBox.ContextMenu>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="vm:FolderTreeNode">
+                            <Grid ColumnDefinitions="Auto,*" Margin="{Binding IndentMargin}">
+                                <ToggleButton Classes="tree-expander"
+                                              Classes.has-expander="{Binding HasExpander}"
+                                              IsChecked="{Binding IsExpanded, Mode=TwoWay}"/>
+                                <Border Grid.Column="1" Padding="4" CornerRadius="4" ToolTip.Tip="{Binding Path}"
+                                        Background="{Binding HighlightColor, Converter={StaticResource HexToBrush}}">
+                                    <TextBlock Text="{Binding DisplayName}" FontSize="13"
+                                               TextTrimming="CharacterEllipsis"/>
+                                </Border>
+                            </Grid>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+                <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="18,8,12,3">
+                    <TextBlock Text="合集" Classes="workspace-meta" VerticalAlignment="Center"/>
+                    <Button Grid.Column="1" Content="新建" Classes="workspace-quiet" Padding="7,2" FontSize="12"
+                            Click="CreateVirtualRoot_Click" AutomationProperties.Name="新建顶层合集"/>
+                </Grid>
+                <ListBox x:Name="LstVirtualFolders" Grid.Row="2" Classes="workspace-tree" Margin="12,0,12,6"
+                         ItemsSource="{Binding FlattenedVirtualFolderTree}" SelectionChanged="LstVirtualFolders_SelectionChanged"
+                         DragDrop.AllowDrop="True" DragDrop.DragOver="LstFolders_DragOver" DragDrop.Drop="LstFolders_Drop"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.ItemsPanel>
+                        <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
+                    </ListBox.ItemsPanel>
+                    <ListBox.Styles>
+                        <Style Selector="Border.virtual-folder-row">
+                            <Setter Property="Background" Value="Transparent"/>
+                        </Style>
+                        <Style Selector="Border.virtual-folder-row.virtual-drop-target">
+                            <Setter Property="Background" Value="{DynamicResource WorkspaceSelectionBrush}"/>
+                        </Style>
+                    </ListBox.Styles>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="vm:VirtualFolderTreeNode">
+                            <Grid ColumnDefinitions="Auto,*" Margin="{Binding IndentMargin}">
+                                <ToggleButton Classes="tree-expander"
+                                              Classes.has-expander="{Binding HasExpander}"
+                                              IsChecked="{Binding IsExpanded, Mode=TwoWay}"/>
+                                <Border Grid.Column="1" Padding="4" CornerRadius="4" ToolTip.Tip="{Binding FullPath}" Classes="virtual-folder-row">
+                                    <Border.ContextMenu>
+                                        <ContextMenu Opened="VirtualFolderContextMenu_Opened">
+                                            <MenuItem Header="新建子合集…" Click="CreateVirtualChild_Click"/>
+                                            <MenuItem Header="重命名…" Click="RenameVirtualFolder_Click"/>
+                                            <Separator/>
+                                            <MenuItem Header="收起此分支" Classes="collapse-branch" Click="CollapseVirtualFolderBranch_Click"/>
+                                            <Separator/>
+                                            <MenuItem Header="删除合集…" Click="DeleteVirtualFolder_Click"/>
+                                        </ContextMenu>
+                                    </Border.ContextMenu>
+                                    <TextBlock Text="{Binding Name}" FontSize="13" TextTrimming="CharacterEllipsis"/>
+                                </Border>
+                            </Grid>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+                </Grid>
             </DockPanel>
         </Border>
 
@@ -496,8 +596,8 @@
                                 Classes="workspace-primary" Command="{Binding SearchByTagCommand}" ToolTip.Tip="按 Tag 搜索"/>
                         <ComboBox Grid.Column="2" Classes="toolbar-compact" Width="118" Height="34" Padding="6,4"
                                   SelectedIndex="{Binding SearchScope}" AutomationProperties.Name="搜索范围">
-                            <ComboBoxItem>当前文件夹</ComboBoxItem>
-                            <ComboBoxItem>当前及子文件夹</ComboBoxItem>
+                            <ComboBoxItem><TextBlock Text="{Binding CurrentSearchScopeText}"/></ComboBoxItem>
+                            <ComboBoxItem><TextBlock Text="{Binding RecursiveSearchScopeText}"/></ComboBoxItem>
                         </ComboBox>
                         <Button Grid.Column="3" Content="标签联想" Width="60" Height="34" Padding="0"
                                 Classes="workspace-quiet" Click="WorkspaceSuggestions_Click"/>
@@ -542,7 +642,7 @@
                                ToolTip.Tip="{Binding RegionSearchStatus}"/>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                    <CheckBox Content="包含子文件夹" IsChecked="{Binding RegionSearchRecursive}"/>
+                    <CheckBox Content="{Binding IncludeChildrenText}" IsChecked="{Binding RegionSearchRecursive}"/>
                     <Button Content="停止" Classes="workspace-quiet" IsVisible="{Binding IsRegionSearchBusy}" Click="RegionStop_Click"/>
                     <Button Content="返回图库" Classes="workspace-quiet" Click="RegionExit_Click"/>
                 </StackPanel>
@@ -602,6 +702,12 @@
                                           IsChecked="{Binding IsSortByResolution, Mode=OneWay}"
                                           Command="{Binding SetSortFieldCommand}"
                                           CommandParameter="Resolution"/>
+                                <MenuItem Header="个人评分"
+                                          ToggleType="Radio"
+                                          GroupName="SortField"
+                                          IsChecked="{Binding IsSortByPersonalRating, Mode=OneWay}"
+                                          Command="{Binding SetSortFieldCommand}"
+                                          CommandParameter="PersonalRating"/>
                                 <Separator/>
                                 <MenuItem Header="顺序" IsEnabled="False"/>
                                 <MenuItem Header="升序"
@@ -644,6 +750,8 @@
                             Command="{Binding RemoveOrientationFilterCommand}" ToolTip.Tip="移除此方向筛选"/>
                     <Button Content="{Binding ContentRatingFilterText}" Classes="toolbar-chip" IsVisible="{Binding HasContentRatingFilter}"
                             Command="{Binding RemoveContentRatingFilterCommand}" ToolTip.Tip="移除此年龄分级筛选"/>
+                    <Button Content="{Binding PersonalRatingFilterText}" Classes="toolbar-chip" IsVisible="{Binding HasPersonalRatingFilter}"
+                            Command="{Binding RemovePersonalRatingFilterCommand}" ToolTip.Tip="移除此个人评分筛选"/>
                     <TextBlock Text="{Binding DisplayFilterCountText}" Classes="workspace-meta"
                                IsVisible="{Binding HasDisplayFilter}"/>
                     <TextBlock Text="没有符合当前筛选的文件" Classes="workspace-meta"
@@ -692,7 +800,7 @@
                   PointerReleased="ImagePanelHost_PointerReleased">
 				<!-- Direct child folders share the current thumbnail zoom baseline. -->
 				<StackPanel Grid.Row="0" Margin="3,0,3,4" IsVisible="{ReflectionBinding ShowFolderSection}">
-					<TextBlock Text="文件夹" Margin="8,5,8,1" FontWeight="SemiBold"
+					<TextBlock Text="{Binding WorkspaceFolderKindText}" Margin="8,5,8,1" FontWeight="SemiBold"
 							   Foreground="{DynamicResource SecondaryFgBrush}"/>
 					<ItemsControl x:Name="ItemsFolders" ItemsSource="{ReflectionBinding FolderItems}"
 								  ItemTemplate="{StaticResource FolderCardTemplate}">
@@ -805,6 +913,8 @@
                                IsVisible="{Binding BackgroundStatusText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
                     <Button Content="停止推理" Classes="workspace-quiet" VerticalAlignment="Center"
                             IsVisible="{Binding IsAutoTagRunning}" Command="{Binding StopAutoTagCommand}"/>
+                    <Button Content="停止画师识别" Classes="workspace-quiet" VerticalAlignment="Center"
+                            IsVisible="{Binding IsArtistMatchRunning}" Command="{Binding StopArtistMatchCommand}"/>
                 </WrapPanel>
             </DockPanel>
         </Border>

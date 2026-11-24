@@ -12,4 +12,20 @@ public interface ILibraryBuilderService
         LibraryBuildRequest request,
         IProgress<LibraryBuildProgress>? progress = null,
         CancellationToken cancellationToken = default);
+
+    Task<LibraryBuildResult> BuildEntriesAsync(
+        HybridLibraryBuildRequest request,
+        IProgress<LibraryBuildProgress>? progress = null,
+        CancellationToken cancellationToken = default);
+
+    Task RemoveEntryFromStoreAsync(
+        LibraryBuildTarget target,
+        string entryName,
+        CancellationToken cancellationToken = default);
+
+    Task RenameEntryInStoreAsync(
+        LibraryBuildTarget target,
+        string oldName,
+        string newName,
+        CancellationToken cancellationToken = default);
 }

@@ -27,6 +27,12 @@ public interface ITagSearchEngine : IDisposable
         Func<List<TagCount>> getSuggestions);
     Task SearchByTagAsync(string raw, List<string> allFiles, bool alreadyShowingSearch,
         Action<List<TagCount>> setSuggestions);
+    Task SearchByTagAsync(string raw, List<string> allFiles, bool alreadyShowingSearch,
+        Action<List<TagCount>> setSuggestions, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return SearchByTagAsync(raw, allFiles, alreadyShowingSearch, setSuggestions);
+    }
     void SelectSuggestion(TagCount tag, string currentText, Action<string> setTagSearchText, Action<bool> setPopupOpen,
         Func<Task> triggerSearch);
     string SearchBoxBorderColor(string text);

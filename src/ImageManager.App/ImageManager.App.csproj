@@ -61,6 +61,11 @@
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       <Link>libffmpeg\%(RecursiveDir)%(Filename)%(Extension)</Link>
     </None>
+    <None Include="..\..\tag-mappings\kaloscope3\class_mapping.csv" Condition="Exists('..\..\tag-mappings\kaloscope3\class_mapping.csv')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <Link>tag-mappings\kaloscope3\class_mapping.csv</Link>
+    </None>
   </ItemGroup>
 
   <!-- 发布时把 ONNX Runtime GPU 原生 DLL 放到 EXE 根目录，

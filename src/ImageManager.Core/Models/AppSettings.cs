@@ -22,6 +22,7 @@ public class AppSettings
     public bool ShowThumbnailFileName { get; set; } = true;
     public bool ShowThumbnailTags { get; set; } = true;
     public bool ShowThumbnailOrientation { get; set; } = true;
+    public bool ShowThumbnailPersonalRating { get; set; }
     public double ThumbnailAspectRatio { get; set; } = 1.0;
     public string ThumbnailNoTextStretch { get; set; } = "Uniform";
     public bool ThumbnailNoTextKeepPadding { get; set; } = false;
@@ -46,6 +47,8 @@ public class AppSettings
     public string DiskCacheDirectory { get; set; } = DefaultDiskCacheDirectory;
     public int MaxTagSuggestionCount { get; set; } = 30;
     public string LastFolder { get; set; } = string.Empty;
+    public string LastLocationKind { get; set; } = "Physical";
+    public long? LastVirtualFolderId { get; set; }
     public List<string> FavoriteTags { get; set; } = new();
     public Dictionary<string, string> FolderAliases { get; set; } = new();
     public Dictionary<string, string> ShortcutBindings { get; set; } = new();
@@ -68,4 +71,14 @@ public class AppSettings
     public double CharacterMatchThreshold { get; set; } = 0.35;
     public int CharacterMaxMatchesPerImage { get; set; } = 1;
     public double SingleModelMinConfidence { get; set; } = 0.15;
+
+    // ==================== Kaloscope 3.0 Artist Settings ====================
+    public bool EnableKaloscopeAutoTagIntegration { get; set; } = true;
+    public double KaloscopeArtistSimilarityThreshold { get; set; } = 0.62;
+    public double KaloscopeArtistMarginThreshold { get; set; } = 0.05;
+    public bool KaloscopeEnableBuiltInFallback { get; set; } = true;
+    public double KaloscopeBuiltInProbThreshold { get; set; } = 0.50;
+    public int KaloscopeBatchSize { get; set; } = 4;
+    public int KaloscopeGpuMemLimitMb { get; set; } = 2048;
+    public bool KaloscopeAutoReleaseSessionOnIdle { get; set; } = true;
 }

@@ -1,3 +1,4 @@
+using ImageManager.App.Models;
 using ImageManager.Core.Models;
 using ImageManager.Core.Services;
 
@@ -14,13 +15,15 @@ public sealed class FileSortSnapshotBuilder
         bool useFolderQuery,
         IReadOnlyDictionary<string, ImageMeta>? cachedMetadata = null,
         FileSortSnapshot? previous = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? sourceKey = null,
+        IReadOnlyDictionary<string, MediaScopeMember>? virtualMembers = null)
     {
         ArgumentNullException.ThrowIfNull(paths);
         ArgumentNullException.ThrowIfNull(repository);
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (previous?.Covers(paths, rootFolder, recursive, mutationVersion) == true)
+        if (previous?.Covers(paths, rootFolder, recursive, mutationVersion, sourceKey) == true)
             return previous;
 
         IReadOnlyList<ImageSortMetadata> metadata;
@@ -70,6 +73,7 @@ public sealed class FileSortSnapshotBuilder
             if (lastWriteTicks > 0) known |= FileSortKnownFields.LastWriteTicks;
             var pixelCount = width > 0 && height > 0 ? (long)width * height : 0;
             if (pixelCount > 0) known |= FileSortKnownFields.Resolution;
+            var member = virtualMembers?.GetValueOrDefault(path);
             entries[index] = new FileSortEntry(
                 path,
                 Path.GetFileName(path),
@@ -79,9 +83,12 @@ public sealed class FileSortSnapshotBuilder
                 width,
                 height,
                 pixelCount,
-                known);
+                known,
+                persisted?.PersonalRating,
+                member?.GroupFolderId,
+                member?.GroupOrder ?? 0);
         }
 
-        return new FileSortSnapshot(rootFolder, recursive, mutationVersion, entries);
+        return new FileSortSnapshot(rootFolder, recursive, mutationVersion, entries, sourceKey);
     }
 }

@@ -2,7 +2,10 @@ namespace ImageManager.Core.Models;
 
 public class ImageMeta
 {
+    public int? PersonalRating { get; set; }
     public long Id { get; set; }
+    // Changes only when this identity is rebound to potentially different source content.
+    public long SourceRevision { get; set; }
     public string FilePath { get; set; } = string.Empty;
     public string? FileHash { get; set; }
     public string? PerceptualHash { get; set; }

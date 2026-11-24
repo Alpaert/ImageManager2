@@ -31,12 +31,35 @@ public sealed class DetailPaneDataTests
 
     private sealed class MediaPreviewSpy : ThumbnailSpy, IMediaPreviewService
     {
+        public List<(string Path, int Width)> Reads { get; } = [];
+
         public Task<MediaPreviewResult> LoadPreviewAsync(string path, int decodeWidth, CancellationToken ct = default)
-            => Task.FromResult(new MediaPreviewResult(MediaPreviewState.Ready, [4],
+        {
+            Reads.Add((path, decodeWidth));
+            return Task.FromResult(new MediaPreviewResult(MediaPreviewState.Ready, [4],
                 Origin: ArtworkOrigin.Embedded, Persistence: PreviewPersistence.Saved));
+        }
 
         public Task<MediaPreviewResult> RetrySavePreviewAsync(string path, string retryToken,
             CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
+    [Theory]
+    [InlineData("clip.mp4")]
+    [InlineData("track.mp3")]
+    public async Task FolderDetailsLoadSelectedNonImageViaMediaPreview(string coverPath)
+    {
+        var repo = DispatchProxy.Create<IImageMetaReadRepository, TestMetaProxy>();
+        var cache = new MediaPreviewSpy();
+        MediaPreviewResult? preview = null;
+        await new DetailPaneDataLoader(repo, cache).LoadAsync(
+            new("album", 512, true, IsFolder: true, LoadMetadata: false, FolderCoverMediaPath: coverPath),
+            result => { preview = result; return Task.CompletedTask; }, CancellationToken.None);
+
+        Assert.Equal((coverPath, 512), Assert.Single(cache.Reads));
+        Assert.Equal(MediaPreviewState.Ready, preview?.State);
+        Assert.Equal(new byte[] { 4 }, preview?.Data);
+        Assert.Equal(0, cache.Generates);
     }
 
     [Fact]
@@ -131,6 +154,8 @@ public sealed class DetailPaneDataTests
     {
         private readonly Channel<Read> _reads = Channel.CreateUnbounded<Read>();
         public int Count;
+        public string CurrentVersion { get; set; } = "v1";
+        public bool IsKnownPreviewVersionCurrent(string path, string version) => version == CurrentVersion;
         public Task<DetailPaneData> LoadAsync(DetailPaneLoadRequest request, CancellationToken cancellationToken)
             => LoadAsync(request, _ => Task.CompletedTask, _ => { }, cancellationToken);
 
@@ -488,6 +513,43 @@ public sealed class DetailPaneDataTests
         refresh.Completion.SetResult(new([], Media: new(MediaPreviewState.Failed)));
         await Until(() => !vm.IsLoading);
         Assert.Null(vm.ThumbnailItem!.ThumbnailData);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedFolderCoverResizeKeepsOnlyAValidSourceVersion(bool sourceChanges)
+    {
+        var loader = new ControlledLoader();
+        using var vm = new DetailPaneViewModel(loader, new ImmediateDispatcher());
+        byte[] cover = [1];
+        vm.ShowFolder("album", cover, "album/a.jpg", coverVersion: "v1");
+        (await loader.Next()).Finish("");
+        await Until(() => !vm.IsLoading);
+
+        vm.SetPreviewDecodeWidth(512);
+        var resize = await loader.Next();
+        Assert.False(resize.Request.LoadMetadata);
+        Assert.Equal("album/a.jpg", resize.Request.FolderCoverMediaPath);
+        Assert.Same(cover, vm.ThumbnailItem!.ThumbnailData);
+        if (sourceChanges) loader.CurrentVersion = "v2";
+        resize.Completion.SetResult(new([], Media: new(MediaPreviewState.Failed)));
+        await Until(() => !vm.IsPreviewLoading);
+        Assert.Same(sourceChanges ? null : cover, vm.ThumbnailItem.ThumbnailData);
+    }
+
+    [Fact]
+    public void VirtualFolderReusesCardBytesAndClearsThemWhenCoverIsInvalidated()
+    {
+        var loader = new ControlledLoader();
+        using var vm = new DetailPaneViewModel(loader, new ImmediateDispatcher());
+        byte[] cover = [1];
+        vm.ShowVirtualFolder("album", "/album", 1, 1, 0, "clip.mp4", cover);
+        Assert.Same(cover, vm.ThumbnailItem!.ThumbnailData);
+        vm.ShowVirtualFolder("album", "/album", 0, 0, 0, null);
+        Assert.Null(vm.ThumbnailItem);
+        Assert.False(vm.IsPreviewLoading);
+        Assert.Equal(0, loader.Count);
     }
 
     [Fact]

@@ -3,8 +3,21 @@ using ImageManager.Common.Constants;
 
 namespace ImageManager.App.ViewModels;
 
+public enum MediaAvailability { Unknown, Available, Missing, Unreadable }
+
 public partial class ImageViewItem : ObservableObject
 {
+    public long? MediaId { get; set; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsMissing))]
+    [NotifyPropertyChangedFor(nameof(IsSourceAvailable))]
+    [NotifyPropertyChangedFor(nameof(StatusText))]
+    private MediaAvailability _availability;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StatusText))]
+    private string _availabilityMessage = string.Empty;
+    public bool IsMissing => Availability == MediaAvailability.Missing;
+    public bool IsSourceAvailable => Availability is MediaAvailability.Unknown or MediaAvailability.Available;
     public string FilePath { get; set; } = string.Empty;
     public string FileName { get; set; } = string.Empty;
 
@@ -19,6 +32,36 @@ public partial class ImageViewItem : ObservableObject
     public string? FileHash { get; set; }
     public string? PerceptualHash { get; set; }
     public List<string> Tags { get; set; } = new();
+    private int? _personalRating;
+    private bool _hasSavedPersonalRating;
+
+    public int? PersonalRating
+    {
+        get => _personalRating;
+        private set
+        {
+            if (!SetProperty(ref _personalRating, value)) return;
+            OnPropertyChanged(nameof(HasPersonalRating));
+            OnPropertyChanged(nameof(PersonalRatingBadge));
+        }
+    }
+
+    public bool HasPersonalRating => PersonalRating.HasValue;
+    public string PersonalRatingBadge => PersonalRating is { } rating ? $"★ {rating}" : string.Empty;
+    internal bool HasLoadedPersonalRating { get; private set; }
+
+    internal void ApplyLoadedPersonalRating(int? rating)
+    {
+        HasLoadedPersonalRating = true;
+        if (!_hasSavedPersonalRating) PersonalRating = rating;
+    }
+
+    internal void ApplySavedPersonalRating(int? rating)
+    {
+        HasLoadedPersonalRating = true;
+        _hasSavedPersonalRating = true;
+        PersonalRating = rating;
+    }
 
     [ObservableProperty] private bool _isSelected;
     [ObservableProperty] private bool _isLoading;
@@ -54,7 +97,8 @@ public partial class ImageViewItem : ObservableObject
     public string TagSummary =>
         Tags is { Count: > 0 } ? string.Join(", ", Tags) : "(无 Tag)";
 
-    public string StatusText => IsLoading ? "加载中..." : TagSummary;
+    public string StatusText => Availability is MediaAvailability.Missing or MediaAvailability.Unreadable
+        ? AvailabilityMessage : IsLoading ? "加载中..." : TagSummary;
 
     public void NotifyAll()
     {

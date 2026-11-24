@@ -83,7 +83,8 @@
                 <StackPanel Margin="15,0,18,22">
                     <Button x:Name="DetailArt" Height="182" Padding="0" CornerRadius="6" ClipToBounds="True"
                             HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
-                            Background="{DynamicResource WorkspaceSidebarBrush}" BorderThickness="0" Tag="Open" Click="Action_Click">
+                            Background="{DynamicResource WorkspaceSidebarBrush}" BorderThickness="0" Tag="Open" Click="Action_Click"
+                            IsEnabled="{Binding CanOpenSource}">
                         <Grid ClipToBounds="True">
                             <StackPanel IsVisible="{Binding #DetailThumbnail.HasThumbnail, Converter={x:Static BoolConverters.Not}}"
                                         VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="4">
@@ -108,13 +109,18 @@
                     <TextBlock Text="{Binding FileName}" ToolTip.Tip="{Binding CurrentPath}" TextWrapping="Wrap"
                                Classes="detail-heading" FontSize="14" FontWeight="SemiBold" Margin="0,14,0,4"/>
                     <TextBlock x:Name="DetailMetaLine" Classes="detail-muted" TextTrimming="CharacterEllipsis"/>
-                    <Grid x:Name="DetailImageSearchActions" ColumnDefinitions="*,*" ColumnSpacing="6" Margin="0,10,0,0" IsVisible="False">
+                    <Grid x:Name="DetailImageSearchActions" ColumnDefinitions="*,*" ColumnSpacing="6" Margin="0,10,0,0" IsVisible="False"
+                          IsEnabled="{Binding CanOpenSource}">
                         <Button Classes="workspace-quiet detail-action" Content="找相似内容" Tag="SimilarContent" Click="Action_Click" HorizontalAlignment="Stretch"/>
                         <Button Grid.Column="1" Classes="workspace-quiet detail-action" Content="框选搜图" Tag="RegionSearch" Click="Action_Click" HorizontalAlignment="Stretch"/>
                     </Grid>
                     <TextBlock x:Name="ReadingDetails" Text="正在读取文件信息…" Classes="detail-muted"
                                IsVisible="{Binding IsLoading}" Margin="0,5,0,0"/>
                     <TextBlock x:Name="PreviewFeedback" Classes="detail-muted" TextWrapping="Wrap" IsVisible="False" Margin="0,5,0,0"/>
+                    <WrapPanel ItemSpacing="8" LineSpacing="4" Margin="0,6,0,0" IsVisible="{Binding CanRelink}">
+                        <Button Content="重新定位…" Classes="workspace-quiet" Tag="Relink" Click="Action_Click"/>
+                        <Button Content="移除失效关联…" Classes="workspace-quiet" Tag="RemoveInvalidMembership" Click="Action_Click"/>
+                    </WrapPanel>
                     <TextBlock Text="{Binding ArtworkSourceText}" Classes="detail-muted" TextWrapping="Wrap" Margin="0,5,0,0"
                                IsVisible="{Binding ArtworkSourceText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
                     <Button x:Name="RetryPreviewButton" Classes="workspace-quiet" IsVisible="False" Content="重试预览"
@@ -123,6 +129,34 @@
                             Tag="RetrySave" Click="Action_Click" HorizontalAlignment="Left"/>
                     <TextBlock Text="{Binding ErrorText}" Classes="detail-muted" TextWrapping="Wrap" Margin="0,5,0,0"
                                IsVisible="{Binding ErrorText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                    <Border Classes="detail-section" IsVisible="{Binding HasRatingEditor}">
+                        <ContentControl Content="{Binding RatingEditor}">
+                            <ContentControl.ContentTemplate>
+                                <DataTemplate x:DataType="vm:RatingEditorViewModel">
+                                    <StackPanel Spacing="6">
+                                        <TextBlock Text="个人评分" Classes="detail-heading"/>
+                                        <ItemsControl ItemsSource="{Binding Stars}">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate><StackPanel Orientation="Horizontal" Spacing="3"/></ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate x:DataType="vm:RatingStar">
+                                                    <Button Content="{Binding Symbol}" Command="{Binding Command}" CommandParameter="{Binding Score}"
+                                                            ToolTip.Tip="{Binding Label}" AutomationProperties.Name="{Binding Label}"
+                                                            FontSize="16" Width="28" Padding="0,3" HorizontalContentAlignment="Center"/>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <Button Content="清除评分" Command="{Binding ClearRatingCommand}" Classes="workspace-quiet"/>
+                                        <TextBlock Text="{Binding StatusText}" Classes="detail-muted" TextWrapping="Wrap"
+                                                   IsVisible="{Binding StatusText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                                        <TextBlock Text="{Binding ErrorText}" Classes="detail-muted" TextWrapping="Wrap"
+                                                   IsVisible="{Binding ErrorText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ContentControl.ContentTemplate>
+                        </ContentControl>
+                    </Border>
                     <Border Classes="detail-section" IsVisible="{Binding CanEditTags}">
                         <StackPanel>
                             <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6" Margin="0,0,0,10">
@@ -159,7 +193,7 @@
                             </Grid>
                         </StackPanel>
                     </Border>
-                    <Border Classes="detail-section" IsVisible="{Binding IsFolder}">
+                    <Border Classes="detail-section" IsVisible="{Binding IsPhysicalFolder}">
                         <StackPanel Spacing="10">
                             <TextBlock Text="文件夹信息（含子文件夹）" Classes="detail-heading" TextWrapping="Wrap"/>
                             <Grid ColumnDefinitions="62,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="12" RowSpacing="9">
@@ -179,9 +213,24 @@
                             </Grid>
                         </StackPanel>
                     </Border>
-                    <Border Classes="detail-section">
+                    <Border Classes="detail-section" IsVisible="{Binding IsVirtualFolder}">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="合集信息" Classes="detail-heading"/>
+                            <Grid ColumnDefinitions="82,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="12" RowSpacing="9">
+                                <TextBlock Text="层级路径" Classes="detail-muted"/>
+                                <TextBlock Grid.Column="1" Text="{Binding VirtualFolderPath}" Classes="detail-value" ToolTip.Tip="{Binding VirtualFolderPath}"/>
+                                <TextBlock Grid.Row="1" Text="直接成员" Classes="detail-muted"/>
+                                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding VirtualDirectCount}" Classes="detail-value"/>
+                                <TextBlock Grid.Row="2" Text="含子合集" Classes="detail-muted"/>
+                                <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding VirtualUniqueCount}" Classes="detail-value"/>
+                                <TextBlock Grid.Row="3" Text="缺失成员" Classes="detail-muted"/>
+                                <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding VirtualMissingCount}" Classes="detail-value"/>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+                    <Border Classes="detail-section" IsVisible="{Binding !IsVirtualFolder}">
                         <StackPanel Spacing="9">
-                            <Button x:Name="ToggleSimilar" Classes="workspace-quiet" FontSize="11" MinHeight="33"
+                            <Button x:Name="ToggleSimilar" Classes="workspace-quiet" FontSize="11" MinHeight="33" IsEnabled="{Binding CanOpenSource}"
                                     Background="{DynamicResource WorkspaceSurfaceBrush}" HorizontalAlignment="Stretch"
                                     HorizontalContentAlignment="Stretch" Click="ToggleSimilar_Click">
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="7">
@@ -189,7 +238,7 @@
                                     <TextBlock x:Name="SimilarChevron" Grid.Column="1" Text="⌄"/>
                                 </Grid>
                             </Button>
-                            <Grid x:Name="SimilarOptions" IsVisible="False" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="5" RowSpacing="5">
+                            <Grid x:Name="SimilarOptions" IsVisible="False" IsEnabled="{Binding CanOpenSource}" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="5" RowSpacing="5">
                                 <Button Classes="workspace-quiet detail-action" HorizontalAlignment="Stretch" Content="感知相似" Tag="Perceptual" Click="Action_Click"/>
                                 <Button Grid.Column="1" Classes="workspace-quiet detail-action" HorizontalAlignment="Stretch" Content="语义相似" Tag="Semantic" Click="Action_Click"/>
                                 <Button Grid.Row="1" Classes="workspace-quiet detail-action" HorizontalAlignment="Stretch" Content="氛围相似" Tag="Atmosphere" Click="Action_Click"/>
@@ -197,9 +246,9 @@
                                 <Button Grid.Row="2" Grid.ColumnSpan="2" Classes="workspace-quiet detail-action" HorizontalAlignment="Stretch" Content="框选搜图…" Tag="RegionSearch" Click="Action_Click"/>
                             </Grid>
                             <Grid ColumnDefinitions="*,*,30" ColumnSpacing="7">
-                                <Button x:Name="DetailOpen" Classes="workspace-quiet detail-action" HorizontalAlignment="Stretch" Tag="Open" Click="Action_Click"/>
+                                <Button x:Name="DetailOpen" Classes="workspace-quiet detail-action" HorizontalAlignment="Stretch" Tag="Open" Click="Action_Click" IsEnabled="{Binding CanOpenSource}"/>
                                 <Button Grid.Column="1" Classes="workspace-quiet detail-action" HorizontalAlignment="Stretch" Content="复制路径" Tag="CopyPath" Click="Action_Click"/>
-                                <Button x:Name="MoreActions" Grid.Column="2" Content="···" Classes="workspace-quiet detail-action"
+                                <Button x:Name="MoreActions" Grid.Column="2" Content="···" Classes="workspace-quiet detail-action" IsEnabled="{Binding CanOpenSource}"
                                         ToolTip.Tip="更多当前文件操作" AutomationProperties.Name="更多当前文件操作" Click="MoreActions_Click"/>
                             </Grid>
                         </StackPanel>

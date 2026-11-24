@@ -27,9 +27,14 @@ public class AutoTagPipelineService : IDisposable
     private readonly IImageEmbeddingRepository _embeddingRepo;
     private readonly SscdEmbeddingService? _sscd;
     private readonly SscdIndexWriter? _sscdWriter;
-    private readonly ICharacterTagSuppressionRepository _suppressionRepo;
-    private double _confidenceThreshold = 0.35;
-    private int _maxTagsPerImage = 20;
+    private readonly ICharacterTagSuppressionRepository _suppressionRepo;
+    private readonly IKaloscopeArtistService? _kaloscopeService;
+    private readonly IArtistEmbeddingStore? _artistStore;
+    private readonly IChineseTagLibrary? _chineseLib;
+    private readonly IArtistTagSuppressionRepository? _artistSuppressionRepo;
+    private KaloscopeAutoTagOptions _kaloscopeOptions = new();
+    private double _confidenceThreshold = 0.35;
+    private int _maxTagsPerImage = 20;
     public event Action<AutoTagPipelineProgress>? ProgressChanged;
 
     // ==================== 鍐呭瓨璇婃柇璁℃暟鍣?====================
@@ -41,21 +46,35 @@ public class AutoTagPipelineService : IDisposable
         IAutoTagStateRepository stateRepo,
         IImageEmbeddingRepository embeddingRepo,
         ICharacterTagSuppressionRepository suppressionRepo,
-        SscdEmbeddingService? sscd = null, SscdIndexWriter? sscdWriter = null)
-    {
-        _metaRepo = metaRepo;
-        _tagService = tagService;
-        _stateRepo = stateRepo;
-        _embeddingRepo = embeddingRepo;
-        _suppressionRepo = suppressionRepo;
+        SscdEmbeddingService? sscd = null, SscdIndexWriter? sscdWriter = null,
+        IKaloscopeArtistService? kaloscopeService = null,
+        IArtistEmbeddingStore? artistStore = null,
+        IChineseTagLibrary? chineseLib = null,
+        IArtistTagSuppressionRepository? artistSuppressionRepo = null)
+    {
+        _metaRepo = metaRepo;
+        _tagService = tagService;
+        _stateRepo = stateRepo;
+        _embeddingRepo = embeddingRepo;
+        _suppressionRepo = suppressionRepo;
         _sscd = sscd;
         _sscdWriter = sscdWriter;
-    }
-
-    public void Configure(double confidenceThreshold, int maxTagsPerImage)
-    {
-        _confidenceThreshold = confidenceThreshold;
-        _maxTagsPerImage = maxTagsPerImage;
+        _kaloscopeService = kaloscopeService;
+        _artistStore = artistStore;
+        _chineseLib = chineseLib;
+        _artistSuppressionRepo = artistSuppressionRepo;
+    }
+
+    public void Configure(double confidenceThreshold, int maxTagsPerImage)
+    {
+        _confidenceThreshold = confidenceThreshold;
+        _maxTagsPerImage = maxTagsPerImage;
+    }
+
+    public void ConfigureKaloscope(KaloscopeAutoTagOptions options)
+    {
+        _kaloscopeOptions = options ?? new KaloscopeAutoTagOptions();
+        _kaloscopeService?.ConfigureGpuMemLimitMb(_kaloscopeOptions.GpuMemLimitMb);
     }
 
     // ==================== Situation Assessment ====================
@@ -111,6 +130,22 @@ public class AutoTagPipelineService : IDisposable
             }
         }
 
+        var kaloscopeEnabled = _kaloscopeOptions.Enabled && _kaloscopeService?.IsAvailable == true;
+        var validKaloscopeIds = new HashSet<long>();
+        if (kaloscopeEnabled && metas.Count > 0)
+        {
+            try
+            {
+                validKaloscopeIds = await _embeddingRepo.GetValidKaloscopeImageIdsAsync(
+                    metas.Select(m => m.Id).ToArray(), KaloscopeArtistConstants.ModelVersion, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                kaloscopeEnabled = false;
+                AppLogger.Warn($"Unable to read Kaloscope coverage during tagging: {ex.Message}");
+            }
+        }
+
         bool hasState = folderId > 0;
         int runId = Interlocked.Increment(ref _pipelineRunCount);
         int total = metas.Count;
@@ -133,11 +168,15 @@ public class AutoTagPipelineService : IDisposable
             await _stateRepo.UpsertStateAsync(state);
         }
 
-        var channel = Channel.CreateBounded<(long ImageId, string FilePath, List<TagPrediction> Predictions, float[]? Embedding, SystemRating Rating, SscdIndexWrite? Sscd)>(
-            new BoundedChannelOptions(16) { SingleWriter = true, SingleReader = true,
-                FullMode = BoundedChannelFullMode.Wait });
-
-        int processed = 0;
+        var sourceMetadata = (await _metaRepo.GetHashMetadataByPathsAsync(
+            metas.Select(item => item.FilePath).ToArray())).ToDictionary(item => item.Id);
+
+        var channel = Channel.CreateBounded<(long ImageId, string FilePath, List<TagPrediction> Predictions, float[]? Embedding, SystemRating Rating, SscdIndexWrite? Sscd, KaloscopePendingWrite? Kaloscope, long SourceRevision)>(
+            new BoundedChannelOptions(16) { SingleWriter = true, SingleReader = true,
+                FullMode = BoundedChannelFullMode.Wait });
+
+        int processed = 0;
+        int kaloscopeWorked = 0;
         var errors = new ConcurrentQueue<string>();
         long totalInferenceTicks = 0;
         long totalFlushTicks = 0;
@@ -184,34 +223,50 @@ public class AutoTagPipelineService : IDisposable
                     }
 
                     var meta = metas[i];
+                    if (!sourceMetadata.TryGetValue(meta.Id, out var capturedSource)) continue;
                     try
                     {
-                        List<TagPrediction> predictions;
-                        float[]? embedding = null;
-                        var rating = SystemRating.Unknown;
+                        List<TagPrediction> predictions;
+                        float[]? embedding = null;
+                        var rating = SystemRating.Unknown;
                         SscdIndexWrite? sscdWrite = null;
-                        var inferSw = Stopwatch.StartNew();
-                        if (activeTagService is IEnsembleTagService ensemble)
-                        {
+                        KaloscopePendingWrite? kaloscopeWrite = null;
+                        var inferSw = Stopwatch.StartNew();
+                        if (activeTagService is IEnsembleTagService ensemble)
+                        {
                             var (result, pendingSscd) = await PredictWithOptionalSscdAsync(
                                 ensemble, meta.Id, meta.FilePath, sscdEnabled && !validSscdIds.Contains(meta.Id), ct);
                             sscdWrite = pendingSscd;
-                            predictions = result.MergedTags;
-                            embedding = result.Embedding;
-                            rating = result.Rating;
-                        }
-                        else
-                        {
-                            predictions = await activeTagService.PredictAsync(meta.FilePath, ct);
-                        }
-                        inferSw.Stop();
-                        Interlocked.Add(ref totalInferenceTicks, inferSw.ElapsedTicks);
-
-                        var filtered = predictions
-                            .Where(p => p.Confidence >= _confidenceThreshold)
-                            .Take(_maxTagsPerImage)
-                            .ToList();
-                        await channel.Writer.WriteAsync((meta.Id, meta.FilePath, filtered, embedding, rating, sscdWrite), ct);
+                            predictions = result.MergedTags;
+                            embedding = result.Embedding;
+                            rating = result.Rating;
+                        }
+                        else
+                        {
+                            predictions = await activeTagService.PredictAsync(meta.FilePath, ct);
+                        }
+
+                        if (kaloscopeEnabled && !validKaloscopeIds.Contains(meta.Id))
+                        {
+                            kaloscopeWrite = await TryInferKaloscopeAsync(
+                                meta.Id,
+                                meta.FilePath,
+                                capturedSource.FileSize,
+                                capturedSource.LastWriteTicks,
+                                capturedSource.FileHash,
+                                capturedSource.SourceRevision,
+                                ct);
+                            if (kaloscopeWrite is not null)
+                                Interlocked.Exchange(ref kaloscopeWorked, 1);
+                        }
+                        inferSw.Stop();
+                        Interlocked.Add(ref totalInferenceTicks, inferSw.ElapsedTicks);
+
+                        var filtered = predictions
+                            .Where(p => p.Confidence >= _confidenceThreshold)
+                            .Take(_maxTagsPerImage)
+                            .ToList();
+                        await channel.Writer.WriteAsync((meta.Id, meta.FilePath, filtered, embedding, rating, sscdWrite, kaloscopeWrite, capturedSource.SourceRevision), ct);
                     }
                     catch (OperationCanceledException) { break; }
                     catch (OutOfMemoryException ex)
@@ -237,9 +292,9 @@ public class AutoTagPipelineService : IDisposable
         {
             var completed = 0;
             const int BatchChunkSize = 32;
-            var chunkBuffer = new List<(long ImageId, string FilePath, List<TagPrediction> Predictions, float[]? Embedding, SystemRating Rating, SscdIndexWrite? Sscd)>(BatchChunkSize);
-
-            async Task FlushChunkAsync(List<(long ImageId, string FilePath, List<TagPrediction> Predictions, float[]? Embedding, SystemRating Rating, SscdIndexWrite? Sscd)> buffer)
+            var chunkBuffer = new List<(long ImageId, string FilePath, List<TagPrediction> Predictions, float[]? Embedding, SystemRating Rating, SscdIndexWrite? Sscd, KaloscopePendingWrite? Kaloscope, long SourceRevision)>(BatchChunkSize);
+
+            async Task FlushChunkAsync(List<(long ImageId, string FilePath, List<TagPrediction> Predictions, float[]? Embedding, SystemRating Rating, SscdIndexWrite? Sscd, KaloscopePendingWrite? Kaloscope, long SourceRevision)> buffer, CancellationToken flushCt)
             {
                 if (buffer.Count == 0) return;
                 var flushSw = Stopwatch.StartNew();
@@ -265,64 +320,32 @@ public class AutoTagPipelineService : IDisposable
                 totalSuppressionTicks += swStep.ElapsedTicks;
 
                 // 2. 组装并批量写入自动标签
-                var autoTagsBatch = new List<(long ImageId, IReadOnlyList<string> TagNames)>();
+                var publications = new List<AutoTagPublication>(buffer.Count);
                 foreach (var item in buffer)
                 {
-                    if (item.Predictions.Count == 0) continue;
                     suppressedMap.TryGetValue(item.ImageId, out var suppressed);
                     suppressed ??= [];
-
                     var tagNames = item.Predictions
                         .Where(p => !IsSuppressedCharacterPrediction(p, suppressed))
-                        .Select(p => p.ChineseName ?? p.TagName)
-                        .ToList();
-
-                    if (tagNames.Count > 0)
-                    {
-                        autoTagsBatch.Add((item.ImageId, tagNames));
-                    }
+                        .Select(p => p.ChineseName ?? p.TagName).ToArray();
+                    int? rating = item.Rating is >= SystemRating.General and <= SystemRating.Explicit
+                        ? (int)item.Rating : null;
+                    publications.Add(new(item.ImageId, item.SourceRevision, tagNames, rating, 1));
                 }
-
-                if (autoTagsBatch.Count > 0)
-                {
-                    swStep.Restart();
-                    await _metaRepo.AddAutoTagsBatchAsync(autoTagsBatch);
-                    swStep.Stop();
-                    totalAutoTagsTicks += swStep.ElapsedTicks;
-                }
-
-                // 3. 组装并批量更新评级
-                var ratingBatch = new List<(long ImageId, int Rating)>();
-                foreach (var item in buffer)
-                {
-                    if (item.Rating is >= SystemRating.General and <= SystemRating.Explicit)
-                    {
-                        ratingBatch.Add((item.ImageId, (int)item.Rating));
-                    }
-                }
-
-                if (ratingBatch.Count > 0)
-                {
-                    swStep.Restart();
-                    await _metaRepo.SetSystemRatingBatchAsync(ratingBatch);
-                    swStep.Stop();
-                    totalRatingTicks += swStep.ElapsedTicks;
-                }
-
-                // 4. 组装并批量更新 AutoTagStatus = 1
-                var stampPaths = buffer.Select(x => x.FilePath).ToList();
                 swStep.Restart();
-                await _metaRepo.SetAutoTagStatusBatchAsync(stampPaths, 1);
+                var published = await _metaRepo.PublishAutoTagResultsAsync(publications, flushCt);
+                if (published != publications.Count)
+                    AppLogger.Info($"AutoTag dropped {publications.Count - published} stale source results.");
                 swStep.Stop();
-                totalStatusTicks += swStep.ElapsedTicks;
+                totalAutoTagsTicks += swStep.ElapsedTicks;
 
-                // 5. 组装并批量更新 Embedding
-                var embeddingBatch = new List<(long ImageMetaId, string? FileHash, float[] Embedding)>();
+                // Embedding writers independently check the same captured source revision.
+                var embeddingBatch = new List<ImageEmbeddingWrite>();
                 foreach (var item in buffer)
                 {
                     if (item.Embedding is { Length: > 0 })
                     {
-                        embeddingBatch.Add((item.ImageId, null, item.Embedding));
+                        embeddingBatch.Add(new(item.ImageId, null, item.Embedding, item.SourceRevision));
                     }
                 }
 
@@ -338,12 +361,18 @@ public class AutoTagPipelineService : IDisposable
                     var sscdBatch = buffer.Where(item => item.Sscd is not null).Select(item => item.Sscd!).ToArray();
                     if (sscdBatch.Length > 0)
                     {
-                        try { await _sscdWriter.WriteAsync(sscdBatch, ct); }
+                        try { await _sscdWriter.WriteAsync(sscdBatch, flushCt); }
                         catch (Exception ex) when (ex is not OperationCanceledException)
                         {
                             AppLogger.Warn($"SSCD vectors can be backfilled later: {ex.Message}");
                         }
                     }
+                }
+
+                var kaloscopeBatch = buffer.Where(item => item.Kaloscope is not null).Select(item => item.Kaloscope!).ToList();
+                if (kaloscopeBatch.Count > 0)
+                {
+                    await PersistKaloscopeWritesAsync(kaloscopeBatch, flushCt);
                 }
 
 
@@ -365,7 +394,7 @@ public class AutoTagPipelineService : IDisposable
 
                         if (chunkBuffer.Count >= BatchChunkSize)
                         {
-                            await FlushChunkAsync(chunkBuffer);
+                            await FlushChunkAsync(chunkBuffer, ct);
                         }
 
                         if (completed % 10 == 0 || completed == metas.Count)
@@ -403,7 +432,7 @@ public class AutoTagPipelineService : IDisposable
             {
                 if (chunkBuffer.Count > 0)
                 {
-                    await FlushChunkAsync(chunkBuffer);
+                    await FlushChunkAsync(chunkBuffer, CancellationToken.None);
                 }
             }
             catch (Exception ex)
@@ -422,8 +451,16 @@ public class AutoTagPipelineService : IDisposable
             }
         });
 
-        await Task.WhenAll(producerTask, consumerTask);
-
+        try
+        {
+            await Task.WhenAll(producerTask, consumerTask);
+        }
+        finally
+        {
+            if (Volatile.Read(ref kaloscopeWorked) != 0 && _kaloscopeOptions.AutoReleaseSessionOnIdle)
+                _kaloscopeService?.ReleaseSession();
+        }
+
         var timingSummary = $"纯模型推理累加: {TimeSpan.FromTicks(totalInferenceTicks).TotalSeconds:F2}s | DB批量写入累加: {TimeSpan.FromTicks(totalFlushTicks).TotalSeconds:F2}s (抑制: {TimeSpan.FromTicks(totalSuppressionTicks).TotalMilliseconds:F0}ms, 标签: {TimeSpan.FromTicks(totalAutoTagsTicks).TotalMilliseconds:F0}ms, 评级: {TimeSpan.FromTicks(totalRatingTicks).TotalMilliseconds:F0}ms, 向量: {TimeSpan.FromTicks(totalEmbeddingTicks).TotalMilliseconds:F0}ms, 状态: {TimeSpan.FromTicks(totalStatusTicks).TotalMilliseconds:F0}ms)";
         Console.WriteLine($"  [耗时拆解] {timingSummary}");
         AppLogger.Info($"Pipeline#{runId} {timingSummary}");
@@ -456,34 +493,178 @@ public class AutoTagPipelineService : IDisposable
     internal async Task<EnsembleResult> PredictSingleWithSscdAsync(
         IEnsembleTagService ensemble, long id, string path, CancellationToken ct)
     {
-        if (_sscd?.IsAvailable != true || _sscdWriter is null || id <= 0)
-            return await ensemble.PredictWithSourcesAsync(path, ct);
+        EnsembleResult result;
+        if (_sscd?.IsAvailable == true && _sscdWriter is not null && id > 0)
+        {
+            using var tagRun = AutoTagRuntimeState.Enter();
+            var includeSscd = true;
+            try
+            {
+                var cached = await _embeddingRepo.GetValidSearchEmbeddingsByPathsAsync(
+                    SscdEmbeddingService.ModelKey, SscdEmbeddingService.ModelVersion, [path], ct);
+                includeSscd = !cached.Any(row => RegionSearchService.IsUsableVector(row.Embedding, SscdEmbeddingService.Dimension)
+                    && RegionSearchService.MatchesFileState(path, row.SourceFileSize, row.SourceLastWriteTicks));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                includeSscd = false;
+                AppLogger.Warn($"Unable to read SSCD coverage during tagging: {ex.Message}");
+            }
 
-        using var tagRun = AutoTagRuntimeState.Enter();
-        var includeSscd = true;
+            var (ensResult, pending) = await PredictWithOptionalSscdAsync(ensemble, id, path, includeSscd, ct);
+            result = ensResult;
+            if (pending is not null)
+            {
+                try { await _sscdWriter.WriteAsync([pending], ct); }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    AppLogger.Warn($"SSCD vector can be backfilled later: {ex.Message}");
+                }
+            }
+        }
+        else
+        {
+            result = await ensemble.PredictWithSourcesAsync(path, ct);
+        }
+
+        if (id > 0 && _kaloscopeOptions.Enabled && _kaloscopeService?.IsAvailable == true)
+        {
+            try
+            {
+                var validIds = await _embeddingRepo.GetValidKaloscopeImageIdsAsync(
+                    [id], KaloscopeArtistConstants.ModelVersion, ct);
+                if (!validIds.Contains(id))
+                {
+                    var meta = await _metaRepo.GetByPathAsync(path, ct);
+                    if (meta is { Id: > 0 })
+                    {
+                        var kaloscopeWrite = await TryInferKaloscopeAsync(
+                            meta.Id, path, meta.FileSize, meta.LastWriteTicks, meta.FileHash, meta.SourceRevision, ct);
+                        if (kaloscopeWrite is not null)
+                            await PersistKaloscopeWritesAsync([kaloscopeWrite], ct);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                AppLogger.Warn($"Kaloscope artist inference skipped for {Path.GetFileName(path)}: {ex.Message}");
+            }
+        }
+
+        return result;
+    }
+
+    private sealed record KaloscopePendingWrite(
+        long ImageMetaId,
+        string? FileHash,
+        long SourceFileSize,
+        long SourceLastWriteTicks,
+        long SourceRevision,
+        KaloscopeInferenceResult Inference);
+
+    private async Task<KaloscopePendingWrite?> TryInferKaloscopeAsync(
+        long imageId,
+        string filePath,
+        long expectedSize,
+        long expectedTicks,
+        string? fileHash,
+        long sourceRevision,
+        CancellationToken ct)
+    {
+        if (_kaloscopeService is not { IsAvailable: true } kaloscope)
+            return null;
+        if (MemoryPressureMonitor.Current >= MemoryPressureMonitor.PressureLevel.Critical)
+            return null;
+
         try
         {
-            var cached = await _embeddingRepo.GetValidSearchEmbeddingsByPathsAsync(
-                SscdEmbeddingService.ModelKey, SscdEmbeddingService.ModelVersion, [path], ct);
-            includeSscd = !cached.Any(row => RegionSearchService.IsUsableVector(row.Embedding, SscdEmbeddingService.Dimension)
-                && RegionSearchService.MatchesFileState(path, row.SourceFileSize, row.SourceLastWriteTicks));
+            if (!RegionSearchService.MatchesFileState(filePath, expectedSize, expectedTicks))
+                return null;
+
+            var inference = await kaloscope.InferAsync(filePath, ct);
+            if (inference is null || !RegionSearchService.MatchesFileState(filePath, expectedSize, expectedTicks))
+                return null;
+
+            return new KaloscopePendingWrite(
+                imageId, fileHash, expectedSize, expectedTicks, sourceRevision, inference);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (OutOfMemoryException ex)
+        {
+            AppLogger.Warn($"Kaloscope skipped under memory pressure (can backfill later): {ex.Message}");
+            MemoryPressureMonitor.CompactLoh();
+            return null;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"Kaloscope skipped for {Path.GetFileName(filePath)}: {ex.Message}");
+            return null;
+        }
+    }
+
+    private async Task PersistKaloscopeWritesAsync(IReadOnlyList<KaloscopePendingWrite> writes, CancellationToken ct)
+    {
+        if (writes.Count == 0)
+            return;
+
+        try
+        {
+            var searchBatch = writes.Select(k => new SearchEmbeddingWrite(
+                k.ImageMetaId,
+                k.SourceFileSize,
+                k.SourceLastWriteTicks,
+                k.Inference.StyleEmbedding256,
+                k.SourceRevision)).ToArray();
+            await _embeddingRepo.UpsertSearchBatchAsync(
+                searchBatch, KaloscopeArtistConstants.ModelKey, KaloscopeArtistConstants.ModelVersion);
+
+            var predBatch = writes.Select(k => new ArtistPredictionWrite(
+                k.ImageMetaId,
+                k.Inference.Top1ClassId,
+                k.Inference.Top1Prob,
+                k.FileHash,
+                k.SourceFileSize,
+                k.SourceLastWriteTicks,
+                k.SourceRevision)).ToArray();
+            await _embeddingRepo.UpsertArtistPredictionBatchAsync(
+                predBatch, KaloscopeArtistConstants.ModelVersion, ct);
+
+            var suppressedMap = _artistSuppressionRepo != null
+                ? await _artistSuppressionRepo.GetSuppressedTagsAsync(writes.Select(w => w.ImageMetaId)).ConfigureAwait(false)
+                : null;
+
+            var tagBatch = writes.Select(k =>
+            {
+                var (tagName, tagSource) = KaloscopeArtistResolver.Resolve(
+                    k.Inference.StyleEmbedding256,
+                    k.Inference.Top1ClassId,
+                    k.Inference.Top1Prob,
+                    _artistStore,
+                    _kaloscopeService,
+                    _chineseLib,
+                    _kaloscopeOptions.ArtistSimilarityThreshold,
+                    _kaloscopeOptions.ArtistMarginThreshold,
+                    _kaloscopeOptions.EnableBuiltInFallback,
+                    _kaloscopeOptions.BuiltInProbThreshold);
+                if (!string.IsNullOrWhiteSpace(tagName) &&
+                    suppressedMap != null &&
+                    suppressedMap.TryGetValue(k.ImageMetaId, out var suppressedSet) &&
+                    suppressedSet.Contains(tagName.Trim()))
+                {
+                    tagName = null;
+                    tagSource = null;
+                }
+                return new KaloscopeTagReplacement(k.ImageMetaId, k.SourceRevision, tagName, tagSource);
+            }).ToArray();
+            await _embeddingRepo.ReplaceKaloscopeArtistTagsAsync(tagBatch, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            includeSscd = false;
-            AppLogger.Warn($"Unable to read SSCD coverage during tagging: {ex.Message}");
+            AppLogger.Warn($"Kaloscope artist vectors/tags can be backfilled later: {ex.Message}");
         }
-
-        var (result, pending) = await PredictWithOptionalSscdAsync(ensemble, id, path, includeSscd, ct);
-        if (pending is not null)
-        {
-            try { await _sscdWriter.WriteAsync([pending], ct); }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                AppLogger.Warn($"SSCD vector can be backfilled later: {ex.Message}");
-            }
-        }
-        return result;
     }
 
     private async Task<(EnsembleResult Result, SscdIndexWrite? Write)> PredictWithOptionalSscdAsync(
@@ -508,7 +689,7 @@ public class AutoTagPipelineService : IDisposable
         try
         {
             var vector = await _sscd.EncodeAsync(bitmap, ct);
-            return (result, new SscdIndexWrite(id, path, source.Size, source.Ticks, vector, source.Hash));
+            return (result, new SscdIndexWrite(id, path, source.Size, source.Ticks, vector, source.Hash, source.SourceRevision));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -517,7 +698,7 @@ public class AutoTagPipelineService : IDisposable
         }
     }
 
-    private sealed record SscdTagSource(FileStream Stream, long Size, long Ticks, string? Hash);
+    private sealed record SscdTagSource(FileStream Stream, long Size, long Ticks, string? Hash, long SourceRevision);
 
     private async Task<SscdTagSource?> TryOpenSscdSourceAsync(long id, string path, CancellationToken ct)
     {
@@ -530,7 +711,7 @@ public class AutoTagPipelineService : IDisposable
             stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (stream.Length != row.FileSize || File.GetLastWriteTimeUtc(path).Ticks != row.LastWriteTicks)
                 return null;
-            var source = new SscdTagSource(stream, row.FileSize, row.LastWriteTicks, row.FileHash);
+            var source = new SscdTagSource(stream, row.FileSize, row.LastWriteTicks, row.FileHash, row.SourceRevision);
             stream = null;
             return source;
         }
@@ -542,7 +723,7 @@ public class AutoTagPipelineService : IDisposable
         finally { stream?.Dispose(); }
     }
 
-    private async Task FlushEmbeddingBufferAsync(List<(long ImageMetaId, string? FileHash, float[] Embedding)> buffer)
+    private async Task FlushEmbeddingBufferAsync(List<ImageEmbeddingWrite> buffer)
     {
         if (buffer.Count == 0) return;
 

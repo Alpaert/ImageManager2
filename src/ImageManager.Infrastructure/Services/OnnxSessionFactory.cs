@@ -21,8 +21,13 @@ internal static class OnnxSessionFactory
     }
 
     public static InferenceSession Create(string onnxPath, string label)
+        => Create(onnxPath, label, overrideGpuMemLimitBytes: null);
+
+    public static InferenceSession Create(string onnxPath, string label, long? overrideGpuMemLimitBytes)
     {
-        var gpuMemLimitBytes = GetCudaMemoryLimitBytes(label);
+        var gpuMemLimitBytes = overrideGpuMemLimitBytes is > 0
+            ? overrideGpuMemLimitBytes.Value
+            : GetCudaMemoryLimitBytes(label);
 
         var optionsWithArena = new Dictionary<string, string>
         {
@@ -110,6 +115,7 @@ internal static class OnnxSessionFactory
         {
             "WD" or "WD14" => DefaultWdCudaMemoryLimitBytes,
             "PIXAI" => DefaultPixaiCudaMemoryLimitBytes,
+            "KALOSCOPE3" => DefaultCudaMemoryLimitBytes,
             "CHINESE-CLIP-TEXT" or "CHINESE-CLIP-IMAGE" => DefaultChineseClipCudaMemoryLimitBytes,
             _ => DefaultCudaMemoryLimitBytes
         };

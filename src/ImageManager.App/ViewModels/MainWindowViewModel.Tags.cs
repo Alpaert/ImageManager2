@@ -21,6 +21,8 @@ public partial class MainWindowViewModel
         {
             var result = await _tagRepo.RenameTagAsync(oldName, newName);
             if (result == RenameResult.Conflict) return RenameResult.Conflict;
+            if (_artistTagSuppressionRepo != null)
+                await _artistTagSuppressionRepo.RenameTagAsync(oldName, newName);
 
             lock (_tagCacheLock)
             {
@@ -45,6 +47,8 @@ public partial class MainWindowViewModel
         await Task.Run(async () =>
         {
             await _tagRepo.MergeTagsAsync(oldName, newName);
+            if (_artistTagSuppressionRepo != null)
+                await _artistTagSuppressionRepo.RenameTagAsync(oldName, newName);
 
             lock (_tagCacheLock)
             {
@@ -280,6 +284,7 @@ public partial class MainWindowViewModel
             {
                 var oldTags = meta.Tags.Select(t => t.Name).ToList();
                 await UpdateCharacterTagSuppressionsAsync(meta.Id, oldTags, normalizedTags);
+                await UpdateArtistTagSuppressionsAsync(meta.Id, oldTags, normalizedTags);
                 await _metaRepo.SetTagsAsync(meta.Id, normalizedTags);
             }
         });
@@ -353,6 +358,11 @@ public partial class MainWindowViewModel
                 await _characterTagSuppressionRepo.UnsuppressBatchAsync(
                     pathToId.Values.Select(id => (id, tag)).ToList());
             }
+            if (_artistTagSuppressionRepo != null)
+            {
+                await _artistTagSuppressionRepo.UnsuppressBatchAsync(
+                    pathToId.Values.Select(id => (id, tag)).ToList());
+            }
             await _metaRepo.AddTagToImagesAsync(pathToId.Values.ToList(), tag);
         }
 
@@ -375,11 +385,33 @@ public partial class MainWindowViewModel
         var pathToId = await _metaRepo.GetIdsByPathsAsync(filePaths);
         if (pathToId.Count > 0)
         {
+            List<(long Id, string Tag)>? artistSuppressions = null;
+            if (_artistTagSuppressionRepo != null)
+            {
+                if (IsArtistTag(tag))
+                {
+                    artistSuppressions = pathToId.Values.Select(id => (id, tag)).ToList();
+                }
+                else
+                {
+                    var kaloscopeSourced = await _artistTagSuppressionRepo.GetKaloscopeSourcedTagsAsync(pathToId.Values);
+                    var trimmedTag = tag.Trim();
+                    artistSuppressions = pathToId.Values
+                        .Where(id => kaloscopeSourced.TryGetValue(id, out var set) && set.Contains(trimmedTag))
+                        .Select(id => (id, trimmedTag))
+                        .ToList();
+                }
+            }
+
             await _metaRepo.RemoveTagFromImagesAsync(pathToId.Values.ToList(), tag);
             if (IsCharacterTag(tag))
             {
                 await _characterTagSuppressionRepo.SuppressBatchAsync(
                     pathToId.Values.Select(id => (id, tag)).ToList());
+            }
+            if (artistSuppressions is { Count: > 0 } && _artistTagSuppressionRepo != null)
+            {
+                await _artistTagSuppressionRepo.SuppressBatchAsync(artistSuppressions);
             }
         }
 
@@ -548,14 +580,57 @@ public partial class MainWindowViewModel
                _characterStore.Characters.ContainsKey(tag.Trim());
     }
 
+    private bool IsArtistTag(string tag)
+        => !string.IsNullOrWhiteSpace(tag) &&
+           _artistStore.Artists.ContainsKey(tag.Trim());
+
+    private async Task UpdateArtistTagSuppressionsAsync(
+        long imageId,
+        IReadOnlyCollection<string> oldTags,
+        IReadOnlyCollection<string> newTags)
+    {
+        if (_artistTagSuppressionRepo == null)
+            return;
+
+        var oldSet = oldTags.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var newSet = newTags.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var removedCandidates = oldSet
+            .Where(t => !newSet.Contains(t))
+            .ToList();
+        if (removedCandidates.Count > 0)
+        {
+            var kaloscopeSourced = (await _artistTagSuppressionRepo.GetKaloscopeSourcedTagsAsync([imageId]))
+                .GetValueOrDefault(imageId);
+            var removedArtists = removedCandidates
+                .Where(t => IsArtistTag(t) || (kaloscopeSourced?.Contains(t) == true))
+                .ToList();
+            if (removedArtists.Count > 0)
+                await _artistTagSuppressionRepo.SuppressAsync(imageId, removedArtists);
+        }
+
+        var addedTags = newSet
+            .Where(t => !oldSet.Contains(t))
+            .ToList();
+        if (addedTags.Count > 0)
+            await _artistTagSuppressionRepo.UnsuppressAsync(imageId, addedTags);
+    }
+
     private void EnsureCharacterStoreLoaded()
     {
         if (_characterStore.Count > 0 || _characterStoreLoadAttempted)
             return;
 
         _characterStoreLoadAttempted = true;
-        var dbPath = Path.Combine(_thumbCache.CacheDirectory, "models", "character_embeddings.bin");
-        _characterStore.Load(dbPath);
+        var modelsDir = Path.Combine(_thumbCache.CacheDirectory, "models");
+        var storeDir = Path.Combine(modelsDir, "character_store");
+        if (Directory.Exists(storeDir))
+            _characterStore.LoadVersioned(storeDir);
+        if (_characterStore.Count == 0)
+        {
+            var dbPath = Path.Combine(modelsDir, "character_embeddings.bin");
+            _characterStore.Load(dbPath);
+        }
     }
 
 

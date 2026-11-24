@@ -28,6 +28,26 @@ private static void Main(string[] args)
 {
 AppBuilder.Configure<Application>().UsePlatformDetect().SetupWithoutStarting();
 Application.Current!.Styles.Add(new FluentTheme());
+if (args.Contains("--folder-navigation-shortcuts-only"))
+{
+    FolderNavigationShortcutNativeChecks.Run();
+    return;
+}
+if (args.Contains("--folder-covers-only"))
+{
+    FolderCoverNativeChecks.Run();
+    return;
+}
+if (args.Contains("--virtual-folders-only") || args.Contains("--virtual-folders-interactive"))
+{
+    VirtualFolderNativeChecks.Run(args.Contains("--virtual-folders-interactive"));
+    return;
+}
+if (args.Contains("--personal-rating-only") || args.Contains("--personal-rating-interactive"))
+{
+    PersonalRatingNativeChecks.Run(args.Contains("--personal-rating-interactive"));
+    return;
+}
 if (args.Contains("--region-search-responsiveness-only"))
 {
     RegionSearchResponsivenessChecks.Run();

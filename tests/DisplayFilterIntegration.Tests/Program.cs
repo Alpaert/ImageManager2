@@ -698,6 +698,84 @@ fake.SortMetadataByPath[recursiveLarge] = new ImageSortMetadata(recursiveLarge, 
 await raceVm.SortImagesAsync(ImageSortOrder.FileSizeDesc);
 Require(raceSearch.SearchResultFiles.SequenceEqual(new[] { recursiveLarge, recursiveSmall }),
     "recursive Tag results outside the visible file snapshot must load their missing sort metadata");
+var high = "high.jpg";
+var edited = "edited.png";
+var unrated = "unrated.mp4";
+var equal = "equal.wav";
+var low = "low.jpg";
+SetFiles(raceVm, [high, edited, unrated, equal, low]);
+raceSearch.SearchResultFiles = [];
+fake.SortMetadataByPath[high] = new(high, 10, 1, 100, 100, 4);
+fake.SortMetadataByPath[edited] = new(edited, 10, 1, 100, 100, 5);
+fake.SortMetadataByPath[equal] = new(equal, 10, 1, 100, 100, 4);
+fake.SortMetadataByPath[low] = new(low, 10, 1, 100, 100, 3);
+var ratingFilter = new DisplayFilterOptions(PersonalRatingGreaterThan: 3);
+await raceVm.ApplyDisplayFilterAsync(ratingFilter);
+await raceVm.SortImagesAsync(ImageSortOrder.PersonalRatingDesc);
+Require(raceVm.ActiveFileList.SequenceEqual(new[] { edited, equal, high }),
+    "personal rating desc must sort high scores first and ties by file name");
+fake.SortMetadataByPath[edited] = fake.SortMetadataByPath[edited] with { PersonalRating = 2 };
+typeof(MainWindowViewModel).GetMethod("InvalidateFileSortSnapshot", BindingFlags.NonPublic | BindingFlags.Instance)!
+    .Invoke(raceVm, null);
+Require(raceVm.ActiveFileList.SequenceEqual(new[] { edited, equal, high }),
+    "invalidating ratings after saving must keep published membership and order");
+await raceVm.SortImagesAsync(ImageSortOrder.PersonalRatingAsc);
+Require(raceVm.ActiveFileList.SequenceEqual(new[] { edited, equal, high }),
+    "sorting by updated scores must keep members admitted by the last filter");
+await raceVm.ApplyDisplayFilterAsync(ratingFilter);
+Require(raceVm.ActiveFileList.SequenceEqual(new[] { equal, high }),
+    "reapplying an identical rating filter must use updated scores and preserve source order");
+var publishedRatings = raceVm.ActiveFileList;
+fake.PersonalRatingError = new IOException("rating read failed");
+await raceVm.ApplyDisplayFilterAsync(new(PersonalRatingGreaterThan: 1));
+Require(ReferenceEquals(publishedRatings, raceVm.ActiveFileList) && raceVm.DisplayFilter == ratingFilter &&
+    raceVm.StatusText.Contains("rating read failed"),
+    "a rating read failure must retain the previous criteria and published list and surface the error");
+fake.PersonalRatingError = null;
+SetFiles(raceVm, [high, edited, unrated, equal, low, "new.jpg"]);
+fake.SortMetadataByPath[high] = fake.SortMetadataByPath[high] with { PersonalRating = null };
+fake.SortMetadataByPath["new.jpg"] = new("new.jpg", 10, 1, 100, 100, 5);
+Require(await Publish(raceVm) && raceVm.ActiveFileList.SequenceEqual(new[] { high, equal, "new.jpg" }),
+    "a rescan on the same source must add a rating decision only for new paths");
+await raceVm.ResetDisplayFilterAsync();
+await raceVm.SortImagesAsync(ImageSortOrder.PersonalRatingAsc);
+Require(raceVm.ActiveFileList.SequenceEqual(new[] { edited, low, equal, "new.jpg", high, unrated }),
+    "ascending rating order must keep unrated items last and name-sort them");
+await raceVm.SortImagesAsync(ImageSortOrder.PersonalRatingDesc);
+Require(raceVm.ActiveFileList.SequenceEqual(new[] { "new.jpg", equal, low, edited, high, unrated }),
+    "descending rating order must keep unrated items last and name-sort them");
+var groupedRatingPaths = new[]
+{
+    Path.Combine("A", "z.jpg"), Path.Combine("A", "a.jpg"),
+    Path.Combine("B", "a.jpg"), Path.Combine("B", "unknown.jpg"),
+};
+fake.SortMetadataByPath[groupedRatingPaths[0]] = new(groupedRatingPaths[0], 10, 1, 100, 100, 1);
+fake.SortMetadataByPath[groupedRatingPaths[1]] = new(groupedRatingPaths[1], 10, 1, 100, 100, 4);
+fake.SortMetadataByPath[groupedRatingPaths[2]] = new(groupedRatingPaths[2], 10, 1, 100, 100, 5);
+var groupedRatingSort = groupedRatingPaths.ToList();
+await SortFiles(raceVm, groupedRatingSort, ImageSortOrder.PersonalRatingDesc, true, ImageSortScope.FolderGrouped);
+Require(groupedRatingSort.SequenceEqual(new[] { groupedRatingPaths[1], groupedRatingPaths[0], groupedRatingPaths[2], groupedRatingPaths[3] }),
+    "folder-grouped rating sort must preserve groups and apply rating direction within them");
+Console.WriteLine("PASS personal rating sorting, snapshot filtering, rescan and read failure");
+
+raceSearch.SearchResultFiles = [high, edited];
+raceVm.CurrentSortOrder = ImageSortOrder.PersonalRatingDesc;
+typeof(MainWindowViewModel).GetMethod("InvalidateFileSortSnapshot", BindingFlags.NonPublic | BindingFlags.Instance)!
+    .Invoke(raceVm, null);
+fake.SortMetadataEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+var tagRatingMetadataRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+fake.NextSortMetadataGate = tagRatingMetadataRelease;
+var tagSort = (Task)typeof(MainWindowViewModel).GetMethod("ApplyTagSearchDisplayAsync",
+    BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(raceVm, null)!;
+await fake.SortMetadataEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+fake.SortMetadataByPath[high] = fake.SortMetadataByPath[high] with { PersonalRating = 5 };
+typeof(MainWindowViewModel).GetMethod("InvalidateFileSortSnapshot", BindingFlags.NonPublic | BindingFlags.Instance)!
+    .Invoke(raceVm, null);
+tagRatingMetadataRelease.SetResult();
+await tagSort.WaitAsync(TimeSpan.FromSeconds(5));
+Require(raceVm.ActiveFileList.SequenceEqual(new[] { high, edited }),
+    "Tag results must retry sorting if a rating is saved while older sort metadata is loading");
+Console.WriteLine("PASS Tag result sorting rejects metadata superseded by a rating save");
 raceVm.ShutdownBackgroundWork();
 Console.WriteLine("PASS recursive Tag result sorting fills snapshot metadata gaps");
 
@@ -957,14 +1035,19 @@ static void SetDisplayFiles(MainWindowViewModel vm, List<string> files) => typeo
 static void InvokePrivate(MainWindowViewModel vm, string methodName) => typeof(MainWindowViewModel).GetMethod(methodName, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(vm, null);
 static Task<bool> Publish(MainWindowViewModel vm) => (Task<bool>)typeof(MainWindowViewModel).GetMethod("UpdateDisplayFilterAsync", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(vm, [false])!;
 static void Paging(MainWindowViewModel vm) => typeof(MainWindowViewModel).GetMethod("SetDisplayPaging", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(vm, null);
-static Task SortFiles(MainWindowViewModel vm, List<string> files, ImageSortOrder order, bool showAllSubfolders, ImageSortScope scope) =>
-    (Task)typeof(MainWindowViewModel).GetMethod("SortFilesAsync", BindingFlags.NonPublic | BindingFlags.Instance,
-        binder: null, types: [typeof(List<string>), typeof(ImageSortOrder), typeof(bool), typeof(ImageSortScope)], modifiers: null)!
-        .Invoke(vm, [files, order, showAllSubfolders, scope])!;
+static Task SortFiles(MainWindowViewModel vm, List<string> files, ImageSortOrder order, bool showAllSubfolders, ImageSortScope scope)
+{
+    var method = typeof(MainWindowViewModel).GetMethod("SortFilesAsync", BindingFlags.NonPublic | BindingFlags.Instance,
+        binder: null, types: [typeof(List<string>), typeof(ImageSortOrder), typeof(bool), typeof(ImageSortScope),
+            typeof(CancellationToken), typeof(MediaScopeSnapshot)], modifiers: null)
+        ?? throw new MissingMethodException(nameof(MainWindowViewModel), "SortFilesAsync");
+    return (Task)method.Invoke(vm, [files, order, showAllSubfolders, scope, CancellationToken.None, null])!;
+}
 
 public class MetadataProxy : DispatchProxy
 {
     private TaskCompletionSource? _nextSortMetadataGate;
+    public Exception? PersonalRatingError { get; set; }
     public Func<List<string>, Task<Dictionary<string, (int, int)>>> Load = _ => Task.FromResult(new Dictionary<string, (int, int)>());
     public Dictionary<string, ImageSortMetadata> SortMetadataByPath { get; } =
         new(StringComparer.OrdinalIgnoreCase);
@@ -972,13 +1055,18 @@ public class MetadataProxy : DispatchProxy
     {
         set => Volatile.Write(ref _nextSortMetadataGate, value);
     }
-    public TaskCompletionSource SortMetadataEntered { get; } =
+    public TaskCompletionSource SortMetadataEntered { get; set; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name switch
     {
         "GetSortMetadataByFolderAsync" => Task.FromResult<IReadOnlyList<ImageSortMetadata>>(Array.Empty<ImageSortMetadata>()),
         "GetSortMetadataByPathsAsync" => GetSortMetadataAsync(
             (IReadOnlyCollection<string>)args![0]!, (CancellationToken)args[1]!),
+        "GetPersonalRatingsByPathsAsync" => PersonalRatingError is { } error
+            ? Task.FromException<Dictionary<string, int?>>(error)
+            : Task.FromResult(((IReadOnlyCollection<string>)args![0]!).ToDictionary(path => path,
+                path => SortMetadataByPath.TryGetValue(path, out var metadata) ? metadata.PersonalRating : null,
+                StringComparer.OrdinalIgnoreCase)),
         "GetDimensionsByPathsAsync" => Load((List<string>)args![0]!),
         "GetTagMapByPathsAsync" => Task.FromResult(new Dictionary<string, List<string>>()),
         _ => throw new NotSupportedException(method.Name)
@@ -988,6 +1076,9 @@ public class MetadataProxy : DispatchProxy
         IReadOnlyCollection<string> paths,
         CancellationToken cancellationToken)
     {
+        var metadata = paths.Where(SortMetadataByPath.ContainsKey)
+            .Select(path => SortMetadataByPath[path])
+            .ToArray();
         var gate = Interlocked.Exchange(ref _nextSortMetadataGate, null);
         if (gate is not null)
         {
@@ -995,9 +1086,7 @@ public class MetadataProxy : DispatchProxy
             await gate.Task;
             cancellationToken.ThrowIfCancellationRequested();
         }
-        return paths.Where(SortMetadataByPath.ContainsKey)
-            .Select(path => SortMetadataByPath[path])
-            .ToArray();
+        return metadata;
     }
 }
 

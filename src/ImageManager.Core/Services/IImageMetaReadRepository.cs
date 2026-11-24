@@ -4,6 +4,14 @@ namespace ImageManager.Core.Services;
 
 public interface IImageMetaReadRepository
 {
+    async Task<Dictionary<string, int?>> GetPersonalRatingsByPathsAsync(
+        IReadOnlyCollection<string> filePaths, CancellationToken cancellationToken = default)
+    {
+        var result = new Dictionary<string, int?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in filePaths.Distinct(StringComparer.OrdinalIgnoreCase))
+            result[path] = (await GetByPathAsync(path, cancellationToken).ConfigureAwait(false))?.PersonalRating;
+        return result;
+    }
     Task<ImageMeta?> GetByIdAsync(long id);
     Task<ImageMeta?> GetByPathAsync(string filePath);
     async Task<ImageMeta?> GetByPathAsync(string filePath, CancellationToken cancellationToken)

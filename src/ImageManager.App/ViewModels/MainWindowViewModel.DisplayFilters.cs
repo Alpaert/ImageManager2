@@ -22,12 +22,18 @@ public partial class MainWindowViewModel
     private int _displayFilterVersion;
     private int _publishedDisplayFilterVersion = -1;
 
+    private sealed record AppliedRatingFilter(int Threshold, IReadOnlyDictionary<string, int?> Ratings);
+    private AppliedRatingFilter? _folderRatingFilter;
+    private AppliedRatingFilter? _searchRatingFilter;
+
     public bool HasDisplayFilter => DisplayFilter.IsActive;
     public bool HasTypeFilter => DisplayFilter.TypeId != null;
     public bool HasOrientationFilter => DisplayFilter.Orientation != MediaOrientation.All;
     public bool HasContentRatingFilter => !DisplayFilter.IncludesAllContentRatings;
+    public bool HasPersonalRatingFilter => DisplayFilter.PersonalRatingGreaterThan.HasValue;
+    public string PersonalRatingFilterText => $"评分大于 {DisplayFilter.PersonalRatingGreaterThan} 分 ×";
     public string DisplayFilterButtonText => HasDisplayFilter
-        ? $"显示筛选 ({(HasTypeFilter ? 1 : 0) + (HasOrientationFilter ? 1 : 0) + (HasContentRatingFilter ? 1 : 0)}) ▾" : "显示筛选 ▾";
+        ? $"显示筛选 ({(HasTypeFilter ? 1 : 0) + (HasOrientationFilter ? 1 : 0) + (HasContentRatingFilter ? 1 : 0) + (HasPersonalRatingFilter ? 1 : 0)}) ▾" : "显示筛选 ▾";
     public string TypeFilterText => "类型：" + (FileTypeConstants.SupportedTypes
         .FirstOrDefault(t => t.Id == DisplayFilter.TypeId)?.DisplayName ?? "全部") + " ×";
     public string OrientationFilterText => "方向：" + (DisplayFilter.Orientation switch
@@ -55,6 +61,8 @@ public partial class MainWindowViewModel
         OnPropertyChanged(nameof(HasTypeFilter));
         OnPropertyChanged(nameof(HasOrientationFilter));
         OnPropertyChanged(nameof(HasContentRatingFilter));
+        OnPropertyChanged(nameof(HasPersonalRatingFilter));
+        OnPropertyChanged(nameof(PersonalRatingFilterText));
         OnPropertyChanged(nameof(DisplayFilterButtonText));
         OnPropertyChanged(nameof(TypeFilterText));
         OnPropertyChanged(nameof(OrientationFilterText));
@@ -74,8 +82,7 @@ public partial class MainWindowViewModel
             options = options with { TypeId = null };
         var type = FileTypeConstants.SupportedTypes.FirstOrDefault(t => t.Id == options.TypeId);
         if (type is { SupportsDimensions: false }) options = options with { Orientation = MediaOrientation.All };
-        DisplayFilter = options;
-        await RebuildDisplayFilterAsync();
+        await RebuildDisplayFilterAsync(requestedOptions: options);
     }
 
     [RelayCommand]
@@ -89,6 +96,10 @@ public partial class MainWindowViewModel
     public Task RemoveContentRatingFilterAsync() => ApplyDisplayFilterAsync(DisplayFilter with
         { ContentRatings = ContentRatingFilter.All });
 
+    [RelayCommand]
+    public Task RemovePersonalRatingFilterAsync() => ApplyDisplayFilterAsync(DisplayFilter with
+        { PersonalRatingGreaterThan = null });
+
     private void CancelDisplayFilter()
     {
         ++_displayFilterVersion;
@@ -97,8 +108,73 @@ public partial class MainWindowViewModel
         // The owning operation disposes its CTS after its worker has stopped.
     }
 
+    private static AppliedRatingFilter? RemoveRatingFilterPaths(AppliedRatingFilter? filter, HashSet<string> removedPaths) =>
+        filter is null ? null : filter with
+        {
+            Ratings = filter.Ratings.Where(pair => !removedPaths.Contains(pair.Key))
+                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase)
+        };
+
+    private async Task<AppliedRatingFilter?> ReadRatingFilterAsync(
+        IReadOnlyList<string> paths, DisplayFilterOptions options, AppliedRatingFilter? previous, CancellationToken token)
+    {
+        if (options.PersonalRatingGreaterThan is not { } threshold)
+            return null;
+
+        var ratings = new Dictionary<string, int?>(StringComparer.OrdinalIgnoreCase);
+        var missing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in paths)
+        {
+            token.ThrowIfCancellationRequested();
+            if (previous?.Threshold == threshold && previous.Ratings.TryGetValue(path, out var rating))
+                ratings[path] = rating;
+            else
+                missing.Add(path);
+        }
+
+        if (missing.Count > 0)
+        {
+            var loaded = await _metaRepo.GetPersonalRatingsByPathsAsync(missing, token).ConfigureAwait(false);
+            foreach (var path in missing)
+                ratings[path] = loaded.TryGetValue(path, out var rating) ? rating : null;
+        }
+        return new(threshold, ratings);
+    }
+
+    private Task<DisplayFilterResult> FilterDisplayPathsAsync(
+        IReadOnlyList<string> paths, DisplayFilterOptions options, AppliedRatingFilter? ratingFilter, CancellationToken token) =>
+        Task.Run(() => DisplayFileFilter.ApplyAsync(paths, options,
+            async (candidates, ct) =>
+            {
+                var dimensions = new Dictionary<string, (int Width, int Height)>(StringComparer.OrdinalIgnoreCase);
+                foreach (var batch in candidates.Chunk(500))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    foreach (var entry in await _metaRepo.GetDimensionsByPathsAsync(batch.ToList()))
+                        dimensions[entry.Key] = entry.Value;
+                }
+                return dimensions;
+            },
+            async (candidates, ct) =>
+            {
+                var ratings = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                foreach (var batch in candidates.Chunk(500))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    foreach (var entry in await _metaRepo.GetSystemRatingsByPathsAsync(batch.ToList()))
+                        ratings[entry.Key] = entry.Value;
+                }
+                return ratings;
+            },
+            _thumbCache.GetDimensionsOrUnknown, token, ratingFilter?.Ratings), token);
+
     /// <summary>Snapshots input before background work, then atomically publishes the latest result.</summary>
-    private async Task<bool> UpdateDisplayFilterAsync(bool preserveNavigation = false)
+    private Task<bool> UpdateDisplayFilterAsync(bool preserveNavigation = false) =>
+        UpdateDisplayFilterCoreAsync(preserveNavigation);
+
+    private async Task<bool> UpdateDisplayFilterCoreAsync(
+        bool preserveNavigation = false, DisplayFilterOptions? requestedOptions = null,
+        bool newSearch = false, Func<bool>? isCurrent = null)
     {
         CancelDisplayFilter();
         if (!preserveNavigation) Interlocked.Increment(ref _resultNavigationVersion);
@@ -106,7 +182,9 @@ public partial class MainWindowViewModel
         var cts = new CancellationTokenSource();
         _displayFilterCts = cts;
         var token = cts.Token;
-        var options = DisplayFilter;
+        var options = requestedOptions ?? DisplayFilter;
+        var previousFolderRatings = requestedOptions is null ? _folderRatingFilter : null;
+        var previousSearchRatings = requestedOptions is null && !newSearch ? _searchRatingFilter : null;
         var showingSearch = IsShowingSearchResult;
         var sourceList = showingSearch ? _tagSearch.SearchResultFiles : _allFiles;
         IReadOnlyList<string> source = options.IsActive ? sourceList.ToArray() : sourceList;
@@ -115,6 +193,12 @@ public partial class MainWindowViewModel
         IReadOnlyList<string>? navigationSource = options.IsActive
             ? navigationList?.ToArray() ?? Array.Empty<string>()
             : navigationList;
+        bool CanPublish() => version == _displayFilterVersion && !token.IsCancellationRequested &&
+            isCurrent?.Invoke() != false &&
+            IsShowingSearchResult == showingSearch &&
+            ReferenceEquals(sourceList, showingSearch ? _tagSearch.SearchResultFiles : _allFiles) &&
+            (navigationList is null || ReferenceEquals(navigationList, _tagSearch.SearchResultFiles));
+
         IsDisplayFilterBusy = true;
         NotifyDisplayFilterState();
         try
@@ -122,7 +206,10 @@ public partial class MainWindowViewModel
             var filterStopwatch = Stopwatch.StartNew();
             if (!options.IsActive)
             {
-                if (version != _displayFilterVersion || token.IsCancellationRequested) return false;
+                if (!CanPublish()) return false;
+                DisplayFilter = options;
+                _folderRatingFilter = null;
+                _searchRatingFilter = null;
                 _displayFilteredFiles = sourceList;
                 _filteredNavigationFiles = navigationList ?? new();
                 _displayFilterUnknownPaths.Clear();
@@ -136,37 +223,21 @@ public partial class MainWindowViewModel
                 return true;
             }
 
-            async Task<DisplayFilterResult> Filter(string[] paths) => await Task.Run(() =>
-                DisplayFileFilter.ApplyAsync(paths, options,
-                    async (candidates, ct) =>
-                    {
-                        var dimensions = new Dictionary<string, (int Width, int Height)>(StringComparer.OrdinalIgnoreCase);
-                        foreach (var batch in candidates.Chunk(500))
-                        {
-                            ct.ThrowIfCancellationRequested();
-                            foreach (var entry in await _metaRepo.GetDimensionsByPathsAsync(batch.ToList()))
-                                dimensions[entry.Key] = entry.Value;
-                        }
-                        return dimensions;
-                    },
-                    async (candidates, ct) =>
-                    {
-                        var ratings = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                        foreach (var batch in candidates.Chunk(500))
-                        {
-                            ct.ThrowIfCancellationRequested();
-                            foreach (var entry in await _metaRepo.GetSystemRatingsByPathsAsync(batch.ToList()))
-                                ratings[entry.Key] = entry.Value;
-                        }
-                        return ratings;
-                    },
-                    _thumbCache.GetDimensionsOrUnknown, token), token);
+            var sourceRatings = await ReadRatingFilterAsync(source, options,
+                showingSearch ? previousSearchRatings : previousFolderRatings, token);
+            var result = await FilterDisplayPathsAsync(source, options, sourceRatings, token);
+            AppliedRatingFilter? navigationRatings = null;
+            var navigation = new DisplayFilterResult(new(), 0);
+            if (navigationSource is { Count: > 0 })
+            {
+                navigationRatings = await ReadRatingFilterAsync(navigationSource, options, previousSearchRatings, token);
+                navigation = await FilterDisplayPathsAsync(navigationSource, options, navigationRatings, token);
+            }
 
-            var result = await Filter(source.ToArray());
-            var navigation = navigationSource is null || navigationSource.Count == 0
-                ? new DisplayFilterResult(new(), 0)
-                : await Filter(navigationSource.ToArray());
-            if (version != _displayFilterVersion || token.IsCancellationRequested) return false;
+            if (!CanPublish()) return false;
+            DisplayFilter = options;
+            _folderRatingFilter = showingSearch ? previousFolderRatings : sourceRatings;
+            _searchRatingFilter = showingSearch ? sourceRatings : navigationRatings;
             _displayFilteredFiles = result.Files;
             _filteredNavigationFiles = navigation.Files;
             _displayFilterUnknownPaths = result.UnknownDimensionsPaths ?? new(StringComparer.OrdinalIgnoreCase);
@@ -182,18 +253,8 @@ public partial class MainWindowViewModel
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return false; }
         catch (Exception ex)
         {
-            if (version == _displayFilterVersion)
+            if (CanPublish())
             {
-                _displayFilteredFiles = new();
-                _filteredNavigationFiles = new();
-                _displayFilterUnknownPaths.Clear();
-                InvalidateContinuousDisplayGeometry();
-                DisplayFilterSourceCount = source.Count;
-                DisplayFilterUnknownCount = 0;
-                _pageManager.CancelCurrentLoads();
-                _pageManager.InvalidateCache();
-                SetDisplayPaging();
-                Images = new();
                 StatusText = $"筛选失败：{ex.Message}";
                 AppLogger.Warn($"Display filter failed: {ex}");
             }
@@ -229,9 +290,13 @@ public partial class MainWindowViewModel
         }
     }
 
-    private async Task RebuildDisplayFilterAsync(int? preferredPage = null, bool renderPage = true)
+    private async Task<bool> RebuildDisplayFilterAsync(
+        int? preferredPage = null, bool renderPage = true, DisplayFilterOptions? requestedOptions = null,
+        bool newSearch = false, Func<bool>? isCurrent = null)
     {
-        if (!await UpdateDisplayFilterAsync()) return;
+        if (!await UpdateDisplayFilterCoreAsync(requestedOptions: requestedOptions, newSearch: newSearch, isCurrent: isCurrent))
+            return false;
+        var version = _displayFilterVersion;
         _pageManager.CancelCurrentLoads();
         _pageManager.InvalidateCache();
         SetDisplayPaging();
@@ -247,7 +312,8 @@ public partial class MainWindowViewModel
         else if (renderPage)
         {
             await ShowPageAsync(Math.Clamp(preferredPage ?? 0, 0, TotalPages - 1));
-            StatusText = DisplayFilterCountText;
+            if (version == _displayFilterVersion && isCurrent?.Invoke() != false)
+                StatusText = DisplayFilterCountText;
         }
         else
         {
@@ -256,6 +322,7 @@ public partial class MainWindowViewModel
             // causes a visible refresh before the actual jump.
             StatusText = DisplayFilterCountText;
         }
+        return version == _displayFilterVersion && isCurrent?.Invoke() != false;
     }
 
     private async Task ApplyTagSearchDisplayAsync()
@@ -266,16 +333,37 @@ public partial class MainWindowViewModel
         var source = _tagSearch.SearchResultFiles;
         var order = CurrentSortOrder;
         var scope = CurrentSortScope;
-        var showAllSubfolders = ShowAllSubfolders;
+        var searchSource = _searchScopeSnapshot;
+        var recursive = searchSource?.Recursive ?? false;
         var sortVersion = Volatile.Read(ref _sortRequestVersion);
+        var searchVersion = Volatile.Read(ref _searchRequestVersion);
+        bool IsCurrent() => IsShowingSearchResult &&
+            ReferenceEquals(source, _tagSearch.SearchResultFiles) &&
+            sortVersion == Volatile.Read(ref _sortRequestVersion) &&
+            searchVersion == Volatile.Read(ref _searchRequestVersion) && order == CurrentSortOrder && scope == CurrentSortScope;
+
         var sorted = source.ToList();
-        await SortFilesAsync(sorted, order, showAllSubfolders, scope);
-        if (!ReferenceEquals(source, _tagSearch.SearchResultFiles) ||
-            sortVersion != Volatile.Read(ref _sortRequestVersion) ||
-            order != CurrentSortOrder || scope != CurrentSortScope ||
-            showAllSubfolders != ShowAllSubfolders)
-            return;
+        while (IsCurrent())
+        {
+            var metadataVersion = Volatile.Read(ref _fileSortMetadataVersion);
+            try
+            {
+                await SortFilesAsync(sorted, order, recursive, scope, CancellationToken.None, searchSource);
+            }
+            catch (Exception ex)
+            {
+                if (IsCurrent()) StatusText = $"读取排序数据失败：{ex.Message}";
+                return;
+            }
+
+            if (metadataVersion == Volatile.Read(ref _fileSortMetadataVersion))
+                break;
+        }
+
+        if (!IsCurrent()) return;
         _tagSearch.SearchResultFiles = sorted;
-        await RebuildDisplayFilterAsync();
+        await RebuildDisplayFilterAsync(newSearch: true, isCurrent: () =>
+            searchVersion == Volatile.Read(ref _searchRequestVersion) && IsShowingSearchResult &&
+            ReferenceEquals(sorted, _tagSearch.SearchResultFiles));
     }
 }

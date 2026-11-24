@@ -17,14 +17,18 @@ public static class DisplayFileFilter
         Func<List<string>, CancellationToken, Task<Dictionary<string, (int Width, int Height)>>> loadDimensions,
         Func<List<string>, CancellationToken, Task<Dictionary<string, int>>> loadRatings,
         Func<string, (int Width, int Height)> readImageDimensions,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyDictionary<string, int?>? personalRatings = null)
     {
         var candidates = new List<string>();
         foreach (var path in source)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var type = FileTypeConstants.GetFileType(path);
-            if (type != null && (options.TypeId == null || options.TypeId == type.Id)) candidates.Add(path);
+            if (type != null && (options.TypeId == null || options.TypeId == type.Id) &&
+                (options.PersonalRatingGreaterThan is not { } threshold ||
+                 (personalRatings?.TryGetValue(path, out var rating) == true && rating > threshold)))
+                candidates.Add(path);
         }
         if (!options.IncludesAllContentRatings && candidates.Count > 0)
         {

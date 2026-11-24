@@ -46,7 +46,7 @@ public partial class MainWindowViewModel
 
             StatusText = $"查重完成: 精确 {exact} 张, 模糊 {fuzzy} 张";
             if (!string.IsNullOrEmpty(CurrentFolder))
-                await LoadFolderAsync(CurrentFolder);
+                await LoadFolderAsync(CurrentFolder, preserveCoverSelection: true);
         }
         catch (OperationCanceledException)
         {
@@ -73,6 +73,7 @@ public partial class MainWindowViewModel
         lock (_backgroundTasksLock)
         {
             try { _characterMatchCts?.Cancel(); } catch { }
+            try { _artistMatchCts?.Cancel(); } catch { }
             try { _mediaMoveCts?.Cancel(); } catch { }
             try { _mediaCopyCts?.Cancel(); } catch { }
             try { _mediaDeleteCts?.Cancel(); } catch { }
@@ -80,7 +81,7 @@ public partial class MainWindowViewModel
         }
     }
 
-    public async Task RunCharacterMatchAsync(string folderPath, CancellationToken ct = default)
+    public async Task RunCharacterMatchAsync(string? folderPath, CancellationToken ct = default)
     {
         var currentOpId = Interlocked.Increment(ref _characterMatchOpId);
         CancellationToken token;
@@ -101,8 +102,9 @@ public partial class MainWindowViewModel
             return;
         }
 
-        StatusText = "正在匹配人物 Embedding...";
-        int lastWritten = 0;
+        StatusText = string.IsNullOrWhiteSpace(folderPath)
+            ? "正在对全库已有向量重匹配人物标签…"
+            : "正在匹配人物 Embedding...";
         var progressWrapper = new Progress<CharacterMatchProgress>(p =>
         {
             var progress = p.OperationId == 0 ? p with { OperationId = currentOpId } : p;
@@ -110,11 +112,6 @@ public partial class MainWindowViewModel
             if (Volatile.Read(ref _characterMatchOpId) != currentOpId) return;
 
             BackgroundStatusText = $"人物 Embedding 匹配 {progress.ProcessedCount}/{progress.TotalCount} | 命中 {progress.MatchedCount} / 缺失 {progress.MissingVectorCount}";
-            if (progress.WrittenTagsCount > lastWritten)
-            {
-                lastWritten = progress.WrittenTagsCount;
-                _ = RefreshTagsAfterExternalWriteAsync(Array.Empty<string>(), refreshCounts: false);
-            }
         });
 
         try
@@ -133,6 +130,8 @@ public partial class MainWindowViewModel
             if (result.Cancelled)
             {
                 StatusText = "人物 Embedding 匹配已取消";
+                if (!_isShuttingDown && result.WrittenTagsCount > 0)
+                    await RefreshTagsAfterExternalWriteAsync(Array.Empty<string>());
             }
             else if (!string.IsNullOrEmpty(result.ErrorMessage))
             {
@@ -140,8 +139,11 @@ public partial class MainWindowViewModel
             }
             else
             {
-                StatusText = $"人物 Embedding 匹配完成: 图片 {result.TotalImages}, 有向量 {result.WithEmbeddings}, 缺失 {result.MissingEmbeddings}, 命中 {result.MatchedCount}, 写入 {result.WrittenTagsCount}";
-                await RefreshTagsAfterExternalWriteAsync(Array.Empty<string>());
+                StatusText = "人物 Embedding 匹配已计算完毕，正在刷新标签显示…";
+                if (!_isShuttingDown)
+                    await RefreshTagsAfterExternalWriteAsync(Array.Empty<string>());
+                if (Volatile.Read(ref _characterMatchOpId) == currentOpId)
+                    StatusText = $"人物 Embedding 匹配完成: 图片 {result.TotalImages}, 有向量 {result.WithEmbeddings}, 缺失 {result.MissingEmbeddings}, 命中 {result.MatchedCount}, 写入 {result.WrittenTagsCount}";
             }
         }
         catch (OperationCanceledException)
@@ -169,6 +171,200 @@ public partial class MainWindowViewModel
                 {
                     _characterMatchCts?.Dispose();
                     _characterMatchCts = null;
+                }
+            }
+        }
+    }
+
+    public void CancelArtistMatch()
+    {
+        lock (_backgroundTasksLock)
+        {
+            try { _artistMatchCts?.Cancel(); } catch { }
+        }
+    }
+
+    public Task WaitForArtistMatchShutdownAsync(TimeSpan timeout)
+    {
+        Task? active;
+        lock (_backgroundTasksLock)
+        {
+            active = _activeArtistMatchTask;
+        }
+        return active is { IsCompleted: false }
+            ? active.WaitAsync(timeout)
+            : Task.CompletedTask;
+    }
+
+    public Task RunArtistMatchAsync(
+        string? folderPath,
+        ArtistMatchComputeMode computeMode,
+        bool recursive = true,
+        CancellationToken ct = default)
+    {
+        var task = RunArtistMatchCoreAsync(folderPath, computeMode, recursive, ct);
+        lock (_backgroundTasksLock)
+        {
+            if (!task.IsCompleted)
+                _activeArtistMatchTask = task;
+        }
+        return task;
+    }
+
+    private async Task RunArtistMatchCoreAsync(
+        string? folderPath,
+        ArtistMatchComputeMode computeMode,
+        bool recursive,
+        CancellationToken ct)
+    {
+        var matchService = _artistMatchingService;
+        if (matchService == null)
+        {
+            StatusText = "Kaloscope 画师识别服务不可用";
+            return;
+        }
+
+        var currentOpId = Interlocked.Increment(ref _artistMatchOpId);
+        CancellationToken token;
+        CancellationTokenSource cts;
+        lock (_backgroundTasksLock)
+        {
+            _artistMatchCts?.Cancel();
+            _artistMatchCts?.Dispose();
+            cts = ct.CanBeCanceled
+                ? CancellationTokenSource.CreateLinkedTokenSource(ct)
+                : new CancellationTokenSource();
+            _artistMatchCts = cts;
+            token = cts.Token;
+        }
+
+        IsArtistMatchRunning = true;
+        var scopeLabel = string.IsNullOrWhiteSpace(folderPath) ? "全库" : "文件夹";
+        StatusText = $"正在执行 Kaloscope 3.0 画师识别（{scopeLabel}）…";
+        int lastWritten = 0;
+        int uiRefreshInFlight = 0;
+        long lastUiRefreshTicks = 0;
+        long refreshIntervalTicks = Stopwatch.Frequency * 3;
+        var progressWrapper = new Progress<ArtistMatchProgress>(p =>
+        {
+            if (_isShuttingDown) return;
+            var progress = p.OperationId == 0 ? p with { OperationId = currentOpId } : p;
+            if (progress.OperationId != currentOpId) return;
+            if (Volatile.Read(ref _artistMatchOpId) != currentOpId) return;
+
+            BackgroundStatusText =
+                $"Kaloscope 画师识别 {progress.ProcessedCount}/{progress.TotalCount} | 新算 {progress.ComputedCount} 缓存 {progress.CachedHitCount} | 自训练 {progress.MatchedSelfTrainedCount} 内置 {progress.MatchedBuiltInCount}";
+
+            if (computeMode != ArtistMatchComputeMode.RematchCachedOnly &&
+                progress.WrittenTagsCount > lastWritten)
+            {
+                lastWritten = progress.WrittenTagsCount;
+                var now = Stopwatch.GetTimestamp();
+                var prevTicks = Interlocked.Read(ref lastUiRefreshTicks);
+                if ((prevTicks == 0 || now - prevTicks >= refreshIntervalTicks) &&
+                    Interlocked.CompareExchange(ref uiRefreshInFlight, 1, 0) == 0)
+                {
+                    _ = RefreshTagsThrottledAsync();
+                }
+            }
+        });
+
+        async Task RefreshTagsThrottledAsync()
+        {
+            try
+            {
+                if (_isShuttingDown || Volatile.Read(ref _artistMatchOpId) != currentOpId)
+                    return;
+
+                await RefreshTagsAfterExternalWriteAsync(Array.Empty<string>(), refreshCounts: false);
+            }
+            catch
+            {
+                // Ignore transient refresh errors while matching is still running
+            }
+            finally
+            {
+                Interlocked.Exchange(ref lastUiRefreshTicks, Stopwatch.GetTimestamp());
+                Interlocked.Exchange(ref uiRefreshInFlight, 0);
+            }
+        }
+
+        try
+        {
+            var settings = AppSettings;
+            var request = new ArtistMatchRequest(
+                FolderPath: folderPath,
+                Recursive: recursive,
+                ComputeMode: computeMode,
+                SimilarityThreshold: settings.KaloscopeArtistSimilarityThreshold,
+                MarginThreshold: settings.KaloscopeArtistMarginThreshold,
+                EnableBuiltInFallback: settings.KaloscopeEnableBuiltInFallback,
+                BuiltInProbThreshold: settings.KaloscopeBuiltInProbThreshold,
+                BatchSize: Math.Clamp(settings.KaloscopeBatchSize, 1, 8),
+                GpuMemLimitMb: settings.KaloscopeGpuMemLimitMb > 0 ? settings.KaloscopeGpuMemLimitMb : 2048,
+                AutoReleaseSessionAfterRun: settings.KaloscopeAutoReleaseSessionOnIdle);
+
+            var result = await matchService.MatchArtistsAsync(request, progressWrapper, token);
+
+            if (Volatile.Read(ref _artistMatchOpId) != currentOpId) return;
+
+            BackgroundStatusText = "";
+            if (result.Cancelled)
+            {
+                StatusText = $"Kaloscope 画师识别已取消（新算 {result.ComputedCount} / 缓存 {result.CachedHitCount} / 写入 {result.WrittenTagsCount}）";
+                if (!_isShuttingDown &&
+                    (result.WrittenTagsCount > 0 || result.ComputedCount > 0 || result.CachedHitCount > 0))
+                {
+                    await RefreshTagsAfterExternalWriteAsync(Array.Empty<string>());
+                }
+            }
+            else if (!string.IsNullOrEmpty(result.ErrorMessage))
+            {
+                StatusText = $"Kaloscope 画师识别失败: {result.ErrorMessage}";
+            }
+            else
+            {
+                var missingSuffix = result.MissingCacheCount > 0 ? $", 缺缓存 {result.MissingCacheCount}" : string.Empty;
+                var failSuffix = result.FailedCount > 0 ? $", 失败 {result.FailedCount}" : string.Empty;
+                StatusText = "Kaloscope 画师识别已计算完毕，正在刷新标签显示…";
+                if (!_isShuttingDown)
+                    await RefreshTagsAfterExternalWriteAsync(Array.Empty<string>());
+                if (Volatile.Read(ref _artistMatchOpId) == currentOpId)
+                {
+                    StatusText =
+                        $"Kaloscope 画师识别完成: 图片 {result.TotalImages}, 新算 {result.ComputedCount}, 缓存 {result.CachedHitCount}{missingSuffix}, 自训练 {result.MatchedSelfTrainedCount}, 内置 {result.MatchedBuiltInCount}, 写入 {result.WrittenTagsCount}{failSuffix}";
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (Volatile.Read(ref _artistMatchOpId) == currentOpId)
+            {
+                BackgroundStatusText = "";
+                StatusText = "Kaloscope 画师识别已取消";
+            }
+        }
+        catch (Exception ex)
+        {
+            if (Volatile.Read(ref _artistMatchOpId) == currentOpId)
+            {
+                BackgroundStatusText = "";
+                StatusText = $"Kaloscope 画师识别失败: {ex.Message}";
+                Common.Helpers.AppLogger.Error($"Kaloscope artist match failed: {ex}");
+            }
+        }
+        finally
+        {
+            if (Volatile.Read(ref _artistMatchOpId) == currentOpId)
+                IsArtistMatchRunning = false;
+
+            lock (_backgroundTasksLock)
+            {
+                if (_artistMatchCts == cts)
+                {
+                    _artistMatchCts?.Dispose();
+                    _artistMatchCts = null;
+                    _activeArtistMatchTask = null;
                 }
             }
         }
@@ -213,7 +409,13 @@ public partial class MainWindowViewModel
                 _folderDetailsService?.Invalidate(item.SourcePath);
                 if (item.TargetPath != null) _folderDetailsService?.Invalidate(item.TargetPath);
             }
-            await RemoveFilesFromViewAsync(moved.Select(item => item.SourcePath).ToHashSet(StringComparer.OrdinalIgnoreCase));
+            if (IsVirtualLocation)
+            {
+                InvalidatePageCache();
+                await RefreshVirtualLocationAsync(preserveState: true);
+            }
+            else
+                await RemoveFilesFromViewAsync(moved.Select(item => item.SourcePath).ToHashSet(StringComparer.OrdinalIgnoreCase));
 
             if (token.IsCancellationRequested)
             {
@@ -322,8 +524,9 @@ public partial class MainWindowViewModel
 
             if (result.Status == MediaMoveItemStatus.Success)
             {
-                await RefreshFolderTreeAsync();
-                await LoadFolderAsync(CurrentFolder);
+                await HandleLocalFolderMovedAsync(sourceDir, result.TargetPath ?? Path.Combine(targetParentDir, dirName));
+                if (IsVirtualLocation) await RefreshVirtualLocationAsync(preserveState: true);
+                else await LoadFolderAsync(CurrentFolder, preserveCoverSelection: true);
                 StatusText = $"已移动文件夹到：{result.TargetPath ?? targetParentDir}";
             }
             else if (result.Status == MediaMoveItemStatus.Cancelled)
@@ -422,7 +625,7 @@ public partial class MainWindowViewModel
                     Path.GetFullPath(CurrentFolder).TrimEnd('\\', '/'),
                     StringComparison.OrdinalIgnoreCase))
             {
-                await LoadFolderAsync(CurrentFolder);
+                await LoadFolderAsync(CurrentFolder, preserveCoverSelection: true);
             }
 
             StatusText = failed == 0
@@ -558,7 +761,12 @@ public partial class MainWindowViewModel
 
         if (deletedPaths.Count > 0)
         {
-            await RemoveFilesFromViewAsync(deletedPaths);
+            if (IsVirtualLocation)
+            {
+                InvalidatePageCache();
+                await RefreshVirtualLocationAsync(preserveState: true);
+            }
+            else await RemoveFilesFromViewAsync(deletedPaths);
         }
     }
 
@@ -706,6 +914,14 @@ public partial class MainWindowViewModel
                 settings.CharacterMatchThreshold,
                 settings.CharacterMaxMatchesPerImage,
                 settings.DeepSeekApiKey);
+            controller.ConfigureKaloscope(new KaloscopeAutoTagOptions(
+                Enabled: settings.EnableKaloscopeAutoTagIntegration,
+                ArtistSimilarityThreshold: settings.KaloscopeArtistSimilarityThreshold,
+                ArtistMarginThreshold: settings.KaloscopeArtistMarginThreshold,
+                EnableBuiltInFallback: settings.KaloscopeEnableBuiltInFallback,
+                BuiltInProbThreshold: settings.KaloscopeBuiltInProbThreshold,
+                GpuMemLimitMb: settings.KaloscopeGpuMemLimitMb,
+                AutoReleaseSessionOnIdle: settings.KaloscopeAutoReleaseSessionOnIdle));
 
             StatusText = "正在准备自动打标...";
             if (folderDbId.HasValue && !string.IsNullOrEmpty(folderPath))

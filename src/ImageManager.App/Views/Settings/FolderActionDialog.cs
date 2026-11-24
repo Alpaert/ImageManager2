@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using ImageManager.Core.Models;
 
 namespace ImageManager.App.Views.Settings;
 
@@ -50,6 +51,93 @@ public static class FolderActionDialog
             "将固定处理当前文件夹及所有子文件夹。请选择计算模式：",
             new StackPanel { Spacing = 8, Children = { incremental, failedOnly } }, action, cancel);
         return window.ShowDialog<bool?>(owner);
+    }
+
+    public static Task<ArtistMatchComputeMode?> ShowArtistMatchModeAsync(
+        Window owner,
+        string targetName,
+        string targetPath,
+        string? warningText = null)
+    {
+        var window = CreateWindow("识别画师标签 (Kaloscope 3.0)");
+        var computeMissing = new RadioButton
+        {
+            Content = new TextBlock
+            {
+                Text = "补算缺失向量并匹配（推荐：跳过已有缓存，仅对旧图跑 GPU）",
+                TextWrapping = TextWrapping.Wrap,
+                MaxWidth = 436
+            },
+            GroupName = "artistMode",
+            IsChecked = true
+        };
+        var rematchCached = new RadioButton
+        {
+            Content = new TextBlock
+            {
+                Text = "仅基于已缓存向量重匹配（0 GPU 推理，适合调阈值或重建画师库后秒刷）",
+                TextWrapping = TextWrapping.Wrap,
+                MaxWidth = 436
+            },
+            GroupName = "artistMode"
+        };
+        var recomputeAll = new RadioButton
+        {
+            Content = new TextBlock
+            {
+                Text = "全部强制重算向量并匹配（重新提取范围内所有图片）",
+                TextWrapping = TextWrapping.Wrap,
+                MaxWidth = 436
+            },
+            GroupName = "artistMode"
+        };
+
+        var action = new Button { Content = "开始识别", MinWidth = 96 };
+        var cancel = new Button { Content = "取消", MinWidth = 76 };
+
+        action.Click += (_, _) =>
+        {
+            var mode = rematchCached.IsChecked == true
+                ? ArtistMatchComputeMode.RematchCachedOnly
+                : recomputeAll.IsChecked == true
+                    ? ArtistMatchComputeMode.RecomputeAllAndMatch
+                    : ArtistMatchComputeMode.ComputeMissingAndMatch;
+            window.Close(mode);
+        };
+        cancel.Click += (_, _) => window.Close(null);
+        HookEscape(window, () => window.Close(null));
+
+        var options = new StackPanel { Spacing = 8 };
+        if (!string.IsNullOrWhiteSpace(warningText))
+        {
+            options.Children.Add(new Border
+            {
+                Padding = new Thickness(10, 8),
+                Background = new SolidColorBrush(Color.Parse("#26D97706")),
+                BorderBrush = new SolidColorBrush(Color.Parse("#FFD97706")),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Child = new TextBlock
+                {
+                    Text = warningText,
+                    FontSize = 12,
+                    TextWrapping = TextWrapping.Wrap,
+                    MaxWidth = 448
+                }
+            });
+        }
+        options.Children.Add(computeMissing);
+        options.Children.Add(rematchCached);
+        options.Children.Add(recomputeAll);
+
+        window.Content = BuildContent(
+            targetName,
+            targetPath,
+            "请选择 Kaloscope 3.0 画师识别模式：",
+            options,
+            action,
+            cancel);
+        return window.ShowDialog<ArtistMatchComputeMode?>(owner);
     }
 
     public static Task<bool> ShowConfirmAsync(

@@ -5,20 +5,20 @@ namespace ImageManager.Infrastructure.Services;
 
 public sealed record SscdIndexWrite(
     long ImageMetaId, string FilePath, long FileSize, long LastWriteTicks, float[] Embedding,
-    string? ExpectedHash = null);
+    string? ExpectedHash = null, long SourceRevision = 0);
 
 public sealed class SscdIndexWriter(IDbContextFactory dbFactory)
 {
-    private sealed record SourceRow(string FilePath, long FileSize, long LastWriteTicks, string? FileHash);
+    private sealed record SourceRow(string FilePath, long FileSize, long LastWriteTicks, string? FileHash, long SourceRevision);
 
-    internal async Task<(string FilePath, long FileSize, long LastWriteTicks, string? FileHash)?> GetSourceAsync(
+    internal async Task<(string FilePath, long FileSize, long LastWriteTicks, string? FileHash, long SourceRevision)?> GetSourceAsync(
         long id, CancellationToken ct)
     {
         using var connection = dbFactory.CreateConnection();
         var row = await connection.QuerySingleOrDefaultAsync<SourceRow>(new CommandDefinition("""
-            SELECT FilePath, FileSize, LastWriteTicks, FileHash FROM ImageMeta WHERE Id = @Id
+            SELECT FilePath, FileSize, LastWriteTicks, FileHash, SourceRevision FROM ImageMeta WHERE Id = @Id
             """, new { Id = id }, cancellationToken: ct));
-        return row is null ? null : (row.FilePath, row.FileSize, row.LastWriteTicks, row.FileHash);
+        return row is null ? null : (row.FilePath, row.FileSize, row.LastWriteTicks, row.FileHash, row.SourceRevision);
     }
 
     internal async Task<HashSet<long>> GetValidIdsAsync(CancellationToken ct = default)
@@ -89,6 +89,7 @@ public sealed class SscdIndexWriter(IDbContextFactory dbFactory)
                     WHERE Id = @ImageMetaId AND FilePath = @FilePath COLLATE NOCASE
                       AND FileSize = @FileSize AND LastWriteTicks = @LastWriteTicks
                       AND FileHash IS @ExpectedHash COLLATE NOCASE
+                      AND SourceRevision = @SourceRevision
                     ON CONFLICT(ImageMetaId, ModelKey, ModelVersion) DO UPDATE SET
                         EmbeddingDim = excluded.EmbeddingDim,
                         EmbeddingBlob = excluded.EmbeddingBlob,
@@ -104,7 +105,7 @@ public sealed class SscdIndexWriter(IDbContextFactory dbFactory)
                        OR length(ImageEmbedding.EmbeddingBlob) <> length(excluded.EmbeddingBlob)
                     """, new
                 {
-                    item.ImageMetaId, item.FilePath, item.FileSize, item.LastWriteTicks, item.ExpectedHash,
+                    item.ImageMetaId, item.FilePath, item.FileSize, item.LastWriteTicks, item.ExpectedHash, item.SourceRevision,
                     SscdEmbeddingService.ModelKey, SscdEmbeddingService.ModelVersion,
                     SscdEmbeddingService.Dimension, Blob = blob, UpdatedAt = DateTime.UtcNow,
                     ReplaceExisting = replaceExisting

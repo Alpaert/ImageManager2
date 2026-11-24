@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using ImageManager.Core.Models;
 
 namespace ImageManager.Core.Services;
 
@@ -22,6 +23,8 @@ public interface IAutoTagOrchestrator : IDisposable
         double characterMatchThreshold,
         int characterMaxMatchesPerImage,
         string? apiKey);
+
+    void ConfigureKaloscope(KaloscopeAutoTagOptions options);
 
     Task RunFolderAsync(long folderId, string folderPath, bool recursive, CancellationToken cancellationToken = default);
     Task RunSelectedImagesAsync(List<string> filePaths, CancellationToken cancellationToken = default);

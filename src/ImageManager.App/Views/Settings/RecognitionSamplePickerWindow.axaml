@@ -1,0 +1,65 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:ImageManager.App.ViewModels"
+        x:Class="ImageManager.App.Views.Settings.RecognitionSamplePickerWindow"
+        x:DataType="vm:RecognitionSamplePickerViewModel"
+        Title="{Binding WindowTitle}"
+        Width="490" Height="520" MinWidth="410" MinHeight="400"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False">
+
+    <Grid RowDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto" Margin="18" RowSpacing="10">
+        <TextBlock Text="{Binding SelectionSummary}" FontSize="14" FontWeight="SemiBold"/>
+
+        <Border Grid.Row="1" Padding="10,8" CornerRadius="6"
+                Background="{DynamicResource SelectedBgBrush}"
+                BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
+            <TextBlock Text="{Binding NoticeText}" FontSize="12" TextWrapping="Wrap"
+                       Foreground="{DynamicResource SecondaryFgBrush}"/>
+        </Border>
+
+        <TextBox x:Name="TxtSearchOrCreate" Grid.Row="2"
+                 Text="{Binding SearchText, Mode=TwoWay}"
+                 PlaceholderText="搜索已有条目，或输入新名称直接新建并链接…"
+                 IsEnabled="{Binding !IsSubmitting}"/>
+
+        <Button Grid.Row="3"
+                IsVisible="{Binding CanCreateAndLink}"
+                Content="{Binding CreateAndLinkText}"
+                Classes="accent"
+                HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Left"
+                Click="CreateAndLink_Click"/>
+
+        <ListBox Grid.Row="4"
+                 ItemsSource="{Binding FilteredEntries}"
+                 SelectedItem="{Binding SelectedEntry, Mode=TwoWay}"
+                 BorderBrush="{DynamicResource CtrlBorderBrush}"
+                 BorderThickness="1"
+                 CornerRadius="6"
+                 Padding="4"
+                 DoubleTapped="Entries_DoubleTapped"
+                 IsEnabled="{Binding !IsSubmitting}">
+            <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:RecognitionSamplePickerEntryItem">
+                    <Grid ColumnDefinitions="*,Auto" Margin="6,5">
+                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
+                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                        <TextBlock Grid.Column="1" Text="{Binding CompositionText}"
+                                   Foreground="{DynamicResource MutedFgBrush}" FontSize="12"
+                                   VerticalAlignment="Center" Margin="10,0,0,0"/>
+                    </Grid>
+                </DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
+
+        <TextBlock Grid.Row="5" Text="{Binding ErrorText}"
+                   Foreground="#FFD97706" FontSize="12" TextWrapping="Wrap"
+                   IsVisible="{Binding ErrorText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+
+        <StackPanel Grid.Row="6" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+            <Button Content="取消" Width="80" Click="Cancel_Click" IsCancel="True" IsEnabled="{Binding !IsSubmitting}"/>
+            <Button Content="链接到所选条目" Classes="accent" IsEnabled="{Binding CanConfirmSelected}" Click="Confirm_Click"/>
+        </StackPanel>
+    </Grid>
+</Window>

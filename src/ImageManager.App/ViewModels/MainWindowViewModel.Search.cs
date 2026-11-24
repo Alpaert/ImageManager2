@@ -21,12 +21,12 @@ public partial class MainWindowViewModel
     private async Task SearchByTag()
     {
         if (IsRegionSearchActive) await ExitRegionSearchSessionAsync();
-        Interlocked.Increment(ref _searchRequestVersion);
-        Volatile.Read(ref _searchCts)?.Cancel();
+        var (version, cts) = BeginSearchRequest();
         var raw = TagSearchText.Trim();
         if (string.IsNullOrEmpty(raw))
         {
             CurrentTagFilter = string.Empty;
+            CompleteSearchRequest(cts);
             return;
         }
 
@@ -38,13 +38,18 @@ public partial class MainWindowViewModel
 
         try
         {
-            await _tagSearch.SearchByTagAsync(raw, await GetSearchScopeFilesAsync(), IsShowingSearchResult,
-                list => { foreach (var t in list) TagSearchSuggestions.Add(t); });
+            var scope = await GetSearchScopeAsync(cts.Token);
+            if (!IsCurrentSearchRequest(version, cts)) return;
+            _pendingTagSearchScope = (version, scope);
+            await _tagSearch.SearchByTagAsync(raw, ScopePaths(scope), IsShowingSearchResult,
+                list => { foreach (var t in list) TagSearchSuggestions.Add(t); }, cts.Token);
         }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            StatusText = $"搜索失败: {ex.Message}";
+            if (IsCurrentSearchRequest(version, cts)) StatusText = $"搜索失败: {ex.Message}";
         }
+        finally { CompleteSearchRequest(cts); }
     }
 
     [RelayCommand]
@@ -326,6 +331,8 @@ public partial class MainWindowViewModel
         var deletionVersion = _displayFilterVersion;
         var activeFiles = ActiveFileList.Where(path => !deletedPaths.Contains(path)).ToList();
         _displayFilteredFiles = activeFiles;
+        _folderRatingFilter = RemoveRatingFilterPaths(_folderRatingFilter, deletedPaths);
+        _searchRatingFilter = RemoveRatingFilterPaths(_searchRatingFilter, deletedPaths);
         _filteredNavigationFiles = _filteredNavigationFiles.Where(path => !deletedPaths.Contains(path)).ToList();
         PublishAllFiles(_allFiles.Where(path => !deletedPaths.Contains(path)).ToList());
         _selectedFilePaths.RemoveWhere(deletedPaths.Contains);
@@ -473,8 +480,9 @@ public partial class MainWindowViewModel
     public bool IsSortByModified => CurrentSortOrder is ImageSortOrder.ModifiedAsc or ImageSortOrder.ModifiedDesc;
     public bool IsSortByFileSize => CurrentSortOrder is ImageSortOrder.FileSizeAsc or ImageSortOrder.FileSizeDesc;
     public bool IsSortByResolution => CurrentSortOrder is ImageSortOrder.ResolutionAsc or ImageSortOrder.ResolutionDesc;
+    public bool IsSortByPersonalRating => CurrentSortOrder is ImageSortOrder.PersonalRatingAsc or ImageSortOrder.PersonalRatingDesc;
     public bool IsSortAscending => CurrentSortOrder is ImageSortOrder.FileNameAsc or ImageSortOrder.ModifiedAsc or
-        ImageSortOrder.FileSizeAsc or ImageSortOrder.ResolutionAsc;
+        ImageSortOrder.FileSizeAsc or ImageSortOrder.ResolutionAsc or ImageSortOrder.PersonalRatingAsc;
     public bool IsSortDescending => !IsSortAscending;
 
     partial void OnCurrentSortOrderChanged(ImageSortOrder value) => NotifySortMenuState();
@@ -489,6 +497,7 @@ public partial class MainWindowViewModel
         OnPropertyChanged(nameof(IsSortByModified));
         OnPropertyChanged(nameof(IsSortByFileSize));
         OnPropertyChanged(nameof(IsSortByResolution));
+        OnPropertyChanged(nameof(IsSortByPersonalRating));
         OnPropertyChanged(nameof(IsSortAscending));
         OnPropertyChanged(nameof(IsSortDescending));
     }
@@ -513,6 +522,7 @@ public partial class MainWindowViewModel
             "FileName" => ascending ? ImageSortOrder.FileNameAsc : ImageSortOrder.FileNameDesc,
             "Modified" => ascending ? ImageSortOrder.ModifiedAsc : ImageSortOrder.ModifiedDesc,
             "FileSize" => ascending ? ImageSortOrder.FileSizeAsc : ImageSortOrder.FileSizeDesc,
+            "PersonalRating" => ascending ? ImageSortOrder.PersonalRatingAsc : ImageSortOrder.PersonalRatingDesc,
             "Resolution" => ascending ? ImageSortOrder.ResolutionAsc : ImageSortOrder.ResolutionDesc,
             _ => CurrentSortOrder
         };
@@ -536,6 +546,8 @@ public partial class MainWindowViewModel
                 ascending ? ImageSortOrder.ModifiedAsc : ImageSortOrder.ModifiedDesc,
             ImageSortOrder.FileSizeAsc or ImageSortOrder.FileSizeDesc =>
                 ascending ? ImageSortOrder.FileSizeAsc : ImageSortOrder.FileSizeDesc,
+            ImageSortOrder.PersonalRatingAsc or ImageSortOrder.PersonalRatingDesc =>
+                ascending ? ImageSortOrder.PersonalRatingAsc : ImageSortOrder.PersonalRatingDesc,
             _ => ascending ? ImageSortOrder.ResolutionAsc : ImageSortOrder.ResolutionDesc
         };
         await SortImagesAsync(order);
@@ -552,11 +564,12 @@ public partial class MainWindowViewModel
         if (sortToken.IsCancellationRequested)
             return;
 
-        var folder = CurrentFolder;
+        var location = CurrentLocation;
         var showAllSubfolders = ShowAllSubfolders;
         var sortScope = CurrentSortScope;
         var source = _allFiles;
         var mutationVersion = _fileListMutationVersion;
+        var metadataVersion = Volatile.Read(ref _fileSortMetadataVersion);
         var sorted = source.ToList();
         FileSortSnapshot sortSnapshot;
         List<string> searchSource;
@@ -568,25 +581,20 @@ public partial class MainWindowViewModel
                 showAllSubfolders,
                 mutationVersion,
                 useFolderQuery: true,
-                sortToken).ConfigureAwait(false);
+                sortToken);
             searchSource = _tagSearch.SearchResultFiles;
             sortedSearch = _similarityScores.Count == 0 ? searchSource.ToList() : null;
             var sortMainTask = SortFilesAsync(
                 sorted, order, showAllSubfolders, sortScope, sortSnapshot, sortToken);
             Task sortSearchTask = Task.CompletedTask;
-            if (sortedSearch is not null)
+            if (sortedSearch is { Count: > 0 })
             {
-                var searchSnapshot = sortSnapshot.Covers(
-                    sortedSearch, folder, showAllSubfolders, mutationVersion)
-                    ? sortSnapshot
-                    : await BuildFileSortSnapshotAsync(
-                        sortedSearch,
-                        showAllSubfolders,
-                        mutationVersion,
-                        useFolderQuery: false,
-                        sortToken).ConfigureAwait(false);
+                var searchScope = _searchScopeSnapshot;
+                var searchRecursive = searchScope?.Recursive ?? showAllSubfolders;
+                var searchSnapshot = await BuildFileSortSnapshotAsync(
+                    sortedSearch, searchRecursive, mutationVersion, useFolderQuery: false, sortToken, searchScope);
                 sortSearchTask = SortFilesAsync(
-                    sortedSearch, order, showAllSubfolders, sortScope, searchSnapshot, sortToken);
+                    sortedSearch, order, searchRecursive, sortScope, searchSnapshot, sortToken);
             }
             await Task.WhenAll(sortMainTask, sortSearchTask);
         }
@@ -594,15 +602,26 @@ public partial class MainWindowViewModel
         {
             return;
         }
+        catch (Exception ex)
+        {
+            if (sortVersion == Volatile.Read(ref _sortRequestVersion) && !sortToken.IsCancellationRequested)
+                StatusText = $"读取排序数据失败：{ex.Message}";
+            return;
+        }
         if (!ReferenceEquals(source, _allFiles) || mutationVersion != _fileListMutationVersion ||
             sortVersion != Volatile.Read(ref _sortRequestVersion) ||
-            !string.Equals(folder, CurrentFolder, StringComparison.OrdinalIgnoreCase) ||
+            !SameLocation(location, CurrentLocation) ||
             CurrentSortOrder != order || CurrentSortScope != sortScope || ShowAllSubfolders != showAllSubfolders) return;
+        if (metadataVersion != Volatile.Read(ref _fileSortMetadataVersion))
+        {
+            await SortImagesAsync(order);
+            return;
+        }
         PublishAllFiles(sorted, sortSnapshot, contentChanged: false);
         // Similarity result order is its relevance rank; only ordinary Tag results use file sorting.
         if (sortedSearch is not null && ReferenceEquals(searchSource, _tagSearch.SearchResultFiles))
             _tagSearch.SearchResultFiles = sortedSearch;
-        await RebuildDisplayFilterAsync(CurrentPage);
+        if (!await RebuildDisplayFilterAsync(CurrentPage)) return;
 
         var scopeLabel = showAllSubfolders
             ? (sortScope == ImageSortScope.AllFiles ? "全部文件混排" : "按文件夹分组") + " · "
@@ -615,12 +634,14 @@ public partial class MainWindowViewModel
         ImageSortOrder.FileNameAsc or ImageSortOrder.FileNameDesc => "文件名",
         ImageSortOrder.ModifiedAsc or ImageSortOrder.ModifiedDesc => "修改时间",
         ImageSortOrder.FileSizeAsc or ImageSortOrder.FileSizeDesc => "文件大小",
+        ImageSortOrder.PersonalRatingAsc or ImageSortOrder.PersonalRatingDesc => "个人评分",
         _ => "分辨率"
     };
 
     [RelayCommand]
     private async Task ClearFilter()
     {
+        InvalidateSearchRequest();
         ResetTagSuggestionContext();
         _tagSearch.ClearSearchResults();
         TagSearchText = string.Empty;
@@ -651,7 +672,8 @@ public partial class MainWindowViewModel
             StatusText = "正在搜索相似图片...";
             if (!IsShowingSearchResult)
                 _pageManager.SavePreSearchState(CurrentPage);
-            var candidates = (await GetSearchScopeFilesAsync()).ToList();
+            var searchScope = await GetSearchScopeAsync(requestCts.Token);
+            var candidates = ScopePaths(searchScope);
             requestCts.Token.ThrowIfCancellationRequested();
             if (!IsCurrent()) return;
             AppLogger.Info($"SimilarSearch scope={SearchScope} candidates={candidates.Count} mode={mode} file={filePath}");
@@ -661,8 +683,8 @@ public partial class MainWindowViewModel
             await ApplySimilarityResultsAsync(
                 results,
                 mode,
-                IsCurrent);
-            if (IsCurrent() && mode == SimilaritySearchMode.Perceptual)
+                IsCurrent, requestCts.Token, searchScope);
+            if (IsCurrent() && mode == SimilaritySearchMode.Perceptual && !IsVirtualLocation)
             {
                 var searchPaths = candidates.ToArray();
                 RunBackgroundSafe("similar-search-hash-repair", CurrentFolderWorkToken,
@@ -704,7 +726,8 @@ public partial class MainWindowViewModel
 
         try
         {
-            var candidates = (await GetSearchScopeFilesAsync())
+            var searchScope = await GetSearchScopeAsync(token);
+            var candidates = ScopePaths(searchScope)
                 .Where(FileTypeConstants.IsImageFile).ToArray();
             token.ThrowIfCancellationRequested();
             var service = _regionSearchService ?? throw new InvalidOperationException("局部搜图服务未配置。");
@@ -720,7 +743,7 @@ public partial class MainWindowViewModel
             StatusText = "搜索完成，正在显示结果…";
             var publishWatch = Stopwatch.StartNew();
             await ApplySimilarityResultsAsync(result.Results, SimilaritySearchMode.Semantic,
-                () => !token.IsCancellationRequested && IsCurrentSearchRequest(version, cts));
+                () => !token.IsCancellationRequested && IsCurrentSearchRequest(version, cts), token, searchScope);
             token.ThrowIfCancellationRequested();
 
             StatusText = $"找到 {result.Results.Count} 张图片，向量覆盖 {result.IndexedImages}/{result.CandidateImages} 张";
@@ -796,7 +819,8 @@ public partial class MainWindowViewModel
 
         try
         {
-            var candidates = (await GetSearchScopeFilesAsync()).ToList();
+            var searchScope = await GetSearchScopeAsync(requestCts.Token);
+            var candidates = ScopePaths(searchScope);
             requestCts.Token.ThrowIfCancellationRequested();
             var resultLimit = Math.Clamp(AppSettings.SimilaritySearchResultLimit, 1, 500);
             var results = await _similarService.SearchByTextAsync(
@@ -804,7 +828,7 @@ public partial class MainWindowViewModel
             await ApplySimilarityResultsAsync(
                 results,
                 SimilaritySearchMode.Semantic,
-                () => IsCurrentSearchRequest(requestVersion, requestCts));
+                () => IsCurrentSearchRequest(requestVersion, requestCts), requestCts.Token, searchScope);
         }
         catch (OperationCanceledException)
         {
@@ -837,6 +861,20 @@ public partial class MainWindowViewModel
         return (requestVersion, requestCts);
     }
 
+    private (int Version, MediaScopeSnapshot? Scope)? _pendingTagSearchScope;
+
+    private void InvalidateSearchRequest()
+    {
+        Interlocked.Increment(ref _searchRequestVersion);
+        _pendingTagSearchScope = null;
+        Volatile.Read(ref _searchCts)?.Cancel();
+    }
+
+    partial void OnSearchScopeChanged(int value) => InvalidateSearchRequest();
+
+    private static List<string> ScopePaths(MediaScopeSnapshot? scope) =>
+        scope?.Members.Select(member => member.FilePath).ToList() ?? new();
+
     private bool IsCurrentSearchRequest(int requestVersion, CancellationTokenSource requestCts)
     {
         return requestVersion == Volatile.Read(ref _searchRequestVersion) &&
@@ -852,106 +890,74 @@ public partial class MainWindowViewModel
     private async Task ApplySimilarityResultsAsync(
         IReadOnlyList<SimilaritySearchResult> results,
         SimilaritySearchMode searchMode,
-        Func<bool> isCurrentSearch)
+        Func<bool> isCurrentSearch,
+        CancellationToken token, MediaScopeSnapshot? searchScope = null)
     {
         if (!isCurrentSearch())
             return;
 
-        if (IsRegionSearchActive)
-        {
-            await PublishRegionResultsAsync(results, isCurrentSearch);
-            return;
-        }
-
-        var useRankedResults = searchMode != SimilaritySearchMode.Perceptual ||
+        var useRankedResults = IsVirtualLocation || IsRegionSearchActive || searchMode != SimilaritySearchMode.Perceptual ||
                                AppSettings.PerceptualSearchResultMode == PerceptualSearchResultMode.Ranked;
-        var displayedResults = searchMode == SimilaritySearchMode.Perceptual && !useRankedResults
-            ? results.Where(result => result.MatchKind == SimilarityMatchKind.PerceptualStrict).ToList()
-            : results.ToList();
+        var displayedResults = useRankedResults ? results
+            : results.Where(result => result.MatchKind == SimilarityMatchKind.PerceptualStrict).ToArray();
 
-        _similarityScores.Clear();
-        _similarityMatchKinds.Clear();
-        foreach (var result in displayedResults)
+        if (useRankedResults)
         {
-            _similarityScores[result.FilePath] = result.Score;
-            _similarityMatchKinds[result.FilePath] = result.MatchKind;
+            await PublishRankedSimilarityResultsAsync(displayedResults, isCurrentSearch, token, searchScope);
+            if (!isCurrentSearch()) return;
         }
-        NotifyFolderSectionSearchStateChanged();
-        _tagSearch.SearchResultFiles = displayedResults.Select(result => result.FilePath).ToList();
-        OnPropertyChanged(nameof(HasSearchResults));
-        OnPropertyChanged(nameof(SearchResultInfo));
-
-        if (_tagSearch.SearchResultFiles.Count == 0)
+        else
         {
-            if (useRankedResults)
+            var previousScores = new Dictionary<string, float>(_similarityScores, StringComparer.OrdinalIgnoreCase);
+            var previousKinds = new Dictionary<string, SimilarityMatchKind>(_similarityMatchKinds, StringComparer.OrdinalIgnoreCase);
+            var previousResults = _tagSearch.SearchResultFiles;
+            var previouslyShowingResults = IsShowingSearchResult;
+            var previousScope = _searchScopeSnapshot;
+            _searchScopeSnapshot = searchScope;
+            _similarityScores.Clear();
+            _similarityMatchKinds.Clear();
+            foreach (var result in displayedResults)
             {
-                IsShowingSearchResult = true;
-                await RebuildSearchDisplayAsync(isCurrentSearch);
-                if (!isCurrentSearch())
-                    return;
-                ScrollSearchResultsToTopRequested?.Invoke();
+                _similarityScores[result.FilePath] = result.Score;
+                _similarityMatchKinds[result.FilePath] = result.MatchKind;
             }
-            else if (IsShowingSearchResult)
+            _tagSearch.SearchResultFiles = displayedResults.Select(result => result.FilePath).ToList();
+            var newResults = _tagSearch.SearchResultFiles;
+            IsShowingSearchResult = false;
+            NotifyFolderSectionSearchStateChanged();
+
+            // Navigation renders the target page once the new list is ready.
+            if (!await RebuildSearchDisplayAsync(isCurrentSearch, renderPage: displayedResults.Count == 0, newSearch: true))
             {
-                IsShowingSearchResult = false;
-                await RebuildSearchDisplayAsync(isCurrentSearch);
-                if (!isCurrentSearch())
-                    return;
+                if (isCurrentSearch() && ReferenceEquals(newResults, _tagSearch.SearchResultFiles))
+                {
+                    _tagSearch.SearchResultFiles = previousResults;
+                    _searchScopeSnapshot = previousScope;
+                    _similarityScores.Clear();
+                    foreach (var pair in previousScores) _similarityScores[pair.Key] = pair.Value;
+                    _similarityMatchKinds.Clear();
+                    foreach (var pair in previousKinds) _similarityMatchKinds[pair.Key] = pair.Value;
+                    IsShowingSearchResult = previouslyShowingResults;
+                    NotifyFolderSectionSearchStateChanged();
+                }
+                return;
             }
 
-            StatusText = searchMode switch
+            if (displayedResults.Count > 0)
+            {
+                StatusText = FormatSimilarityStatus(displayedResults, searchMode);
+                await NavigateToResultAsync(forcePageReload: true);
+                return;
+            }
+        }
+
+        StatusText = displayedResults.Count > 0 ? FormatSimilarityStatus(displayedResults, searchMode)
+            : searchMode switch
             {
                 SimilaritySearchMode.Perceptual when !useRankedResults => "除原图外未找到严格相似图片",
                 SimilaritySearchMode.Perceptual => "未找到达到基础相似度的图片",
                 _ => "未找到结果；请先在设置中建立对应向量索引"
             };
-            return;
-        }
-
-        StatusText = FormatSimilarityStatus(displayedResults, searchMode);
-        _currentResultIndex = 0;
-        if (useRankedResults)
-            await ShowRankedSimilarityResultsAsync(isCurrentSearch);
-        else
-            await ShowJumpSimilarityResultsAsync(isCurrentSearch);
-    }
-
-    private async Task ShowRankedSimilarityResultsAsync(Func<bool> isCurrentSearch)
-    {
-        IsShowingSearchResult = true;
-        Interlocked.Increment(ref _resultNavigationVersion);
-        await RebuildSearchDisplayAsync(isCurrentSearch);
-        if (!isCurrentSearch())
-            return;
-
-        _currentResultIndex = 0;
-        if (Images.Count > 0)
-        {
-            ReplaceSelectedFiles(new[] { Images[0].FilePath });
-        }
-
-        OnPropertyChanged(nameof(SearchResultInfo));
-        ScrollSearchResultsToTopRequested?.Invoke();
-    }
-
-    private async Task ShowJumpSimilarityResultsAsync(Func<bool> isCurrentSearch)
-    {
-        if (IsShowingSearchResult)
-        {
-            IsShowingSearchResult = false;
-            await RebuildSearchDisplayAsync(isCurrentSearch, renderPage: false);
-            if (!isCurrentSearch())
-                return;
-        }
-        else
-        {
-            // Publish the filtered snapshot without rendering the old page.
-            // NavigateToResultAsync will render the target page exactly once.
-            await RebuildSearchDisplayAsync(isCurrentSearch, renderPage: false);
-            if (!isCurrentSearch()) return;
-        }
-
-        await NavigateToResultAsync(forcePageReload: true);
     }
 
     private List<string> ResultNavigationFiles =>
@@ -1023,6 +1029,8 @@ public partial class MainWindowViewModel
         // === 阶段1：展开并高亮目标文件夹 ===
         bool needSwitchFolder = !IsShowingSearchResult && !ShowAllSubfolders &&
                                 !string.Equals(CurrentFolder, targetDir, StringComparison.OrdinalIgnoreCase);
+        var folderNavigation = needSwitchFolder
+            ? BeginFolderLocationRequest(FolderNavigationOrigin.User) : null;
         bool shouldScroll = ShowAllSubfolders || needSwitchFolder;
 
         var targetNode = await ExpandAndHighlightFolderAsync(
@@ -1031,7 +1039,7 @@ public partial class MainWindowViewModel
             forceScroll: shouldScroll,
             IsCurrentNavigation);
 
-        if (!IsCurrentNavigation()) return;
+        if (!IsCurrentNavigation() || !IsFolderLocationRequestCurrent(folderNavigation)) return;
         if (targetNode == null)
         {
             StatusText = "无法展开到目标文件夹";
@@ -1060,7 +1068,7 @@ public partial class MainWindowViewModel
                 catch { return new List<string>(); }
             });
 
-            if (!IsCurrentNavigation()) return;
+            if (!IsCurrentNavigation() || !IsFolderLocationRequestCurrent(folderNavigation)) return;
 
             if (folderFiles.Count == 0)
             {
@@ -1069,8 +1077,12 @@ public partial class MainWindowViewModel
             }
 
             // 更新文件列表并跳到目标文件所在页
+            BeginFolderWorkScope(targetDir);
             PublishAllFiles(folderFiles);
-            CurrentFolder = targetDir;
+            _folderRatingFilter = null;
+            CommitPhysicalFolderLocation(targetDir, BrowseLocation.ForPhysical(targetDir), folderNavigation);
+            StartWatchingCurrentFolder();
+            _ = RefreshFolderItemsAsync(CurrentFolderWorkToken);
             // Refilter the new folder; preserve the selected result after filter publication resets navigation.
             if (!await UpdateDisplayFilterAsync(preserveNavigation: true) || !IsCurrentNavigation()) return;
             _currentResultIndex = Math.Max(0, ResultNavigationFiles.FindIndex(f =>
@@ -1083,6 +1095,8 @@ public partial class MainWindowViewModel
             _isProgrammaticFolderSelection = true;
             SelectedFolderNode = targetNode;
             AppSettings.LastFolder = targetDir;
+            AppSettings.LastLocationKind = nameof(BrowseLocationKind.Physical);
+            AppSettings.LastVirtualFolderId = null;
             _isProgrammaticFolderSelection = false;
         }
 
@@ -1231,6 +1245,7 @@ public partial class MainWindowViewModel
     private async Task BackFromSearch()
     {
         if (!IsShowingSearchResult) return;
+        InvalidateSearchRequest();
         ResetTagSuggestionContext();
         _tagSearch.ClearSearchResults();
         IsShowingSearchResult = false;
@@ -1240,7 +1255,7 @@ public partial class MainWindowViewModel
         OnPropertyChanged(nameof(HasSearchResults));
 
         var page = _pageManager.TryRestorePreSearchState(out var savedPage) ? savedPage : 0;
-        await RebuildDisplayFilterAsync(page);
+        if (!await RebuildDisplayFilterAsync(page)) return;
         ScrollRestoreRequested?.Invoke();
     }
 

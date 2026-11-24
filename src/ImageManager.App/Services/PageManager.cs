@@ -85,6 +85,9 @@ public class PageManager : IDisposable
 
     public event Action<PageChangedEventArgs>? PageChanged;
 
+    public IReadOnlyList<ImageViewItem> GetCachedItemsForRatings(IReadOnlySet<string> paths)
+        => _cache.GetAllItems().Where(item => paths.Contains(item.FilePath)).ToArray();
+
     /// <summary>
     /// Raised on the UI dispatcher after a debounced zoom invalidates decoded
     /// thumbnails. Continuous display owns a separate, virtualized item cache
@@ -126,6 +129,16 @@ public class PageManager : IDisposable
     }
 
     // ==================== Public API ====================
+
+    private Action<ImageViewItem>? _initializeSource;
+    private Action<ImageViewItem, MediaAvailability>? _rememberAvailability;
+
+    internal void ConfigureSourceAvailability(Action<ImageViewItem> initialize,
+        Action<ImageViewItem, MediaAvailability> rememberAvailability)
+    {
+        _initializeSource = initialize;
+        _rememberAvailability = rememberAvailability;
+    }
 
     public async Task ShowPageAsync(
         int pageIndex, int totalPages,
@@ -915,7 +928,7 @@ public class PageManager : IDisposable
             var tags = getTagsForFile(file);
             var hasDimensions = dimensions.TryGetValue(file, out var size) &&
                                 HasUsableDimensions(size);
-            list.Add(new ImageViewItem
+            var item = new ImageViewItem
             {
                 FilePath = file,
                 FileName = System.IO.Path.GetFileName(file),
@@ -923,7 +936,9 @@ public class PageManager : IDisposable
                 Width = hasDimensions ? size.Width : 1,
                 Height = hasDimensions ? size.Height : 1,
                 IsLoading = true
-            });
+            };
+            _initializeSource?.Invoke(item);
+            list.Add(item);
         }
 
         return list;
@@ -1124,30 +1139,40 @@ public class PageManager : IDisposable
         var slot = await _scheduler.AcquireSlotAsync(source, FileTypeConstants.IsVideoFile(path), metrics, ct).ConfigureAwait(false);
         try
         {
-            ThumbnailCacheLoadResult result;
+            ThumbnailCacheLoadResult? result;
+            MediaAvailability? availability = null;
             // UI handoff must not occupy an I/O slot; otherwise a busy frame
             // stops all six reads and prevents lookahead from getting ahead.
             using (slot)
             {
                 ct.ThrowIfCancellationRequested();
-                result = await Task.Run(() =>
-                    _thumbCache.GetOrCreateThumbnailWithDiagnosticsAsync(path, width, ct), ct).ConfigureAwait(false);
+                result = await Task.Run<ThumbnailCacheLoadResult?>(async () =>
+                {
+                    if (item.MediaId.HasValue)
+                    {
+                        availability = MainWindowViewModel.ProbeMediaAvailability(path);
+                        if (availability != MediaAvailability.Available) return null;
+                    }
+                    return await _thumbCache.GetOrCreateThumbnailWithDiagnosticsAsync(path, width, ct).ConfigureAwait(false);
+                }, ct).ConfigureAwait(false);
             }
                 if (!IsCurrent()) { metrics?.RecordCanceled(); return; }
                 var published = await PublishThumbnailAsync(() =>
                 {
                     if (!IsCurrent()) return false;
-                    if (_thumbCache is ThumbnailCacheService versioned && result.Version is { } version &&
+                    if (availability.HasValue) ApplySourceAvailability(item, availability.Value);
+                    if (result is not { } thumbnail) return true;
+                    if (_thumbCache is ThumbnailCacheService versioned && thumbnail.Version is { } version &&
                         !versioned.IsKnownPreviewVersionCurrent(path, version)) return false;
-                    if (result.Data != null)
+                    if (thumbnail.Data != null)
                     {
-                        SetDecodedDimensionsIfUnknown(item, result.Width, result.Height);
-                        item.ThumbnailVersion = result.Version;
-                        item.ThumbnailData = result.Data;
+                        SetDecodedDimensionsIfUnknown(item, thumbnail.Width, thumbnail.Height);
+                        item.ThumbnailVersion = thumbnail.Version;
+                        item.ThumbnailData = thumbnail.Data;
                         item.HasNoPreview = false;
                         item.IsLoaded = true;
                     }
-                    else if (result.IsFinalWithoutThumbnail)
+                    else if (thumbnail.IsFinalWithoutThumbnail)
                     {
                         item.ThumbnailData = null;
                         item.HasNoPreview = true;
@@ -1159,7 +1184,9 @@ public class PageManager : IDisposable
                     item.NotifyAll();
                     return true;
                 }, metrics).ConfigureAwait(false);
-                if (published) metrics?.RecordResult(result, Stopwatch.GetElapsedTime(queuedAt).TotalMilliseconds);
+                if (published && result is { } loaded)
+                    metrics?.RecordResult(loaded, Stopwatch.GetElapsedTime(queuedAt).TotalMilliseconds);
+                else if (published) metrics?.RecordFailed();
                 else metrics?.RecordCanceled();
         }
         catch (OperationCanceledException) { metrics?.RecordCanceled(); }
@@ -1197,15 +1224,25 @@ public class PageManager : IDisposable
         try
         {
             (byte[]? data, int w, int h) cached;
+            MediaAvailability? availability = null;
             using (slot)
             {
-                cached = await Task.Run(() => _thumbCache.TryGetCachedThumbnail(path, width), ct).ConfigureAwait(false);
+                cached = await Task.Run(() =>
+                {
+                    if (item.MediaId.HasValue)
+                    {
+                        availability = MainWindowViewModel.ProbeMediaAvailability(path);
+                        if (availability != MediaAvailability.Available) return (null, 0, 0);
+                    }
+                    return _thumbCache.TryGetCachedThumbnail(path, width);
+                }, ct).ConfigureAwait(false);
             }
                 var (data, w, h) = cached;
                 if (!IsCurrent()) { metrics?.RecordCanceled(); return; }
                 var published = await PublishThumbnailAsync(() =>
                 {
                     if (!IsCurrent()) return false;
+                    if (availability.HasValue) ApplySourceAvailability(item, availability.Value);
                     if (data != null)
                     {
                         SetDecodedDimensionsIfUnknown(item, w, h);
@@ -1224,6 +1261,12 @@ public class PageManager : IDisposable
         }
         catch (OperationCanceledException) { metrics?.RecordCanceled(); }
         catch { metrics?.RecordFailed(); }
+    }
+
+    private void ApplySourceAvailability(ImageViewItem item, MediaAvailability availability)
+    {
+        MainWindowViewModel.SetMediaAvailability(item, availability);
+        _rememberAvailability?.Invoke(item, availability);
     }
 
     private async Task<bool> PublishThumbnailAsync(Func<bool> publish, ThumbnailBatchMetrics? metrics)

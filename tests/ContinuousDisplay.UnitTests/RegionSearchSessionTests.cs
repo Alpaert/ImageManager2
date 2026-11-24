@@ -107,6 +107,36 @@ public sealed class RegionSearchSessionTests
     }
 
     [Fact]
+    public async Task RegionResultsReadCurrentRatingsAndExitRestoresPreviouslyAppliedRatings()
+    {
+        using var context = new MainWindowTestContext();
+        var vm = context.ViewModel;
+        await vm.LoadFolderAsync(context.CreateTempFolderWithImages(3));
+        var paths = vm.ActiveFileList.ToArray();
+        var ratings = new Dictionary<string, int?> { [paths[0]] = 5, [paths[1]] = 4, [paths[2]] = null };
+        context.MetaProxy.CustomHandler = (method, args) => method.Name == "GetPersonalRatingsByPathsAsync"
+            ? Task.FromResult(((IReadOnlyCollection<string>)args![0]!).ToDictionary(path => path, path => ratings[path]))
+            : null;
+        var stub = new SearchStub
+        {
+            Search = (_, _) => Task.FromResult(new RegionSearchResponse(
+                [new(paths[2], .9f), new(paths[0], .8f), new(paths[1], .7f)], 3, 3))
+        };
+        using var services = Install(context, stub);
+        await vm.ApplyDisplayFilterAsync(new(PersonalRatingGreaterThan: 3));
+        Assert.Equal(paths.Take(2), vm.ActiveFileList);
+
+        ratings[paths[0]] = 2;
+        ratings[paths[2]] = 5;
+        vm.BeginRegionSearchSession(42);
+        await vm.QueueRegionSearchAsync(paths[0], null, RegionSearchMode.FindOriginal, true);
+        Assert.Equal(new[] { paths[2], paths[1] }, vm.ActiveFileList);
+
+        await vm.ExitRegionSearchSessionAsync();
+        Assert.Equal(paths.Take(2), vm.ActiveFileList);
+    }
+
+    [Fact]
     public async Task CompletedExitScrollPermissionExpiresWhenSessionReopens()
     {
         using var context = new MainWindowTestContext();

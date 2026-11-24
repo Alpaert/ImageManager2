@@ -12,6 +12,7 @@ public partial class ThumbnailSettingViewModel : ViewModelBase
     [ObservableProperty] private bool _showFileName = true;
     [ObservableProperty] private bool _showTags = true;
     [ObservableProperty] private bool _showOrientation = true;
+    [ObservableProperty] private bool _showRating;
     [ObservableProperty] private string _aspectRatioText = "1:1";
     [ObservableProperty] private bool _enableCornerRadius;
     [ObservableProperty] private string _cornerRadiusText = "0";
@@ -33,6 +34,7 @@ public partial class ThumbnailSettingViewModel : ViewModelBase
         ShowFileName = data.ShowThumbnailFileName;
         ShowTags = data.ShowThumbnailTags;
         ShowOrientation = data.ShowThumbnailOrientation;
+        ShowRating = data.ShowThumbnailPersonalRating;
 
         double ratio = data.ThumbnailAspectRatio > 0 ? data.ThumbnailAspectRatio : 1.0;
         AspectRatioText = ratio.ToString("0.##") + ":1";
@@ -63,6 +65,7 @@ public partial class ThumbnailSettingViewModel : ViewModelBase
         _data.ShowThumbnailFileName = ShowFileName;
         _data.ShowThumbnailTags = ShowTags;
         _data.ShowThumbnailOrientation = ShowOrientation;
+        _data.ShowThumbnailPersonalRating = ShowRating;
 
         _data.ThumbnailAspectRatio = ParseRatio(AspectRatioText, _data.ThumbnailAspectRatio);
         _data.ThumbnailNoTextKeepPadding = KeepPadding;

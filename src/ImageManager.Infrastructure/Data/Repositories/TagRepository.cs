@@ -24,11 +24,14 @@ public class TagRepository : ITagRepository
     {
         using var conn = _dbFactory.CreateConnection();
         var results = await conn.QueryAsync<TagCount>(@"
-            SELECT t.Name, COUNT(it.ImageMetaId) as Count
-            FROM Tag t
-            INNER JOIN ImageTag it ON t.Id = it.TagId
-            GROUP BY t.Id, t.Name
-            ORDER BY Count DESC, t.Name");
+            SELECT t.Name, c.Count
+            FROM (
+                SELECT TagId, COUNT(*) AS Count
+                FROM ImageTag
+                GROUP BY TagId
+            ) c
+            INNER JOIN Tag t ON t.Id = c.TagId
+            ORDER BY c.Count DESC, t.Name");
         return results.ToList();
     }
 

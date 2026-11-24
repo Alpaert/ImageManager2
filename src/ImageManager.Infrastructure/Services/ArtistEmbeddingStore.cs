@@ -9,8 +9,8 @@ using ImageManager.Infrastructure.Services.Inference;
 namespace ImageManager.Infrastructure.Services;
 
 /// <summary>
-/// 画师嵌入向量存储。每个画师存储一个 1024维嵌入（多张参考图取均值）。
-/// 搜索时用余弦相似度找最近的画师。
+/// 画师嵌入向量存储。每个画师存储一个 256 维 Kaloscope 风格嵌入（多张参考图 L2 归一化后取均值）。
+/// 搜索时用余弦相似度（支持 Top-1 + Margin）找最近的画师。
 /// 持久化到二进制文件，支持版本化快照发布与原子替换。
 /// </summary>
 public class ArtistEmbeddingStore : IArtistEmbeddingStore
@@ -21,9 +21,27 @@ public class ArtistEmbeddingStore : IArtistEmbeddingStore
 
     public ArtistStoreSnapshot CurrentSnapshot => _snapshot;
     public int Count => _snapshot.Artists.Count;
+    public int ExpectedEmbeddingDim => _embeddingDim;
+    public int LoadedEmbeddingDim => _snapshot.EmbeddingDim;
+    public bool IsDimensionCompatible
+    {
+        get
+        {
+            var snap = _snapshot;
+            return snap.Artists.Count == 0 || snap.EmbeddingDim == _embeddingDim;
+        }
+    }
+    public bool IsLegacyDimensionMismatch
+    {
+        get
+        {
+            var snap = _snapshot;
+            return snap.Artists.Count > 0 && snap.EmbeddingDim != _embeddingDim;
+        }
+    }
     public IReadOnlyDictionary<string, float[]> Artists => _snapshot.Artists;
 
-    public ArtistEmbeddingStore(int embeddingDim = 1024)
+    public ArtistEmbeddingStore(int embeddingDim = KaloscopeArtistConstants.EmbeddingDim)
     {
         _embeddingDim = embeddingDim;
         _snapshot = new ArtistStoreSnapshot(
@@ -70,26 +88,31 @@ public class ArtistEmbeddingStore : IArtistEmbeddingStore
                 Guid.NewGuid().ToString("N"),
                 newArtists,
                 newCounts,
-                _embeddingDim);
+                newArtists.Count > 0 ? snap.EmbeddingDim : _embeddingDim);
         }
     }
 
     /// <summary>添加或更新画师嵌入（多张图调用此方法后自动取均值）</summary>
     public void Add(string artistName, float[] embedding, int imageCount = 1)
     {
-        if (embedding.Length != _embeddingDim)
+        if (embedding == null || embedding.Length != _embeddingDim)
         {
-            AppLogger.Warn($"嵌入维度不匹配: expected={_embeddingDim} got={embedding.Length}");
+            AppLogger.Warn($"嵌入维度不匹配: expected={_embeddingDim} got={embedding?.Length ?? 0}");
             return;
         }
 
         lock (_writeLock)
         {
             var snap = _snapshot;
-            var newArtists = new Dictionary<string, float[]>(snap.Artists, StringComparer.OrdinalIgnoreCase);
-            var newCounts = new Dictionary<string, int>(snap.ImageCounts, StringComparer.OrdinalIgnoreCase);
+            var canInherit = snap.EmbeddingDim == _embeddingDim;
+            var newArtists = canInherit
+                ? new Dictionary<string, float[]>(snap.Artists, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, float[]>(StringComparer.OrdinalIgnoreCase);
+            var newCounts = canInherit
+                ? new Dictionary<string, int>(snap.ImageCounts, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
-            if (newArtists.TryGetValue(artistName, out var existing))
+            if (newArtists.TryGetValue(artistName, out var existing) && existing.Length == _embeddingDim)
             {
                 var updated = new float[_embeddingDim];
                 Array.Copy(existing, updated, _embeddingDim);
@@ -119,19 +142,26 @@ public class ArtistEmbeddingStore : IArtistEmbeddingStore
     /// <summary>余弦相似度搜索，返回最匹配的画师及相似度。查询全程持有独立快照引用，不受并发替换影响。</summary>
     public (string artistName, double similarity)? Search(float[] queryEmbedding, double minSimilarity = 0.6)
     {
+        if (queryEmbedding == null)
+            return null;
+
         var snap = _snapshot;
         var artists = snap.Artists;
-        if (artists.Count == 0) return null;
+        if (artists.Count == 0 || snap.EmbeddingDim != _embeddingDim || queryEmbedding.Length != snap.EmbeddingDim)
+            return null;
 
         var normalized = new float[queryEmbedding.Length];
         Array.Copy(queryEmbedding, normalized, queryEmbedding.Length);
         EmbeddingMath.Normalize(normalized);
 
         string? bestArtist = null;
-        double bestSim = -1;
+        double bestSim = double.NegativeInfinity;
 
         foreach (var (artistName, emb) in artists)
         {
+            if (emb == null || emb.Length != snap.EmbeddingDim)
+                continue;
+
             double sim = EmbeddingMath.Dot(normalized, emb);
             if (sim > bestSim)
             {
@@ -140,10 +170,69 @@ public class ArtistEmbeddingStore : IArtistEmbeddingStore
             }
         }
 
-        if (bestSim < minSimilarity || bestArtist == null)
+        if (bestArtist == null || bestSim < minSimilarity)
             return null;
 
         return (bestArtist, bestSim);
+    }
+
+    /// <summary>
+    /// Top-1 + Margin 余弦相似度搜索。仅当快照与期望维度兼容、Top-1 相似度不低于 <paramref name="minSimilarity"/>
+    /// 且 Top-1 与 Top-2 的差值不低于 <paramref name="minMargin"/>（单画师库时默认通过 Margin 校验）时返回匹配结果。
+    /// </summary>
+    public ArtistStoreSearchMatch? SearchWithMargin(
+        ReadOnlySpan<float> queryEmbedding,
+        double minSimilarity,
+        double minMargin)
+    {
+        var snap = _snapshot;
+        var artists = snap.Artists;
+        if (artists.Count == 0 || snap.EmbeddingDim != _embeddingDim || queryEmbedding.Length != snap.EmbeddingDim)
+            return null;
+
+        Span<float> normalized = queryEmbedding.Length <= 1024
+            ? stackalloc float[queryEmbedding.Length]
+            : new float[queryEmbedding.Length];
+        queryEmbedding.CopyTo(normalized);
+        EmbeddingMath.Normalize(normalized);
+
+        string? bestArtist = null;
+        double bestSim = double.NegativeInfinity;
+        double secondSim = double.NegativeInfinity;
+        int validCount = 0;
+
+        foreach (var (artistName, emb) in artists)
+        {
+            if (emb == null || emb.Length != snap.EmbeddingDim)
+                continue;
+
+            validCount++;
+            double sim = EmbeddingMath.Dot(normalized, emb);
+            if (sim > bestSim)
+            {
+                secondSim = bestSim;
+                bestSim = sim;
+                bestArtist = artistName;
+            }
+            else if (sim > secondSim)
+            {
+                secondSim = sim;
+            }
+        }
+
+        if (bestArtist == null || validCount == 0)
+            return null;
+
+        bool isSingleArtist = validCount == 1;
+        double margin = isSingleArtist ? double.PositiveInfinity : bestSim - secondSim;
+        if (bestSim < minSimilarity || margin < minMargin)
+            return null;
+
+        return new ArtistStoreSearchMatch(
+            bestArtist,
+            bestSim,
+            isSingleArtist ? 0.0 : secondSim,
+            isSingleArtist ? bestSim : bestSim - secondSim);
     }
 
     /// <summary>保存当前快照到二进制文件（含 imageCount，格式 v2）</summary>
@@ -190,6 +279,7 @@ public class ArtistEmbeddingStore : IArtistEmbeddingStore
         {
             var snap = LoadSnapshotFromFile(path);
             SwapSnapshot(snap);
+            LogLegacyMismatchIfNeeded(snap);
             AppLogger.Info($"画师嵌入库已加载: {path} artists={snap.Artists.Count} dim={snap.EmbeddingDim}");
         }
         catch (Exception ex)
@@ -267,6 +357,7 @@ public class ArtistEmbeddingStore : IArtistEmbeddingStore
                     {
                         var snap = LoadSnapshotFromFile(versionBin, activeVersion);
                         SwapSnapshot(snap);
+                        LogLegacyMismatchIfNeeded(snap);
                         AppLogger.Info($"画师嵌入库版本指针加载成功: version={activeVersion} artists={snap.Artists.Count}");
                         return;
                     }
@@ -295,6 +386,7 @@ public class ArtistEmbeddingStore : IArtistEmbeddingStore
                         var vName = Path.GetFileName(vDir);
                         var snap = LoadSnapshotFromFile(bin, vName);
                         SwapSnapshot(snap);
+                        LogLegacyMismatchIfNeeded(snap);
                         AppLogger.Info($"回退并成功加载有效历史版本: {vName}");
                         return;
                     }
@@ -312,6 +404,14 @@ public class ArtistEmbeddingStore : IArtistEmbeddingStore
         if (File.Exists(rootBin))
         {
             Load(rootBin);
+        }
+    }
+
+    private void LogLegacyMismatchIfNeeded(ArtistStoreSnapshot snap)
+    {
+        if (snap.Artists.Count > 0 && snap.EmbeddingDim != _embeddingDim)
+        {
+            AppLogger.Warn($"检测到旧版 {snap.EmbeddingDim} 维画师库（当前期望 {_embeddingDim} 维），已暂停匹配，请在画师嵌入库工具中一键重建");
         }
     }
 

@@ -6,6 +6,8 @@ namespace ImageManager.Core.Models;
 /// </summary>
 public class TagTranslationDto
 {
+    public long? ImageMetaId { get; set; }
+    public long? SourceRevision { get; set; }
     public string EnglishTag { get; set; } = string.Empty;
     public string ChineseTranslation { get; set; } = string.Empty;
     public string? UserEditedText { get; set; }

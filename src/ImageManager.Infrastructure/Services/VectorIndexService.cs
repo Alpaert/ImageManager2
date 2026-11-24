@@ -131,7 +131,7 @@ public sealed class VectorIndexService : IVectorIndexService
                             candidate.ImageMetaId,
                             candidate.FileSize,
                             candidate.LastWriteTicks,
-                            vector));
+                            vector, candidate.SourceRevision));
                         generated++;
                     }
                 }
@@ -251,7 +251,7 @@ public sealed class VectorIndexService : IVectorIndexService
 
                     batch.Add(new SscdIndexWrite(
                         candidate.ImageMetaId, candidate.FilePath, candidate.FileSize, candidate.LastWriteTicks,
-                        vector, current.FileHash));
+                        vector, current.FileHash, current.SourceRevision));
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -330,8 +330,11 @@ public sealed class VectorIndexService : IVectorIndexService
                     var fileHash = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(stream)).ToLowerInvariant();
                     var perceptualHash = HashService.ComputeCombinedPerceptualHashFromFile(path);
                     var dimensions = ThumbnailGenerator.GetDimensions(path);
+                    metadataMap.TryGetValue(path, out var existing);
                     batch.Add(new ImageMeta
                     {
+                        Id = existing?.Id ?? 0,
+                        SourceRevision = existing?.SourceRevision ?? 0,
                         FilePath = path,
                         FileHash = fileHash,
                         PerceptualHash = perceptualHash,
@@ -339,7 +342,7 @@ public sealed class VectorIndexService : IVectorIndexService
                         Height = dimensions.Height,
                         FileSize = info.Length,
                         LastWriteTicks = info.LastWriteTimeUtc.Ticks,
-                        FolderId = metadataMap.TryGetValue(path, out var existing) ? existing.FolderId : null,
+                        FolderId = existing?.FolderId,
                         HashStatus = string.IsNullOrEmpty(perceptualHash) ? -1 : 1
                     });
                     if (string.IsNullOrEmpty(perceptualHash)) failed++; else generated++;

@@ -127,6 +127,8 @@ internal sealed class SimilaritySnapshotManager : IDisposable
     private readonly Timer _perceptualSnapshotIdleTimer;
     private readonly Timer _vectorSnapshotIdleTimer;
 
+    private readonly object _vectorSnapshotStateLock = new();
+    private long _vectorSnapshotGeneration;
     private readonly ConcurrentDictionary<VectorSnapshotKey, VectorSnapshot> _vectorSnapshots = new();
     private readonly ConcurrentDictionary<VectorSnapshotKey, SemaphoreSlim> _vectorSnapshotBuildGates = new();
     private readonly ConcurrentDictionary<VectorSnapshotKey, long> _vectorSnapshotLastAccessUtcTicks = new();
@@ -176,60 +178,94 @@ internal sealed class SimilaritySnapshotManager : IDisposable
         CancellationToken ct)
     {
         ReleaseIdleVectorSnapshots();
-        if (_vectorSnapshots.TryGetValue(key, out var snapshot) &&
-            await Task.Run(() => snapshot.Matches(paths, expectedDimension), ct))
+        VectorSnapshot? snapshot;
+        long generation;
+        lock (_vectorSnapshotStateLock)
         {
-            TouchVectorSnapshot(key);
-            return new VectorSnapshotLoadResult(snapshot, true, false, 0);
+            generation = _vectorSnapshotGeneration;
+            _vectorSnapshots.TryGetValue(key, out snapshot);
+        }
+        if (snapshot is not null && await Task.Run(() => snapshot.Matches(paths, expectedDimension), ct))
+        {
+            lock (_vectorSnapshotStateLock)
+            {
+                if (generation == _vectorSnapshotGeneration &&
+                    _vectorSnapshots.TryGetValue(key, out var current) && ReferenceEquals(current, snapshot))
+                {
+                    TouchVectorSnapshot(key);
+                    return new VectorSnapshotLoadResult(snapshot, true, false, 0);
+                }
+            }
         }
 
         var gate = _vectorSnapshotBuildGates.GetOrAdd(key, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct);
         try
         {
-            ReleaseIdleVectorSnapshots();
-            if (_vectorSnapshots.TryGetValue(key, out snapshot) &&
-                await Task.Run(() => snapshot.Matches(paths, expectedDimension), ct))
-            {
-                TouchVectorSnapshot(key);
-                return new VectorSnapshotLoadResult(snapshot, true, false, 0);
-            }
-
-            var statesBefore = await ReadFileStatesAsync(paths, ct);
-            var entries = new List<VectorSnapshotEntry>();
-            var batchCount = 0;
-            foreach (var batch in paths.Chunk(VectorQueryBatchSize))
+            // Retry an invalidated build, including its caller's result. Do not return an old
+            // in-flight read merely because the file's path, size and timestamp still match.
+            for (var attempt = 0; attempt < 3; attempt++)
             {
                 ct.ThrowIfCancellationRequested();
-                var embeddings = await _embeddingRepository.GetValidSearchEmbeddingsByPathsAsync(
-                    key.ModelKey,
-                    key.ModelVersion,
-                    batch,
-                    ct);
-                batchCount++;
-                foreach (var item in embeddings)
+                ReleaseIdleVectorSnapshots();
+                lock (_vectorSnapshotStateLock)
                 {
-                    if (item.Embedding.Length != expectedDimension)
+                    generation = _vectorSnapshotGeneration;
+                    _vectorSnapshots.TryGetValue(key, out snapshot);
+                }
+                if (snapshot is not null && await Task.Run(() => snapshot.Matches(paths, expectedDimension), ct))
+                {
+                    lock (_vectorSnapshotStateLock)
+                    {
+                        if (generation == _vectorSnapshotGeneration &&
+                            _vectorSnapshots.TryGetValue(key, out var current) && ReferenceEquals(current, snapshot))
+                        {
+                            TouchVectorSnapshot(key);
+                            return new VectorSnapshotLoadResult(snapshot, true, false, 0);
+                        }
+                    }
+                }
+
+                var statesBefore = await ReadFileStatesAsync(paths, ct);
+                var entries = new List<VectorSnapshotEntry>();
+                var batchCount = 0;
+                foreach (var batch in paths.Chunk(VectorQueryBatchSize))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var embeddings = await _embeddingRepository.GetValidSearchEmbeddingsByPathsAsync(
+                        key.ModelKey, key.ModelVersion, batch, ct);
+                    batchCount++;
+                    foreach (var item in embeddings)
+                    {
+                        if (item.Embedding.Length != expectedDimension)
+                            continue;
+                        if (!statesBefore.TryGetValue(item.FilePath, out var currentState) ||
+                            currentState.Length != item.SourceFileSize ||
+                            currentState.LastWriteTicks != item.SourceLastWriteTicks)
+                            continue;
+                        entries.Add(new VectorSnapshotEntry(item.FilePath, item.Embedding));
+                    }
+                }
+
+                var states = await ReadFileStatesAsync(paths, ct);
+                if (!FileStatesEqual(statesBefore, states))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    throw new InvalidOperationException("文件在建立向量搜索快照期间发生变化，请重试搜索");
+                }
+
+                var replacement = new VectorSnapshot(paths, states, entries);
+                lock (_vectorSnapshotStateLock)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (generation != _vectorSnapshotGeneration)
                         continue;
-                    if (!statesBefore.TryGetValue(item.FilePath, out var currentState) ||
-                        currentState.Length != item.SourceFileSize ||
-                        currentState.LastWriteTicks != item.SourceLastWriteTicks)
-                        continue;
-                    entries.Add(new VectorSnapshotEntry(item.FilePath, item.Embedding));
+                    _vectorSnapshots[key] = replacement;
+                    TouchVectorSnapshot(key);
+                    return new VectorSnapshotLoadResult(replacement, false, true, batchCount);
                 }
             }
-
-            var states = await ReadFileStatesAsync(paths, ct);
-            if (!FileStatesEqual(statesBefore, states))
-            {
-                ct.ThrowIfCancellationRequested();
-                throw new InvalidOperationException("文件在建立向量搜索快照期间发生变化，请重试搜索");
-            }
-
-            var replacement = new VectorSnapshot(paths, states, entries);
-            _vectorSnapshots[key] = replacement;
-            TouchVectorSnapshot(key);
-            return new VectorSnapshotLoadResult(replacement, false, true, batchCount);
+            throw new InvalidOperationException("向量索引正在更新，请稍后重新搜索。");
         }
         finally
         {
@@ -314,9 +350,12 @@ internal sealed class SimilaritySnapshotManager : IDisposable
 
     public void InvalidateVectorSnapshots()
     {
-        foreach (var key in _vectorSnapshots.Keys)
-            _vectorSnapshots.TryRemove(key, out _);
-        _vectorSnapshotLastAccessUtcTicks.Clear();
+        lock (_vectorSnapshotStateLock)
+        {
+            _vectorSnapshotGeneration++;
+            _vectorSnapshots.Clear();
+            _vectorSnapshotLastAccessUtcTicks.Clear();
+        }
     }
 
     public void InvalidatePerceptualSnapshot()

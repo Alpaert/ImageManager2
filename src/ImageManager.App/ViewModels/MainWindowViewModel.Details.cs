@@ -10,6 +10,8 @@ public partial class MainWindowViewModel
 
     private string? _preferredDetailFilePath;
     private string? _preferredDetailFolderPath;
+    private long? _preferredVirtualDetailFolderId;
+    private VirtualFolderDetails? _virtualCardDetails;
     private string? _regionDetailFilePath;
     private readonly IFolderDetailsService? _folderDetailsService;
     private int _detailsSelectionRefreshQueued;
@@ -30,13 +32,31 @@ public partial class MainWindowViewModel
         }
 
         _preferredDetailFolderPath = null;
+        _preferredVirtualDetailFolderId = null;
         if (IsFileSelected(path)) _preferredDetailFilePath = path;
         QueueDetailsSelectionRefresh();
     }
 
     public void FocusDetailFolder(string? path)
     {
+        _preferredVirtualDetailFolderId = null;
         _preferredDetailFolderPath = path;
+        QueueDetailsSelectionRefresh();
+    }
+
+    public void FocusVirtualFolder(long? id)
+    {
+        _preferredDetailFolderPath = null;
+        _preferredVirtualDetailFolderId = id;
+        _virtualCardDetails = null;
+        if (id is { } folderId)
+        {
+            var source = CurrentLocation;
+            var token = CurrentFolderWorkToken;
+            _ = PopulateVirtualFolderDetailsAsync(folderId,
+                () => !token.IsCancellationRequested && SameLocation(CurrentLocation, source) &&
+                    _preferredVirtualDetailFolderId == folderId, token);
+        }
         QueueDetailsSelectionRefresh();
     }
 
@@ -57,9 +77,12 @@ public partial class MainWindowViewModel
         return _selectedFilePaths.Where(valid.Contains).ToArray();
     }
 
-    public void RefreshFolderDetails(string path)
+    public void RefreshFolderDetails(string path, bool reselectCover = true)
     {
         _folderDetailsService?.Invalidate(path);
+        var target = BrowseLocation.ForPhysical(path);
+        if (reselectCover) ResetFolderCovers(target);
+        _ = EnsureFolderCoverAsync(target, validate: true);
         if (DetailsPane.IsFolder && StringComparer.OrdinalIgnoreCase.Equals(DetailsPane.CurrentPath, path))
             DetailsPane.Refresh(reloadThumbnail: true);
     }
@@ -106,15 +129,32 @@ public partial class MainWindowViewModel
                 return;
             }
 
-            var card = FolderItems.FirstOrDefault(item => item.IsSelected &&
-                StringComparer.OrdinalIgnoreCase.Equals(item.FolderPath, _preferredDetailFolderPath));
+            if (IsVirtualLocation && !IsShowingSearchResult)
+            {
+                var details = _preferredVirtualDetailFolderId.HasValue ? _virtualCardDetails : _virtualDetails;
+                if (details is not null)
+                {
+                    var cover = GetFolderCover(BrowseLocation.ForVirtual(
+                        _preferredVirtualDetailFolderId ?? CurrentLocation!.VirtualFolderId!.Value));
+                    DetailsPane.ShowVirtualFolder(details.Name, details.FullPath, details.Direct,
+                        details.Unique, details.Missing, cover?.Path, cover?.Preview?.Data, cover?.Preview?.Version);
+                }
+                else
+                    DetailsPane.Show(null, null, _pageManager.ThumbnailDecodeWidth, _selectedFilePaths.Count);
+                return;
+            }
+
+            FolderViewItem? card = null;
+            if (!string.IsNullOrWhiteSpace(_preferredDetailFolderPath))
+            {
+                card = GetCardsForLocation(BrowseLocation.ForPhysical(_preferredDetailFolderPath))
+                    .FirstOrDefault(item => item.IsSelected);
+            }
             var folder = card?.FolderPath ?? (!IsShowingSearchResult && !string.IsNullOrWhiteSpace(CurrentFolder) ? CurrentFolder : null);
             if (folder != null)
             {
-                var coverPath = card?.CoverMediaPath ?? _allFiles
-                    .Where(file => StringComparer.OrdinalIgnoreCase.Equals(Path.GetDirectoryName(file)?.TrimEnd('\\', '/'), folder.TrimEnd('\\', '/')))
-                    .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
-                DetailsPane.ShowFolder(folder, card?.ThumbnailData, coverPath);
+                var cover = GetFolderCover(BrowseLocation.ForPhysical(folder));
+                DetailsPane.ShowFolder(folder, cover?.Preview?.Data, cover?.Path, cover?.Preview?.Version);
             }
             else DetailsPane.Show(null, null, _pageManager.ThumbnailDecodeWidth, _selectedFilePaths.Count);
             return;
@@ -126,6 +166,11 @@ public partial class MainWindowViewModel
         var continuousSource = ContinuousImageItemSource?.GetAllCachedItems().FirstOrDefault(item =>
             string.Equals(item.FilePath, path, StringComparison.OrdinalIgnoreCase));
         var source = IsPagedDisplay ? pagedSource ?? continuousSource : continuousSource ?? pagedSource;
+        if (source is null && GetDisplayMediaMember(path) is not null)
+        {
+            source = new ImageViewItem { FilePath = path, FileName = Path.GetFileName(path) };
+            PopulateMediaIdentity(source);
+        }
         DetailsPane.Show(path, source, _pageManager.ThumbnailDecodeWidth, _selectedFilePaths.Count);
     }
 

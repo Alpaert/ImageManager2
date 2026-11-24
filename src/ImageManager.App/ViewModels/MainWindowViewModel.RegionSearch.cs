@@ -3,6 +3,7 @@ using ImageManager.Common.Constants;
 using ImageManager.Core.Models;
 using ImageManager.Core.Services;
 using ImageManager.App.Services;
+using ImageManager.App.Models;
 using System.Diagnostics;
 using ImageManager.Common.Helpers;
 
@@ -34,7 +35,9 @@ public partial class MainWindowViewModel
     private (string Path, ImageRegion? Region, RegionSearchMode Mode)? _regionInput;
     private sealed record RegionSessionSnapshot(int Page, bool ShowingSearch, string[] Results,
         Dictionary<string, float> Scores, Dictionary<string, SimilarityMatchKind> Kinds,
-        string[] Selection, string[] Navigation, int ResultIndex, string Status, DisplayFilterOptions Filter);
+        string[] Selection, string[] Navigation, int ResultIndex, string Status, DisplayFilterOptions Filter,
+        AppliedRatingFilter? FolderRatings, AppliedRatingFilter? SearchRatings,
+        BrowseLocation? Location, MediaScopeSnapshot? SearchScope);
 
     public void BeginRegionSearchSession(double scrollOffset)
     {
@@ -43,13 +46,13 @@ public partial class MainWindowViewModel
         _regionScrollRestoreIntent = null;
         Interlocked.Increment(ref _regionRequestVersion);
         CancelDisplayFilter();
-        Interlocked.Increment(ref _searchRequestVersion);
-        Volatile.Read(ref _searchCts)?.Cancel();
+        InvalidateSearchRequest();
         Interlocked.Increment(ref _resultNavigationVersion);
         _regionSnapshot = new(CurrentPage, IsShowingSearchResult, _tagSearch.SearchResultFiles.ToArray(),
             new(_similarityScores, StringComparer.OrdinalIgnoreCase),
             new(_similarityMatchKinds, StringComparer.OrdinalIgnoreCase),
-            SelectedFilePaths.ToArray(), ResultNavigationFiles.ToArray(), _currentResultIndex, StatusText, DisplayFilter);
+            SelectedFilePaths.ToArray(), ResultNavigationFiles.ToArray(), _currentResultIndex, StatusText, DisplayFilter,
+            _folderRatingFilter, _searchRatingFilter, CurrentLocation, _searchScopeSnapshot);
         RegionSearchRestoreOffset = scrollOffset;
         RegionSearchRecursive = SearchScope != 0;
         _regionInput = null;
@@ -126,14 +129,14 @@ public partial class MainWindowViewModel
         _regionSessionRequest = cts;
         var token = cts.Token;
         var requestWatch = Stopwatch.StartNew();
-        bool IsCurrent() => IsRegionSearchActive && version == _regionRequestVersion && !token.IsCancellationRequested;
-        var root = CurrentFolder;
+        var location = CurrentLocation;
+        bool IsCurrent() => IsRegionSearchActive && version == _regionRequestVersion &&
+            !token.IsCancellationRequested && SameLocation(location, CurrentLocation);
         var recursive = RegionSearchRecursive;
-        var files = _allFiles.ToArray();
         var limit = Math.Clamp(AppSettings.SimilaritySearchResultLimit, 1, 500);
         IsRegionSearchBusy = true;
         RegionSearchStatus = immediate ? "正在搜索…" : "等待框选稳定…";
-        Task<RegionSearchResponse>? worker = null;
+        Task<(RegionSearchResponse Response, MediaScopeSnapshot? Scope)>? worker = null;
         try
         {
             if (!immediate) await Task.Delay(300, token);
@@ -149,25 +152,24 @@ public partial class MainWindowViewModel
                     token.ThrowIfCancellationRequested();
                     var enumerationWatch = Stopwatch.StartNew();
                     AppLogger.Info($"RegionSearch.WorkerReady request={version} mode={mode} waitMs={requestWatch.ElapsedMilliseconds}");
-                    var candidates = !string.IsNullOrEmpty(root)
-                        ? (await EnumerateMediaFilesAsync(root, recursive, token).ConfigureAwait(false)).Files
-                        : files.ToList();
-                    AppLogger.Info($"RegionSearch.ScopeReady request={version} candidates={candidates.Count} enumerateMs={enumerationWatch.ElapsedMilliseconds}");
+                    var scope = await ResolveSearchScopeAsync(location, recursive, token).ConfigureAwait(false);
+                    var candidates = ScopePaths(scope).Where(FileTypeConstants.IsImageFile).ToArray();
+                    AppLogger.Info($"RegionSearch.ScopeReady request={version} candidates={candidates.Length} enumerateMs={enumerationWatch.ElapsedMilliseconds}");
                     token.ThrowIfCancellationRequested();
                     var service = _regionSearchService ?? throw new InvalidOperationException("局部搜图服务未配置。");
-                    return await service.SearchAsync(
-                        path, region, candidates.Where(FileTypeConstants.IsImageFile).ToArray(), mode, limit, token)
+                    var response = await service.SearchAsync(path, region, candidates, mode, limit, token)
                         .ConfigureAwait(false);
+                    return (response, scope);
                 }
                 finally { _regionInferenceGate.Release(); }
             }, token);
-            var result = await worker.WaitAsync(token);
+            var (result, searchScope) = await worker.WaitAsync(token);
             if (!IsCurrent()) return;
             var publishWatch = Stopwatch.StartNew();
             await _dispatcher.InvokeAsync(async () =>
             {
                 if (!IsCurrent()) return;
-                await ApplySimilarityResultsAsync(result.Results, SimilaritySearchMode.Semantic, IsCurrent);
+                await PublishRankedSimilarityResultsAsync(result.Results, IsCurrent, token, searchScope);
                 if (!IsCurrent()) return;
                 HasRegionSearchResults = true;
                 RegionSearchResultCount = result.Results.Count;
@@ -217,7 +219,8 @@ public partial class MainWindowViewModel
         _regionInput = null;
         IsRegionSearchActive = false;
         HasRegionSearchResults = false;
-        if (snapshot is null) return;
+        if (snapshot is null || !SameLocation(snapshot.Location, CurrentLocation)) return;
+        _searchScopeSnapshot = snapshot.SearchScope;
         _tagSearch.SearchResultFiles = snapshot.Results.ToList();
         _similarityScores.Clear();
         foreach (var pair in snapshot.Scores) _similarityScores[pair.Key] = pair.Value;
@@ -225,8 +228,10 @@ public partial class MainWindowViewModel
         foreach (var pair in snapshot.Kinds) _similarityMatchKinds[pair.Key] = pair.Value;
         IsShowingSearchResult = snapshot.ShowingSearch;
         DisplayFilter = snapshot.Filter;
+        _folderRatingFilter = snapshot.FolderRatings;
+        _searchRatingFilter = snapshot.SearchRatings;
         NotifyFolderSectionSearchStateChanged();
-        await RebuildSearchDisplayAsync(IsCurrentExit, preferredPage: snapshot.Page);
+        if (!await RebuildSearchDisplayAsync(IsCurrentExit, preferredPage: snapshot.Page)) return;
         if (!IsCurrentExit()) return;
         ReplaceSelectedFiles(snapshot.Selection);
         _currentResultIndex = snapshot.ResultIndex;
@@ -238,9 +243,47 @@ public partial class MainWindowViewModel
 
     private void ReleaseRegionModelLease() => Interlocked.Exchange(ref _regionModelLease, null)?.Dispose();
 
-    private async Task RebuildSearchDisplayAsync(Func<bool> isCurrent, bool renderPage = true, int preferredPage = 0)
+    private void AbandonRegionSearchSession()
     {
-        if (!isCurrent() || !await UpdateDisplayFilterAsync() || !isCurrent()) return;
+        if (!IsRegionSearchActive) return;
+        SuspendRegionSearch();
+        ReleaseRegionModelLease();
+        _regionSnapshot = null;
+        _regionInput = null;
+        _regionScrollRestoreIntent = null;
+        IsRegionSearchActive = false;
+        HasRegionSearchResults = false;
+    }
+
+    private void RemapRegionSnapshot(IReadOnlyDictionary<string, string> browsePaths, MediaScopeSnapshot? newSearchScope)
+    {
+        if (_regionSnapshot is not { } snapshot) return;
+        var paths = snapshot.SearchScope is { } scope && newSearchScope is not null
+            ? scope.MatchPathsById(newSearchScope)
+            : browsePaths;
+        var selection = snapshot.ShowingSearch ? paths : browsePaths;
+        var scores = new Dictionary<string, float>(snapshot.Scores, StringComparer.OrdinalIgnoreCase);
+        var kinds = new Dictionary<string, SimilarityMatchKind>(snapshot.Kinds, StringComparer.OrdinalIgnoreCase);
+        RemapPathDictionary(scores, paths);
+        RemapPathDictionary(kinds, paths);
+        _regionSnapshot = snapshot with
+        {
+            Results = TranslatePaths(snapshot.Results, paths).ToArray(),
+            Selection = TranslatePaths(snapshot.Selection, selection).ToArray(),
+            Navigation = TranslatePaths(snapshot.Navigation, paths).ToArray(),
+            Scores = scores,
+            Kinds = kinds,
+            FolderRatings = RemapRatingFilter(snapshot.FolderRatings, browsePaths),
+            SearchRatings = RemapRatingFilter(snapshot.SearchRatings, paths),
+            SearchScope = newSearchScope
+        };
+    }
+
+    private async Task<bool> RebuildSearchDisplayAsync(
+        Func<bool> isCurrent, bool renderPage = true, int preferredPage = 0, bool newSearch = false)
+    {
+        if (!isCurrent() || !await UpdateDisplayFilterCoreAsync(newSearch: newSearch, isCurrent: isCurrent) || !isCurrent())
+            return false;
         _pageManager.CancelCurrentLoads();
         _pageManager.InvalidateCache();
         SetDisplayPaging();
@@ -253,6 +296,7 @@ public partial class MainWindowViewModel
             LoadedInfoText = "";
         }
         else if (renderPage) await ShowPageAsync(Math.Clamp(preferredPage, 0, TotalPages - 1));
+        return isCurrent();
     }
 
     private void RemoveFilesFromRegionSnapshot(HashSet<string> removedPaths)
@@ -277,43 +321,34 @@ public partial class MainWindowViewModel
                 .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase),
             Selection = snapshot.Selection.Where(path => !removed.Contains(path)).ToArray(),
             Navigation = navigation,
+            FolderRatings = RemoveRatingFilterPaths(snapshot.FolderRatings, removed),
+            SearchRatings = RemoveRatingFilterPaths(snapshot.SearchRatings, removed),
             ResultIndex = index >= 0 ? index : Math.Clamp(snapshot.ResultIndex, 0, Math.Max(0, navigation.Length - 1))
         };
     }
 
-    private async Task PublishRegionResultsAsync(IReadOnlyList<SimilaritySearchResult> results, Func<bool> isCurrent)
+    private async Task PublishRankedSimilarityResultsAsync(
+        IReadOnlyList<SimilaritySearchResult> results, Func<bool> isCurrent, CancellationToken token = default,
+        MediaScopeSnapshot? searchScope = null)
     {
         var paths = results.Select(result => result.FilePath).ToArray();
-        var options = DisplayFilter;
-        // Prepare every fallible read before changing the currently displayed result.
-        var filtered = await Task.Run(() => DisplayFileFilter.ApplyAsync(paths, options,
-            async (candidates, ct) =>
-            {
-                var dimensions = new Dictionary<string, (int Width, int Height)>(StringComparer.OrdinalIgnoreCase);
-                foreach (var batch in candidates.Chunk(500))
-                {
-                    ct.ThrowIfCancellationRequested();
-                    foreach (var entry in await _metaRepo.GetDimensionsByPathsAsync(batch.ToList()))
-                        dimensions[entry.Key] = entry.Value;
-                }
-                return dimensions;
-            },
-            async (candidates, ct) =>
-            {
-                var ratings = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                foreach (var batch in candidates.Chunk(500))
-                {
-                    ct.ThrowIfCancellationRequested();
-                    foreach (var entry in await _metaRepo.GetSystemRatingsByPathsAsync(batch.ToList()))
-                        ratings[entry.Key] = entry.Value;
-                }
-                return ratings;
-            }, _thumbCache.GetDimensionsOrUnknown, CancellationToken.None));
+        DisplayFilterOptions options;
+        AppliedRatingFilter? ratings;
+        DisplayFilterResult filtered;
+        do
+        {
+            if (!isCurrent()) return;
+            options = DisplayFilter;
+            // Complete metadata reads before replacing the currently displayed result.
+            ratings = await ReadRatingFilterAsync(paths, options, null, token);
+            filtered = await FilterDisplayPathsAsync(paths, options, ratings, token);
+        } while (options != DisplayFilter);
         if (!isCurrent()) return;
         CancelDisplayFilter();
         _pageManager.CancelCurrentLoads();
         _pageManager.InvalidateCache();
         _tagSearch.SearchResultFiles = paths.ToList();
+        _searchScopeSnapshot = searchScope;
         _similarityScores.Clear();
         _similarityMatchKinds.Clear();
         foreach (var result in results)
@@ -322,6 +357,7 @@ public partial class MainWindowViewModel
             _similarityMatchKinds[result.FilePath] = result.MatchKind;
         }
         IsShowingSearchResult = true;
+        _searchRatingFilter = ratings;
         _displayFilteredFiles = filtered.Files;
         _filteredNavigationFiles = new();
         _displayFilterUnknownPaths = filtered.UnknownDimensionsPaths ?? new(StringComparer.OrdinalIgnoreCase);

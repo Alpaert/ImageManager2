@@ -70,9 +70,19 @@ public class EnsembleTagService : IEnsembleTagService, IDisposable
         // 加载中文标签库
         _chineseLib.LoadFromModelCsv("pixai", Path.Combine(modelsRootDir, "pixai", "selected_tags.csv"));
 
-        // 加载画师嵌入库 + 中文名映射
+        // 加载画师嵌入库 + 中文名映射（由 Kaloscope 3.0 独立流程消费）
+        var artistStoreDir = Path.Combine(modelsRootDir, "artist_store");
         var artistDbPath = Path.Combine(modelsRootDir, "artist_embeddings.bin");
-        _artistStore.Load(artistDbPath);
+        try
+        {
+            _artistStore.LoadVersioned(artistStoreDir);
+            if (_artistStore.Count == 0 && File.Exists(artistDbPath))
+                _artistStore.Load(artistDbPath);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"加载画师嵌入库异常（不影响常规打标）: {ex.Message}");
+        }
         _chineseLib.LoadArtistNames(Path.Combine(modelsRootDir, "artist_names.txt"));
         _characterStore.Load(Path.Combine(modelsRootDir, "character_embeddings.bin"));
 
@@ -129,21 +139,7 @@ public class EnsembleTagService : IEnsembleTagService, IDisposable
             if (sample) AppLogger.Memory($"Ensemble#{callId}.AfterPixai {fileName}");
         }
 
-        // 画师识别
-        string? artistName = null;
-        double artistConf = 0;
-        if (embedding != null && _artistStore.Count > 0)
-        {
-            var match = _artistStore.Search(embedding, minSimilarity: _mergeConfig.ArtistMatchThreshold);
-            if (match.HasValue)
-            {
-                artistName = match.Value.artistName;
-                artistConf = match.Value.similarity;
-            }
-        }
-
-
-
+        // 画师识别已迁移至 Kaloscope 3.0（256d + 44k 独立流程），此处不再使用 PixAI 1024d 向量匹配画师。
         IReadOnlyList<(string CharacterName, double Similarity)> characterMatches =
             Array.Empty<(string CharacterName, double Similarity)>();
         if (embedding != null &&
@@ -177,18 +173,8 @@ public class EnsembleTagService : IEnsembleTagService, IDisposable
             });
         }
 
-        // 画师识别结果追加到标签列表
+        // 角色匹配结果追加到标签列表
         int insertIndex = rIdx >= 0 && rIdx < 4 ? 1 : 0;
-        if (artistName != null)
-        {
-            var artistZh = _chineseLib.Lookup(artistName) ?? artistName;
-            merged.Insert(insertIndex, new TagPrediction(artistName, artistConf)
-            {
-                ChineseName = artistZh,
-                SourceModels = new List<string> { "embedding" }
-            });
-            insertIndex++;
-        }
 
         foreach (var match in characterMatches)
         {
@@ -205,8 +191,6 @@ public class EnsembleTagService : IEnsembleTagService, IDisposable
 
         return new EnsembleResult(rating, merged, sourceTags)
         {
-            ArtistName = artistName,
-            ArtistConfidence = artistConf,
             Embedding = embedding
         };
     }

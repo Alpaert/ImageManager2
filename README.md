@@ -60,6 +60,9 @@ models\
 ├── pixai\                    # PixAI 标签模型
 │   ├── model.onnx
 │   └── selected_tags.csv     # 中文 Tag 映射表
+├── kaloscope3\               # Kaloscope 3.0 画师识别模型（FP16 混合精度 ONNX）
+│   ├── kaloscope3_v1_fp16.onnx
+│   └── class_mapping.csv     # 44,129 类内置画师映射表（亦可回退读取程序目录 tag-mappings\kaloscope3\class_mapping.csv）
 ├── wd14\                     # WD14 分级模型（Ensemble 模式需要）
 │   ├── model.onnx
 │   └── selected_tags.csv     # 中文 Tag 映射表
@@ -97,6 +100,7 @@ PixAI 和 WD14 在首次使用 AI 打标时会尝试从 Hugging Face 自动下�
 
 - `tag-mappings\pixai\selected_tags.csv`
 - `tag-mappings\wd14\selected_tags.csv`
+- `tag-mappings\kaloscope3\class_mapping.csv`
 
 手动从官方地址下载模型时，请将对应的中文映射表复制到缓存目录的模型子目录，覆盖同名的 `selected_tags.csv`。映射表保留了模型所需的原始字段，并在 `zh_name` 列中提供中文名称。
 

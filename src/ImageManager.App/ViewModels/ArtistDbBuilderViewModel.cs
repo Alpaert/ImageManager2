@@ -8,7 +8,13 @@ namespace ImageManager.App.ViewModels;
 public partial class ArtistDbBuilderViewModel : ViewModelBase
 {
     private readonly ILibraryBuilderService? _libraryBuilderService;
+    private readonly IArtistEmbeddingStore? _artistStore;
+    private readonly IKaloscopeArtistService? _kaloscopeArtistService;
+    private readonly Func<int>? _getKaloscopeBatchSize;
+    private readonly Func<int>? _getKaloscopeGpuMemLimitMb;
+    private readonly Func<bool>? _getKaloscopeAutoRelease;
     private CancellationTokenSource? _buildCts;
+    private Task? _activeBuildTask;
 
     [ObservableProperty] private LibraryBuildTarget _target = LibraryBuildTarget.Artist;
     [ObservableProperty] private string _referenceDir = string.Empty;
@@ -19,16 +25,33 @@ public partial class ArtistDbBuilderViewModel : ViewModelBase
     [ObservableProperty] private string _meanEmbeddingHint = "每位画师取所有参考图的嵌入均值";
     [ObservableProperty] private string _recommendedCountHint = "建议每位画师 5-20 张代表作";
     [ObservableProperty] private string _incrementalHint = "新画师可随时添加，自动与已有库合并";
+    [ObservableProperty] private string _embeddingDimensionHint = "嵌入维度: 256 (Kaloscope 3.0 画风向量)";
+    [ObservableProperty] private bool _hasLegacyDimensionWarning;
+    [ObservableProperty] private string _legacyDimensionWarning = string.Empty;
     [ObservableProperty] private int _progress;
     [ObservableProperty] private int _total;
     [ObservableProperty] private bool _isRunning;
+    [ObservableProperty] private bool _isCancelling;
 
     public Action<string>? OnSelectFolder { get; set; }
     public Func<string, Task>? OnBuildAsync { get; set; }
+    public Task WaitForBuildCompletionAsync() => _activeBuildTask ?? Task.CompletedTask;
 
-    public ArtistDbBuilderViewModel(ILibraryBuilderService? libraryBuilderService = null)
+    public ArtistDbBuilderViewModel(
+        ILibraryBuilderService? libraryBuilderService = null,
+        IArtistEmbeddingStore? artistStore = null,
+        IKaloscopeArtistService? kaloscopeArtistService = null,
+        Func<int>? getKaloscopeBatchSize = null,
+        Func<int>? getKaloscopeGpuMemLimitMb = null,
+        Func<bool>? getKaloscopeAutoRelease = null)
     {
         _libraryBuilderService = libraryBuilderService;
+        _artistStore = artistStore;
+        _kaloscopeArtistService = kaloscopeArtistService;
+        _getKaloscopeBatchSize = getKaloscopeBatchSize;
+        _getKaloscopeGpuMemLimitMb = getKaloscopeGpuMemLimitMb;
+        _getKaloscopeAutoRelease = getKaloscopeAutoRelease;
+        RefreshStoreMetadata();
     }
 
     partial void OnTargetChanged(LibraryBuildTarget value)
@@ -51,6 +74,21 @@ public partial class ArtistDbBuilderViewModel : ViewModelBase
             RecommendedCountHint = "建议每位画师 5-20 张代表作";
             IncrementalHint = "新画师可随时添加，自动与已有库合并";
         }
+
+        RefreshStoreMetadata();
+    }
+
+    private void RefreshStoreMetadata()
+    {
+        EmbeddingDimensionHint = Target == LibraryBuildTarget.Character
+            ? "嵌入维度: 1024 (PixAI embedding)"
+            : "嵌入维度: 256 (Kaloscope 3.0 画风向量)";
+
+        var mismatch = Target == LibraryBuildTarget.Artist && _artistStore?.IsLegacyDimensionMismatch == true;
+        HasLegacyDimensionWarning = mismatch;
+        LegacyDimensionWarning = mismatch
+            ? $"检测到旧版 {_artistStore!.LoadedEmbeddingDim} 维 (PixAI) 画师库，当前已停用以防误判。请选择原画师参考图目录点击「开始建库」一键升级为 Kaloscope 3.0 (256 维)。"
+            : string.Empty;
     }
 
     [RelayCommand]
@@ -63,6 +101,12 @@ public partial class ArtistDbBuilderViewModel : ViewModelBase
     [RelayCommand]
     public void Cancel()
     {
+        if (IsRunning && !IsCancelling)
+        {
+            IsCancelling = true;
+            StatusText = "正在停止并保存已完成进度…";
+        }
+
         try
         {
             _buildCts?.Cancel();
@@ -75,12 +119,20 @@ public partial class ArtistDbBuilderViewModel : ViewModelBase
     {
         if (IsRunning || string.IsNullOrWhiteSpace(ReferenceDir)) return;
 
+        var buildWork = BuildCoreAsync();
+        _activeBuildTask = buildWork;
+        await buildWork;
+    }
+
+    private async Task BuildCoreAsync()
+    {
         var builderService = _libraryBuilderService;
         if (builderService == null)
         {
             if (OnBuildAsync != null)
             {
                 IsRunning = true;
+                IsCancelling = false;
                 try
                 {
                     await OnBuildAsync(ReferenceDir);
@@ -89,7 +141,13 @@ public partial class ArtistDbBuilderViewModel : ViewModelBase
                 {
                     StatusText = $"错误: {ex.Message}";
                 }
-                finally { IsRunning = false; }
+                finally
+                {
+                    IsRunning = false;
+                    IsCancelling = false;
+                    _activeBuildTask = null;
+                    RefreshStoreMetadata();
+                }
                 return;
             }
 
@@ -103,12 +161,14 @@ public partial class ArtistDbBuilderViewModel : ViewModelBase
         var ct = _buildCts.Token;
 
         IsRunning = true;
+        IsCancelling = false;
         Progress = 0;
         Total = 0;
         StatusText = "准备建库...";
 
         var progress = new Progress<LibraryBuildProgress>(p =>
         {
+            if (IsCancelling) return;
             Progress = p.CurrentIndex;
             Total = p.TotalCount;
             var itemDesc = string.IsNullOrEmpty(p.CurrentItemName) ? string.Empty : $": {p.CurrentItemName}";
@@ -117,14 +177,33 @@ public partial class ArtistDbBuilderViewModel : ViewModelBase
 
         try
         {
+            int batchSize;
+            if (Target == LibraryBuildTarget.Artist)
+            {
+                batchSize = Math.Clamp(_getKaloscopeBatchSize?.Invoke() ?? 4, 1, 8);
+                int gpuMemMb = _getKaloscopeGpuMemLimitMb?.Invoke() ?? 2048;
+                _kaloscopeArtistService?.ConfigureGpuMemLimitMb(gpuMemMb > 0 ? gpuMemMb : 2048);
+            }
+            else
+            {
+                batchSize = 8;
+            }
+
             var result = await builderService.BuildLibraryAsync(
-                new LibraryBuildRequest(ReferenceDir, Target),
+                new LibraryBuildRequest(
+                    ReferenceDir,
+                    Target,
+                    batchSize,
+                    CheckpointInterval: 10,
+                    CommitProgressOnCancel: true),
                 progress,
                 ct);
 
             if (result.Cancelled)
             {
-                StatusText = "已取消构建";
+                StatusText = result.BuiltCount > 0
+                    ? $"已取消构建（已保存 {result.BuiltCount} 项，共 {result.TotalInStore} 项）"
+                    : "已取消构建";
             }
             else if (!string.IsNullOrEmpty(result.ErrorMessage))
             {
@@ -145,9 +224,16 @@ public partial class ArtistDbBuilderViewModel : ViewModelBase
         }
         finally
         {
+            if (Target == LibraryBuildTarget.Artist && (_getKaloscopeAutoRelease?.Invoke() ?? true))
+            {
+                try { _kaloscopeArtistService?.ReleaseSession(); } catch { }
+            }
+            IsCancelling = false;
             IsRunning = false;
+            _activeBuildTask = null;
             _buildCts?.Dispose();
             _buildCts = null;
+            RefreshStoreMetadata();
         }
     }
 

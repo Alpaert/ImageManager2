@@ -224,6 +224,12 @@ public partial class MainWindowViewModel
 
     public async Task RefreshCurrentFolderFromDiskAsync(string reason = "refresh")
     {
+        _ = RefreshKnownFolderCoversAsync();
+        if (IsVirtualLocation)
+        {
+            await RefreshVirtualLocationAsync(preserveState: true);
+            return;
+        }
         var folderWorkToken = CurrentFolderWorkToken;
         if (string.IsNullOrEmpty(CurrentFolder) || !Directory.Exists(CurrentFolder)) return;
 
@@ -338,6 +344,7 @@ public partial class MainWindowViewModel
                     await AutoTagRuntimeState.WaitForIdleAsync(ct);
                     if (!dbSet.Contains(file))
                     {
+                        var capturedSource = await _metaRepo.GetByPathAsync(file);
                         if (FileTypeConstants.IsVideoFile(file))
                         {
                             try
@@ -346,6 +353,8 @@ public partial class MainWindowViewModel
                                 ct.ThrowIfCancellationRequested();
                                 await _metaRepo.UpsertAsync(new ImageMeta
                                 {
+                                    Id = capturedSource?.Id ?? 0,
+                                    SourceRevision = capturedSource?.SourceRevision ?? 0,
                                     FilePath = file,
                                     FolderId = folderId,
                                     FileSize = fi.Length,
@@ -393,6 +402,7 @@ public partial class MainWindowViewModel
                                     var fi = new FileInfo(file);
                                     var newMeta = new ImageMeta
                                     {
+                                        Id = capturedSource?.Id ?? 0, SourceRevision = capturedSource?.SourceRevision ?? 0,
                                         FilePath = file, FileHash = md5, FolderId = folderId,
                                         FileSize = fi.Length, LastWriteTicks = fi.LastWriteTimeUtc.Ticks
                                     };
@@ -414,6 +424,8 @@ public partial class MainWindowViewModel
                         ct.ThrowIfCancellationRequested();
                         await _metaRepo.UpsertAsync(new ImageMeta
                         {
+                            Id = capturedSource?.Id ?? 0,
+                            SourceRevision = capturedSource?.SourceRevision ?? 0,
                             FilePath = file,
                             FileHash = md5,
                             FolderId = folderId,
@@ -569,7 +581,7 @@ public partial class MainWindowViewModel
         }
 
         // === Producer: I/O-bound file reading ===
-        var channel = Channel.CreateBounded<(long Id, string Path, byte[] Data, long FileSize, long LastWriteTicks, string FileHash)>(
+        var channel = Channel.CreateBounded<(long Id, string Path, byte[] Data, long FileSize, long LastWriteTicks, string FileHash, long SourceRevision)>(
             new BoundedChannelOptions(50)
             {
                 SingleWriter = false, SingleReader = false,
@@ -627,7 +639,7 @@ public partial class MainWindowViewModel
                                 item.FileHash,
                                 phash,
                                 w, h,
-                                hashSucceeded ? 1 : -1);
+                                hashSucceeded ? 1 : -1, item.SourceRevision);
 
                             upsertBatch.Enqueue(updateItem);
 
@@ -702,14 +714,14 @@ public partial class MainWindowViewModel
                                 fi.Length,
                                 fileHash,
                                 null, null, null,
-                                -1));
+                                -1, metaRecord.SourceRevision));
                             Interlocked.Increment(ref failed);
                             if (Interlocked.Increment(ref failedLogCount) <= 5)
                                 AppLogger.Warn($"HashPrecompute decode skipped: {path}");
                             return;
                         }
                         await channel.Writer.WriteAsync(
-                            (metaRecord.Id, path, hashInput, fi.Length, fi.LastWriteTimeUtc.Ticks, fileHash), token);
+                            (metaRecord.Id, path, hashInput, fi.Length, fi.LastWriteTimeUtc.Ticks, fileHash, metaRecord.SourceRevision), token);
                     }
                     catch (OperationCanceledException) { }
                     catch (Exception ex) when (HandleHashProducerFailure(path, ex))
@@ -779,7 +791,7 @@ public partial class MainWindowViewModel
                         fi.Exists ? fi.LastWriteTimeUtc.Ticks : 0,
                         fi.Exists ? fi.Length : 0,
                         null, null, null, null,
-                        -1));
+                        -1, failedMeta.SourceRevision));
                     Interlocked.Increment(ref failed);
                 }
             }

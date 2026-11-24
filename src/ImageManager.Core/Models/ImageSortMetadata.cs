@@ -12,13 +12,15 @@ public sealed record ImageSortMetadata
         long fileSize,
         long lastWriteTicks,
         int width,
-        int height)
+        int height,
+        int? personalRating = null)
     {
         FilePath = filePath;
         FileSize = fileSize;
         LastWriteTicks = lastWriteTicks;
         Width = width;
         Height = height;
+        PersonalRating = personalRating;
     }
 
     public string FilePath { get; init; } = string.Empty;
@@ -26,4 +28,5 @@ public sealed record ImageSortMetadata
     public long LastWriteTicks { get; init; }
     public int Width { get; init; }
     public int Height { get; init; }
+    public int? PersonalRating { get; init; }
 }

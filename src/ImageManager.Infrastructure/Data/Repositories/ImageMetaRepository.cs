@@ -1,4 +1,4 @@
-﻿using Dapper;
+using Dapper;
 using ImageManager.Common.Helpers;
 using ImageManager.Core.Models;
 using ImageManager.Core.Services;
@@ -8,7 +8,7 @@ using System.Text.Json;
 
 namespace ImageManager.Infrastructure.Data.Repositories;
 
-public class ImageMetaRepository : IImageMetaRepository
+public partial class ImageMetaRepository : IImageMetaRepository
 {
     private readonly IDbContextFactory _dbFactory;
     private readonly IHashDataVersionTracker? _versionTracker;
@@ -99,7 +99,7 @@ public class ImageMetaRepository : IImageMetaRepository
 
         using var conn = _dbFactory.CreateConnection();
         var command = new CommandDefinition($@"
-            SELECT FilePath, FileSize, LastWriteTicks, Width, Height
+            SELECT FilePath, FileSize, LastWriteTicks, Width, Height, PersonalRating
             FROM ImageMeta
             WHERE substr(FilePath, 1, length(@Prefix)) COLLATE NOCASE = @Prefix
               {directFilesPredicate}",
@@ -138,7 +138,7 @@ public class ImageMetaRepository : IImageMetaRepository
         {
             cancellationToken.ThrowIfCancellationRequested();
             var command = new CommandDefinition(@"
-                SELECT FilePath, FileSize, LastWriteTicks, Width, Height
+                SELECT FilePath, FileSize, LastWriteTicks, Width, Height, PersonalRating
                 FROM ImageMeta
                 WHERE FilePath COLLATE NOCASE IN @Paths",
                 new { Paths = chunk },
@@ -198,7 +198,7 @@ public class ImageMetaRepository : IImageMetaRepository
         foreach (var chunk in distinctPaths.Chunk(500))
         {
             var rows = await conn.QueryAsync<ImageMeta>(@"
-                SELECT Id, FilePath, FileHash, PerceptualHash, Width, Height,
+                SELECT Id, SourceRevision, FilePath, FileHash, PerceptualHash, Width, Height,
                        FileSize, LastWriteTicks, FolderId, HashStatus
                 FROM ImageMeta
                 WHERE FilePath COLLATE NOCASE IN @Paths", new { Paths = chunk });
@@ -277,6 +277,7 @@ public class ImageMetaRepository : IImageMetaRepository
 
         if (existing != default)
         {
+            if (meta.Id > 0 && meta.Id != existing.Id) return meta.Id;
             meta.Id = existing.Id;
             meta.UpdatedAt = DateTime.UtcNow;
             // Preserve existing non-null FolderId (for subfolder files in "全展示" mode)
@@ -288,7 +289,7 @@ public class ImageMetaRepository : IImageMetaRepository
                     Width = @Width, Height = @Height,
                     FileSize = @FileSize, LastWriteTicks = @LastWriteTicks,
                     FolderId = @FolderId, UpdatedAt = @UpdatedAt, HashStatus = @HashStatus
-                WHERE Id = @Id", meta, txn);
+                WHERE Id = @Id AND SourceRevision = @SourceRevision", meta, txn);
         }
         else if (meta.Id > 0 && await conn.QuerySingleOrDefaultAsync<(long Id, string FilePath, long? FolderId, long LastWriteTicks, long FileSize, DateTime? UpdatedAt)>(
             "SELECT Id, FilePath, FolderId, LastWriteTicks, FileSize, UpdatedAt FROM ImageMeta WHERE Id = @Id", new { meta.Id }, txn) is var byId && byId != default)
@@ -309,11 +310,13 @@ public class ImageMetaRepository : IImageMetaRepository
                         Width = @Width, Height = @Height,
                         FileSize = @FileSize, LastWriteTicks = @LastWriteTicks,
                         FolderId = @FolderId, UpdatedAt = @UpdatedAt, HashStatus = @HashStatus
-                    WHERE Id = @Id", meta, txn);
+                    WHERE Id = @Id AND SourceRevision = @SourceRevision", meta, txn);
             }
         }
         else
         {
+            // A completed scan of a deleted identity must never recreate it.
+            if (meta.Id > 0 || meta.SourceRevision != 0) return meta.Id;
             meta.CreatedAt = DateTime.UtcNow;
             meta.UpdatedAt = DateTime.UtcNow;
             meta.Id = await conn.ExecuteScalarAsync<long>(@"
@@ -384,6 +387,7 @@ public class ImageMetaRepository : IImageMetaRepository
                 {
                     if (existingMap.TryGetValue(meta.FilePath, out var existingData))
                     {
+                        if (meta.Id > 0 && meta.Id != existingData.Id) continue;
                         meta.Id = existingData.Id;
                         meta.UpdatedAt = now;
                         // Preserve existing non-null FolderId (for subfolder files in "全展示" mode)
@@ -395,7 +399,7 @@ public class ImageMetaRepository : IImageMetaRepository
                                 Width = @Width, Height = @Height,
                                 FileSize = @FileSize, LastWriteTicks = @LastWriteTicks,
                                 FolderId = @FolderId, UpdatedAt = @UpdatedAt, HashStatus = @HashStatus
-                            WHERE Id = @Id", meta, txn);
+                            WHERE Id = @Id AND SourceRevision = @SourceRevision", meta, txn);
                         existingByIdMap[meta.Id] = (meta.FilePath, meta.FolderId, meta.LastWriteTicks, meta.FileSize, now);
                     }
                     else if (meta.Id > 0 && existingByIdMap.TryGetValue(meta.Id, out var byId))
@@ -416,13 +420,14 @@ public class ImageMetaRepository : IImageMetaRepository
                                     Width = @Width, Height = @Height,
                                     FileSize = @FileSize, LastWriteTicks = @LastWriteTicks,
                                     FolderId = @FolderId, UpdatedAt = @UpdatedAt, HashStatus = @HashStatus
-                                WHERE Id = @Id", meta, txn);
+                                WHERE Id = @Id AND SourceRevision = @SourceRevision", meta, txn);
                             existingByIdMap[meta.Id] = (byId.FilePath, byId.FolderId, meta.LastWriteTicks, meta.FileSize, now);
                         existingMap[byId.FilePath] = (meta.Id, byId.FolderId, true);
                         }
                     }
                     else
                     {
+                        if (meta.Id > 0 || meta.SourceRevision != 0) continue;
                         meta.CreatedAt = now;
                         meta.UpdatedAt = now;
                         meta.Id = await conn.ExecuteScalarAsync<long>(@"
@@ -452,7 +457,7 @@ public class ImageMetaRepository : IImageMetaRepository
     public async Task<int> DeleteAsync(long id)
     {
         using var conn = _dbFactory.CreateConnection();
-        var affected = await conn.ExecuteAsync("DELETE FROM ImageMeta WHERE Id = @Id", new { Id = id });
+        var affected = await conn.ExecuteAsync("DELETE FROM ImageMeta WHERE Id = @Id AND NOT EXISTS (SELECT 1 FROM VirtualFolderMember m WHERE m.ImageMetaId=ImageMeta.Id)", new { Id = id });
         if (affected > 0) _versionTracker?.IncrementVersion();
         return affected;
     }
@@ -461,7 +466,7 @@ public class ImageMetaRepository : IImageMetaRepository
     {
         using var conn = _dbFactory.CreateConnection();
         var affected = await conn.ExecuteAsync(
-            "DELETE FROM ImageMeta WHERE FilePath = @FilePath COLLATE NOCASE",
+            "DELETE FROM ImageMeta WHERE FilePath = @FilePath COLLATE NOCASE AND NOT EXISTS (SELECT 1 FROM VirtualFolderMember m WHERE m.ImageMetaId=ImageMeta.Id)",
             new { FilePath = filePath });
         if (affected > 0) _versionTracker?.IncrementVersion();
         return affected;
@@ -472,7 +477,7 @@ public class ImageMetaRepository : IImageMetaRepository
         using var conn = _dbFactory.CreateConnection();
         var (predicate, paramObj) = SqlPathHelper.CreateFolderPredicate("FilePath", folderPath, recursive);
         var affected = await conn.ExecuteAsync(
-            $"DELETE FROM ImageMeta WHERE {predicate}",
+            $"DELETE FROM ImageMeta WHERE ({predicate}) AND NOT EXISTS (SELECT 1 FROM VirtualFolderMember m WHERE m.ImageMetaId=ImageMeta.Id)",
             paramObj);
         if (affected > 0) _versionTracker?.IncrementVersion();
         return affected;
@@ -699,11 +704,14 @@ public class ImageMetaRepository : IImageMetaRepository
     {
         using var conn = _dbFactory.CreateConnection();
         var results = await conn.QueryAsync<TagCount>(@"
-            SELECT t.Name, COUNT(it.ImageMetaId) as Count
-            FROM Tag t
-            INNER JOIN ImageTag it ON t.Id = it.TagId
-            GROUP BY t.Id, t.Name
-            ORDER BY Count DESC, t.Name");
+            SELECT t.Name, c.Count
+            FROM (
+                SELECT TagId, COUNT(*) AS Count
+                FROM ImageTag
+                GROUP BY TagId
+            ) c
+            INNER JOIN Tag t ON t.Id = c.TagId
+            ORDER BY c.Count DESC, t.Name");
         return results.ToList();
     }
 
@@ -1774,13 +1782,15 @@ public class ImageMetaRepository : IImageMetaRepository
                         WHERE Id = @Id
                           AND FilePath = @ExpectedPath COLLATE NOCASE
                           AND LastWriteTicks = @ExpectedLastWriteTicks
-                          AND FileSize = @ExpectedFileSize",
+                          AND FileSize = @ExpectedFileSize
+                          AND SourceRevision = @ExpectedSourceRevision",
                         new
                         {
                             Id = item.Id,
                             ExpectedPath = item.ExpectedPath,
                             ExpectedLastWriteTicks = item.ExpectedLastWriteTicks,
                             ExpectedFileSize = item.ExpectedFileSize,
+                            ExpectedSourceRevision = item.ExpectedSourceRevision,
                             FileHash = item.FileHash,
                             PerceptualHash = item.PerceptualHash,
                             Width = item.Width,

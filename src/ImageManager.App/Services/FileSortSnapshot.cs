@@ -20,7 +20,10 @@ public readonly record struct FileSortEntry(
     int Width,
     int Height,
     long PixelCount,
-    FileSortKnownFields KnownFields)
+    FileSortKnownFields KnownFields,
+    int? PersonalRating = null,
+    long? VirtualGroupId = null,
+    int VirtualGroupOrder = 0)
 {
     public static FileSortEntry Unknown(string path) => new(
         path,
@@ -44,9 +47,11 @@ public sealed class FileSortSnapshot
         string? rootFolder,
         bool recursive,
         int mutationVersion,
-        IEnumerable<FileSortEntry> entries)
+        IEnumerable<FileSortEntry> entries,
+        string? sourceKey = null)
     {
         RootFolder = rootFolder ?? string.Empty;
+        SourceKey = sourceKey;
         Recursive = recursive;
         MutationVersion = mutationVersion;
         _entries = entries.ToArray();
@@ -54,14 +59,16 @@ public sealed class FileSortSnapshot
     }
 
     public string RootFolder { get; }
+    public string? SourceKey { get; }
     public bool Recursive { get; }
     public int MutationVersion { get; }
     public IReadOnlyList<FileSortEntry> Entries => _entries;
     public IReadOnlyDictionary<string, FileSortEntry> EntriesByPath => _byPath;
 
-    public bool Covers(IEnumerable<string> paths, string? rootFolder, bool recursive, int mutationVersion)
+    public bool Covers(IEnumerable<string> paths, string? rootFolder, bool recursive, int mutationVersion,
+        string? sourceKey = null)
     {
-        if (MutationVersion != mutationVersion || Recursive != recursive ||
+        if (MutationVersion != mutationVersion || Recursive != recursive || SourceKey != sourceKey ||
             !string.Equals(RootFolder, rootFolder ?? string.Empty, StringComparison.OrdinalIgnoreCase))
             return false;
         return paths.All(path => _byPath.ContainsKey(path));
@@ -130,9 +137,12 @@ public static class FileSortComparer
     {
         if (folderGrouped)
         {
-            var directory = string.Compare(left.Directory, right.Directory, StringComparison.OrdinalIgnoreCase);
-            if (directory != 0)
-                return directory;
+            var group = left.VirtualGroupId.HasValue || right.VirtualGroupId.HasValue
+                ? (left.VirtualGroupId.HasValue ? left.VirtualGroupOrder : int.MaxValue)
+                    .CompareTo(right.VirtualGroupId.HasValue ? right.VirtualGroupOrder : int.MaxValue)
+                : string.Compare(left.Directory, right.Directory, StringComparison.OrdinalIgnoreCase);
+            if (group != 0)
+                return group;
         }
 
         var result = order switch
@@ -157,12 +167,22 @@ public static class FileSortComparer
             ImageSortOrder.ResolutionDesc => CompareMetric(left.PixelCount, right.PixelCount,
                 (left.KnownFields & FileSortKnownFields.Resolution) != 0,
                 (right.KnownFields & FileSortKnownFields.Resolution) != 0, true),
+            ImageSortOrder.PersonalRatingAsc => ComparePersonalRating(left, right, false),
+            ImageSortOrder.PersonalRatingDesc => ComparePersonalRating(left, right, true),
             _ => 0
         };
 
         return result != 0
             ? result
             : string.Compare(left.Path, right.Path, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static int ComparePersonalRating(FileSortEntry left, FileSortEntry right, bool descending)
+    {
+        var result = CompareMetric(left.PersonalRating.GetValueOrDefault(), right.PersonalRating.GetValueOrDefault(),
+            left.PersonalRating.HasValue, right.PersonalRating.HasValue, descending);
+        return result != 0 ? result
+            : string.Compare(left.FileName, right.FileName, StringComparison.OrdinalIgnoreCase);
     }
 
     private static int CompareMetric(long left, long right, bool leftKnown, bool rightKnown, bool descending)
