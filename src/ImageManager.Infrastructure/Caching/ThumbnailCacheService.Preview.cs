@@ -254,6 +254,9 @@ public partial class ThumbnailCacheService : IMediaPreviewService, IDisposable
             return new ThumbnailCacheLoadResult(bytes, entry.Width, entry.Height, ThumbnailCacheSource.Generated, 0, 0, 0, 0, Version: version);
         }, ct);
 
+    public (byte[]? Pixels, int Width, int Height) DecodeRawPixels(string filePath, int maxWidth)
+        => ThumbnailGenerator.DecodeRawPixels(filePath, maxWidth);
+
     public void Dispose()
     {
         _previewWork.Dispose();

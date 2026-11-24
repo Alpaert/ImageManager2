@@ -15,6 +15,7 @@ public interface IThumbnailCacheService
     void InvalidateThumbnail(string filePath);
     (int Width, int Height) GetDimensions(string filePath);
     (int Width, int Height) GetDimensionsOrUnknown(string filePath);
+    (byte[]? Pixels, int Width, int Height) DecodeRawPixels(string filePath, int maxWidth) => (null, 0, 0);
     byte[]? DecodeForHashInput(string filePath, int maxSize = 256);
     Task<Dictionary<string, (int Width, int Height)>> GetCachedDimensionsAsync(IReadOnlyCollection<string> filePaths, CancellationToken ct = default);
 }

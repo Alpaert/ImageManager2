@@ -64,6 +64,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public PageManager PageManager => _pageManager;
     public IFolderRepository FolderRepository => _folderRepo;
+    public IThumbnailCacheService ThumbnailCache => _thumbCache;
     public Task ClearThumbnailCacheAsync() => _thumbCache.ClearAsync();
 
     public void SyncUISettingsFromAppData()

@@ -65,6 +65,9 @@ public partial class App : Application
         catch (Exception ex) { AppLogger.Warn($"Folder tree cache shutdown failed: {ex.Message}"); }
     }
 
+    public static Task<bool> ShutdownMediaProcessesAsync(TimeSpan timeout)
+        => FFmpegManager.ShutdownOwnedProcessesAsync(timeout);
+
     internal static ServiceProvider ConfigureServices(string cacheDir)
     {
         var services = new ServiceCollection();
