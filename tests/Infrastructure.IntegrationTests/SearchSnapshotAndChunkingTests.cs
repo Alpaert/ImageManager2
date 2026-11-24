@@ -3,6 +3,7 @@ using System.Reflection;
 using Dapper;
 using ImageManager.Common.Helpers;
 using ImageManager.Core.Models;
+using ImageManager.Infrastructure.Catalog;
 using ImageManager.Infrastructure.Data;
 using ImageManager.Infrastructure.Data.Repositories;
 using ImageManager.Infrastructure.Hashing;
@@ -820,21 +821,12 @@ public sealed class SearchSnapshotAndChunkingTests : IAsyncLifetime
 
         using var conn = _dbFactory.CreateConnection();
 
-        // Invoke private GetTagMapAsync via reflection
-        var method = typeof(ImageMetaRepository).GetMethod(
-            "GetTagMapAsync",
-            BindingFlags.NonPublic | BindingFlags.Instance,
-            new[] { typeof(SqliteConnection), typeof(List<long>) });
-        Assert.NotNull(method);
-
         // 1. Pass empty list: MUST return empty dictionary immediately
-        var emptyTask = (Task<Dictionary<long, List<TagCount>>>)method.Invoke(_metaRepo, new object?[] { conn, new List<long>() })!;
-        var emptyResult = await emptyTask;
+        var emptyResult = await ImageMetaReadRepository.GetTagMapAsync(conn, new List<long>());
         Assert.Empty(emptyResult);
 
         // 2. Pass null: MUST return all tags across full database
-        var nullTask = (Task<Dictionary<long, List<TagCount>>>)method.Invoke(_metaRepo, new object?[] { conn, null })!;
-        var nullResult = await nullTask;
+        var nullResult = await ImageMetaReadRepository.GetTagMapAsync(conn, null);
         Assert.True(nullResult.Count >= 2);
         Assert.True(nullResult.ContainsKey(id1));
         Assert.True(nullResult.ContainsKey(id2));

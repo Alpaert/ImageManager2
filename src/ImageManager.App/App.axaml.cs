@@ -14,9 +14,11 @@ using ImageManager.Common.Helpers;
 using ImageManager.Core.Models;
 using ImageManager.Core.Services;
 using ImageManager.Infrastructure.Caching;
+using ImageManager.Infrastructure.Catalog;
 using ImageManager.Infrastructure.Data;
 using ImageManager.Infrastructure.Data.Repositories;
 using ImageManager.Infrastructure.Hashing;
+using ImageManager.Infrastructure.Media;
 using ImageManager.Infrastructure.Services;
 using ImageManager.Infrastructure.Video;
 using Microsoft.Data.Sqlite;
@@ -116,12 +118,16 @@ public partial class App : Application
             CommunityToolkit.Mvvm.Messaging.WeakReferenceMessenger.Default);
 
         services.AddSingleton<IHashDataVersionTracker, HashDataVersionTracker>();
-        services.AddSingleton<ImageMetaRepository>();
+        services.AddSingleton<IImageMetaReadRepository, ImageMetaReadRepository>();
+        services.AddSingleton<IImageMetaWriteRepository, ImageMetaWriteRepository>();
+        services.AddSingleton<IImageTagRepository, ImageTagRepository>();
+        services.AddSingleton<IImageHashRepository, ImageHashRepository>();
+        services.AddSingleton<ImageMetaRepository>(sp => new ImageMetaRepository(
+            sp.GetRequiredService<IImageMetaReadRepository>(),
+            sp.GetRequiredService<IImageMetaWriteRepository>(),
+            sp.GetRequiredService<IImageTagRepository>(),
+            sp.GetRequiredService<IImageHashRepository>()));
         services.AddSingleton<IImageMetaRepository>(sp => sp.GetRequiredService<ImageMetaRepository>());
-        services.AddSingleton<IImageMetaReadRepository>(sp => sp.GetRequiredService<ImageMetaRepository>());
-        services.AddSingleton<IImageMetaWriteRepository>(sp => sp.GetRequiredService<ImageMetaRepository>());
-        services.AddSingleton<IImageTagRepository>(sp => sp.GetRequiredService<ImageMetaRepository>());
-        services.AddSingleton<IImageHashRepository>(sp => sp.GetRequiredService<ImageMetaRepository>());
         services.AddSingleton<ITagRepository, TagRepository>();
         services.AddSingleton<ITagMappingRepository, TagMappingRepository>();
         services.AddSingleton<IFolderRepository, FolderRepository>();

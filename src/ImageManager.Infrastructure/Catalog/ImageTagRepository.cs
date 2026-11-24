@@ -1,0 +1,447 @@
+using Dapper;
+using ImageManager.Core.Models;
+using ImageManager.Core.Services;
+using ImageManager.Infrastructure.Data;
+using ImageManager.Infrastructure.Data.Helpers;
+using ImageManager.Infrastructure.Search;
+using Microsoft.Data.Sqlite;
+
+namespace ImageManager.Infrastructure.Catalog;
+
+public sealed class ImageTagRepository : IImageTagRepository
+{
+    private readonly IDbContextFactory _dbFactory;
+    private readonly TagBooleanQueryExecutor _booleanQueries;
+    private readonly CoTagQueryRepository _coTagQueries;
+
+    public ImageTagRepository(IDbContextFactory dbFactory)
+    {
+        _dbFactory = dbFactory;
+        _booleanQueries = new TagBooleanQueryExecutor(dbFactory);
+        _coTagQueries = new CoTagQueryRepository(dbFactory);
+    }
+
+    public async Task SetTagsAsync(long imageId, List<string> tags)
+    {
+        using var conn = _dbFactory.CreateConnection();
+        using var txn = conn.BeginTransaction();
+
+        // Clear existing tags
+        await conn.ExecuteAsync("DELETE FROM ImageTag WHERE ImageMetaId = @ImageId",
+            new { ImageId = imageId }, txn);
+
+        // Insert new tags
+        foreach (var tagName in tags)
+        {
+            if (string.IsNullOrWhiteSpace(tagName)) continue;
+            var trimmed = tagName.Trim();
+
+            var tagId = await conn.ExecuteScalarAsync<long?>(@"
+                INSERT OR IGNORE INTO Tag (Name) VALUES (@Name);
+                SELECT Id FROM Tag WHERE Name = @Name;",
+                new { Name = trimmed }, txn);
+
+            if (tagId.HasValue)
+            {
+                await conn.ExecuteAsync(
+                    "INSERT OR IGNORE INTO ImageTag (ImageMetaId, TagId) VALUES (@ImageId, @TagId)",
+                    new { ImageId = imageId, TagId = tagId.Value }, txn);
+            }
+        }
+
+        txn.Commit();
+    }
+
+    public async Task AddAutoTagsAsync(long imageId, List<string> tagNames)
+    {
+        using var conn = _dbFactory.CreateConnection();
+        using var txn = conn.BeginTransaction();
+
+        foreach (var tagName in tagNames)
+        {
+            if (string.IsNullOrWhiteSpace(tagName)) continue;
+            var trimmed = tagName.Trim();
+
+            var tagId = await conn.ExecuteScalarAsync<long?>(@"
+                INSERT OR IGNORE INTO Tag (Name) VALUES (@Name);
+                SELECT Id FROM Tag WHERE Name = @Name;",
+                new { Name = trimmed }, txn);
+
+            if (tagId.HasValue)
+            {
+                await conn.ExecuteAsync(@"
+                    INSERT OR IGNORE INTO ImageTag (ImageMetaId, TagId, Source)
+                    VALUES (@ImageId, @TagId, 'AutoTag')",
+                    new { ImageId = imageId, TagId = tagId.Value }, txn);
+            }
+        }
+
+        txn.Commit();
+    }
+
+    public async Task AddAutoTagsBatchAsync(IReadOnlyList<(long ImageId, IReadOnlyList<string> TagNames)> items)
+    {
+        if (items == null || items.Count == 0) return;
+
+        var allTagNames = items
+            .SelectMany(x => x.TagNames)
+            .Where(t => !string.IsNullOrWhiteSpace(t))
+            .Select(t => t.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (allTagNames.Count == 0) return;
+
+        using var writer = await MetadataWriteCoordinator.EnterAsync(_dbFactory);
+        using var conn = _dbFactory.CreateConnection();
+        using var txn = conn.BeginTransaction();
+
+        using (var insertTagCmd = conn.CreateCommand())
+        {
+            insertTagCmd.Transaction = txn;
+            insertTagCmd.CommandText = "INSERT OR IGNORE INTO Tag (Name) VALUES (@Name)";
+            var pName = insertTagCmd.CreateParameter();
+            pName.ParameterName = "@Name";
+            insertTagCmd.Parameters.Add(pName);
+            insertTagCmd.Prepare();
+
+            foreach (var name in allTagNames)
+            {
+                pName.Value = name;
+                insertTagCmd.ExecuteNonQuery();
+            }
+        }
+
+        var tagMap = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        foreach (var chunk in allTagNames.Chunk(500))
+        {
+            var rows = await conn.QueryAsync<(long Id, string Name)>(
+                "SELECT Id, Name FROM Tag WHERE Name IN @Names",
+                new { Names = chunk }, txn);
+            foreach (var (id, name) in rows)
+            {
+                tagMap[name] = id;
+            }
+        }
+
+        var imageTagLinks = new List<(long ImageId, long TagId)>();
+        foreach (var (imageId, tagNames) in items)
+        {
+            foreach (var name in tagNames)
+            {
+                if (string.IsNullOrWhiteSpace(name)) continue;
+                if (tagMap.TryGetValue(name.Trim(), out var tagId))
+                {
+                    imageTagLinks.Add((imageId, tagId));
+                }
+            }
+        }
+
+        var distinctLinks = imageTagLinks.Distinct().ToList();
+        using (var insertLinkCmd = conn.CreateCommand())
+        {
+            insertLinkCmd.Transaction = txn;
+            insertLinkCmd.CommandText = "INSERT OR IGNORE INTO ImageTag (ImageMetaId, TagId, Source) VALUES (@ImageId, @TagId, 'AutoTag')";
+            var pImageId = insertLinkCmd.CreateParameter();
+            pImageId.ParameterName = "@ImageId";
+            insertLinkCmd.Parameters.Add(pImageId);
+
+            var pTagId = insertLinkCmd.CreateParameter();
+            pTagId.ParameterName = "@TagId";
+            insertLinkCmd.Parameters.Add(pTagId);
+            insertLinkCmd.Prepare();
+
+            foreach (var link in distinctLinks)
+            {
+                pImageId.Value = link.ImageId;
+                pTagId.Value = link.TagId;
+                insertLinkCmd.ExecuteNonQuery();
+            }
+        }
+
+        txn.Commit();
+    }
+
+    public async Task ReplaceAutoTagAsync(long imageId, string englishTagName, long chineseTagId)
+    {
+        using var conn = _dbFactory.CreateConnection();
+        // Step 1: Upsert Chinese tag — UPDATE handles same-name, INSERT handles different-name
+        await conn.ExecuteAsync(@"
+            UPDATE ImageTag SET Source = 'AutoTagConfirmed'
+            WHERE ImageMetaId = @ImageId AND TagId = @ChineseId",
+            new { ImageId = imageId, ChineseId = chineseTagId });
+
+        await conn.ExecuteAsync(@"
+            INSERT OR IGNORE INTO ImageTag (ImageMetaId, TagId, Source)
+            VALUES (@ImageId, @ChineseId, 'AutoTagConfirmed')",
+            new { ImageId = imageId, ChineseId = chineseTagId });
+
+        // Step 2: Remove old English AutoTag (skip if same TagId as Chinese to avoid deleting the upsert)
+        await conn.ExecuteAsync(@"
+            DELETE FROM ImageTag
+            WHERE ImageMetaId = @ImageId
+              AND TagId IN (SELECT Id FROM Tag WHERE Name = @EnglishName COLLATE NOCASE)
+              AND Source = 'AutoTag'
+              AND TagId != @ChineseId",
+            new { ImageId = imageId, EnglishName = englishTagName.Trim(), ChineseId = chineseTagId });
+    }
+
+    public async Task ReplaceAutoTagsBatchAsync(List<(long ImageId, string EnglishName, long ChineseId)> replacements)
+    {
+        if (replacements.Count == 0) return;
+        using var conn = _dbFactory.CreateConnection();
+        using var txn = conn.BeginTransaction();
+        foreach (var (imageId, englishName, chineseId) in replacements)
+        {
+            var name = englishName.Trim();
+            await conn.ExecuteAsync(@"
+                UPDATE ImageTag SET Source = 'AutoTagConfirmed'
+                WHERE ImageMetaId = @ImageId AND TagId = @ChineseId",
+                new { ImageId = imageId, ChineseId = chineseId }, txn);
+
+            await conn.ExecuteAsync(@"
+                INSERT OR IGNORE INTO ImageTag (ImageMetaId, TagId, Source)
+                VALUES (@ImageId, @ChineseId, 'AutoTagConfirmed')",
+                new { ImageId = imageId, ChineseId = chineseId }, txn);
+
+            await conn.ExecuteAsync(@"
+                DELETE FROM ImageTag
+                WHERE ImageMetaId = @ImageId
+                  AND TagId IN (SELECT Id FROM Tag WHERE Name = @EnglishName COLLATE NOCASE)
+                  AND Source = 'AutoTag'
+                  AND TagId != @ChineseId",
+                new { ImageId = imageId, EnglishName = name, ChineseId = chineseId }, txn);
+        }
+        txn.Commit();
+    }
+
+    public async Task DeleteAutoTagFromImageAsync(long imageId, string tagName)
+    {
+        using var conn = _dbFactory.CreateConnection();
+        await conn.ExecuteAsync(@"
+            DELETE FROM ImageTag
+            WHERE ImageMetaId = @ImageId
+              AND TagId IN (SELECT Id FROM Tag WHERE Name = @TagName COLLATE NOCASE)
+              AND Source = 'AutoTag'",
+            new { ImageId = imageId, TagName = tagName.Trim() });
+    }
+
+    /// <summary>删除文件夹下所有自动标签（Source IN ('AutoTag','AutoTagConfirmed')），一条 SQL，批量高效</summary>
+    public async Task<int> DeleteAllAutoTagsByFolderAsync(string folderPath, bool recursive = true)
+    {
+        using var conn = _dbFactory.CreateConnection();
+        var (predicate, paramObj) = SqlPathHelper.CreateFolderPredicate("FilePath", folderPath, recursive);
+        return await conn.ExecuteAsync($@"
+            DELETE FROM ImageTag
+            WHERE ImageMetaId IN (SELECT Id FROM ImageMeta WHERE {predicate})
+              AND Source IN ('AutoTag', 'AutoTagConfirmed')",
+            paramObj);
+    }
+
+    public async Task<List<TagCount>> GetTagCountsAsync()
+    {
+        using var conn = _dbFactory.CreateConnection();
+        var results = await conn.QueryAsync<TagCount>(@"
+            SELECT t.Name, c.Count
+            FROM (
+                SELECT TagId, COUNT(*) AS Count
+                FROM ImageTag
+                GROUP BY TagId
+            ) c
+            INNER JOIN Tag t ON t.Id = c.TagId
+            ORDER BY c.Count DESC, t.Name");
+        return results.ToList();
+    }
+
+    public async Task<Dictionary<string, List<string>>> GetTagMapByFolderAsync(string folderPath, bool recursive = true)
+    {
+        using var conn = _dbFactory.CreateConnection();
+        var (predicate, paramObj) = SqlPathHelper.CreateFolderPredicate("im.FilePath", folderPath, recursive);
+        var rows = await conn.QueryAsync<(string FilePath, string TagName)>($@"
+            SELECT im.FilePath, t.Name
+            FROM ImageMeta im
+            LEFT JOIN ImageTag it ON im.Id = it.ImageMetaId
+            LEFT JOIN Tag t ON it.TagId = t.Id
+            WHERE {predicate}",
+            paramObj);
+
+        var result = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (filePath, tagName) in rows)
+        {
+            if (!result.TryGetValue(filePath, out var tags))
+            {
+                tags = new List<string>();
+                result[filePath] = tags;
+            }
+            if (tagName != null)
+                tags.Add(tagName);
+        }
+        return result;
+    }
+
+    public async Task<Dictionary<string, List<string>>> GetTagMapByPathsAsync(List<string> filePaths)
+    {
+        var result = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        if (filePaths.Count == 0) return result;
+
+        var distinctPaths = filePaths
+            .Where(p => !string.IsNullOrEmpty(p))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (distinctPaths.Count == 0) return result;
+
+        using var conn = _dbFactory.CreateConnection();
+        // Process in chunks to avoid overly large IN clauses
+        foreach (var chunk in distinctPaths.Chunk(500))
+        {
+            var rows = await conn.QueryAsync<(string FilePath, string TagName)>(@"
+                SELECT im.FilePath, t.Name
+                FROM ImageMeta im
+                LEFT JOIN ImageTag it ON im.Id = it.ImageMetaId
+                LEFT JOIN Tag t ON it.TagId = t.Id
+                WHERE im.FilePath COLLATE NOCASE IN @Paths",
+                new { Paths = chunk });
+
+            foreach (var (filePath, tagName) in rows)
+            {
+                if (!result.TryGetValue(filePath, out var tags))
+                {
+                    tags = new List<string>();
+                    result[filePath] = tags;
+                }
+                if (tagName != null)
+                    tags.Add(tagName);
+            }
+        }
+        return result;
+    }
+
+
+    public Task<List<string>> GetFilePathsByTagAsync(string tagName)
+        => _booleanQueries.GetFilePathsByTagAsync(tagName);
+
+    public Task<List<string>> GetFilePathsByTagsAsync(List<string> tagNames, bool requireAll)
+        => _booleanQueries.GetFilePathsByTagsAsync(tagNames, requireAll);
+
+    public Task<List<string>> GetFilePathsByTagsExcludingAsync(
+        List<string> includeTags, bool requireAll, List<string> excludeTags)
+        => _booleanQueries.GetFilePathsByTagsExcludingAsync(includeTags, requireAll, excludeTags);
+
+    public Task<List<string>> GetFilePathsByTagAndEachAsync(
+        List<string> baseTags, bool requireAllBase, List<string> eachTags, List<string>? excludeTags = null)
+        => _booleanQueries.GetFilePathsByTagAndEachAsync(baseTags, requireAllBase, eachTags, excludeTags);
+
+    public Task<List<string>> GetFilePathsExcludingTagsAsync(List<string> excludeTags, bool requireAll)
+        => _booleanQueries.GetFilePathsExcludingTagsAsync(excludeTags, requireAll);
+
+    public Task<List<string>> GetFilePathsWithNoTagsAsync()
+        => _booleanQueries.GetFilePathsWithNoTagsAsync();
+
+    public Task<List<TagCount>> GetCoOccurringTagsAsync(
+        List<string> filePaths, List<string>? excludeNames = null, string? nameFilter = null)
+        => _coTagQueries.GetCoOccurringTagsAsync(filePaths, excludeNames, nameFilter);
+
+    public Task<ICoTagQuerySession> CreateCoTagQuerySessionAsync(
+        IReadOnlyCollection<string> filePaths,
+        IReadOnlyCollection<string>? excludeNames = null,
+        CancellationToken cancellationToken = default)
+        => _coTagQueries.CreateCoTagQuerySessionAsync(filePaths, excludeNames, cancellationToken);
+
+    public async Task AddTagToImagesAsync(List<long> imageIds, string tag)
+    {
+        if (imageIds == null || imageIds.Count == 0 || string.IsNullOrWhiteSpace(tag)) return;
+        var distinctIds = imageIds.Distinct().ToList();
+        if (distinctIds.Count == 0) return;
+
+        var trimmed = tag.Trim();
+        using var conn = _dbFactory.CreateConnection();
+        using var txn = conn.BeginTransaction();
+
+        var tagId = await conn.ExecuteScalarAsync<long>(@"
+            INSERT OR IGNORE INTO Tag (Name) VALUES (@Name);
+            SELECT Id FROM Tag WHERE Name = @Name;",
+            new { Name = trimmed }, txn);
+
+        foreach (var chunk in distinctIds.Chunk(500))
+        {
+            foreach (var imageId in chunk)
+            {
+                await conn.ExecuteAsync(
+                    "INSERT OR IGNORE INTO ImageTag (ImageMetaId, TagId) VALUES (@ImageId, @TagId)",
+                    new { ImageId = imageId, TagId = tagId }, txn);
+            }
+        }
+
+        txn.Commit();
+    }
+
+    public async Task RemoveTagFromImagesAsync(List<long> imageIds, string tag)
+    {
+        if (imageIds == null || imageIds.Count == 0 || string.IsNullOrWhiteSpace(tag)) return;
+        var distinctIds = imageIds.Distinct().ToList();
+        if (distinctIds.Count == 0) return;
+
+        using var conn = _dbFactory.CreateConnection();
+        using var txn = conn.BeginTransaction();
+
+        var tagId = await conn.ExecuteScalarAsync<long?>(
+            "SELECT Id FROM Tag WHERE Name = @TagName COLLATE NOCASE",
+            new { TagName = tag.Trim() }, txn);
+
+        if (tagId.HasValue)
+        {
+            foreach (var chunk in distinctIds.Chunk(500))
+            {
+                await conn.ExecuteAsync(@"
+                    DELETE FROM ImageTag
+                    WHERE ImageMetaId IN @Ids AND TagId = @TagId",
+                    new { Ids = chunk, TagId = tagId.Value }, txn);
+            }
+        }
+
+        txn.Commit();
+    }
+
+    public async Task ClearTagsAndStatusBatchAsync(List<string> filePaths)
+    {
+        if (filePaths == null || filePaths.Count == 0) return;
+
+        var distinctPaths = filePaths
+            .Where(p => !string.IsNullOrEmpty(p))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (distinctPaths.Count == 0) return;
+
+        using var conn = _dbFactory.CreateConnection();
+        using var txn = conn.BeginTransaction();
+
+        foreach (var chunk in distinctPaths.Chunk(500))
+        {
+            await conn.ExecuteAsync(
+                "DELETE FROM ImageTag WHERE ImageMetaId IN (SELECT Id FROM ImageMeta WHERE FilePath COLLATE NOCASE IN @Paths)",
+                new { Paths = chunk }, txn);
+            await conn.ExecuteAsync(
+                "UPDATE ImageMeta SET AutoTagStatus = 0 WHERE FilePath COLLATE NOCASE IN @Paths",
+                new { Paths = chunk }, txn);
+        }
+
+        txn.Commit();
+    }
+
+    public async Task ClearTagsFromImagesAsync(List<long> imageIds)
+    {
+        if (imageIds == null || imageIds.Count == 0) return;
+        var distinctIds = imageIds.Distinct().ToList();
+        if (distinctIds.Count == 0) return;
+
+        using var conn = _dbFactory.CreateConnection();
+        using var txn = conn.BeginTransaction();
+        foreach (var chunk in distinctIds.Chunk(500))
+        {
+            await conn.ExecuteAsync(
+                "DELETE FROM ImageTag WHERE ImageMetaId IN @Ids",
+                new { Ids = chunk }, txn);
+        }
+        txn.Commit();
+    }
+}

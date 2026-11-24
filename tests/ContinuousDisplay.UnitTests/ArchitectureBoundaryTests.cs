@@ -8,7 +8,9 @@ using ImageManager.App.Services;
 using ImageManager.Core.Catalog;
 using ImageManager.Core.Models;
 using ImageManager.Core.Services;
+using ImageManager.Infrastructure.Catalog;
 using ImageManager.Infrastructure.Data.Repositories;
+using ImageManager.Infrastructure.Media;
 using ImageManager.Infrastructure.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
@@ -106,7 +108,7 @@ public sealed class ArchitectureBoundaryTests
     }
 
     [Fact]
-    public void DiContainer_ResolvesRepositorySubInterfacesToSameInstance()
+    public void DiContainer_ResolvesRepositorySubInterfacesToDedicatedImplementations()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), "ImageManager_ArchTest_" + Guid.NewGuid().ToString("N"));
         try
@@ -119,16 +121,11 @@ public sealed class ArchitectureBoundaryTests
             var tagRepo = provider.GetRequiredService<IImageTagRepository>();
             var hashRepo = provider.GetRequiredService<IImageHashRepository>();
 
-            Assert.NotNull(metaRepo);
-            Assert.NotNull(readRepo);
-            Assert.NotNull(writeRepo);
-            Assert.NotNull(tagRepo);
-            Assert.NotNull(hashRepo);
-
-            Assert.Same(metaRepo, readRepo);
-            Assert.Same(metaRepo, writeRepo);
-            Assert.Same(metaRepo, tagRepo);
-            Assert.Same(metaRepo, hashRepo);
+            Assert.IsType<ImageMetaRepository>(metaRepo);
+            Assert.IsType<ImageMetaReadRepository>(readRepo);
+            Assert.IsType<ImageMetaWriteRepository>(writeRepo);
+            Assert.IsType<ImageTagRepository>(tagRepo);
+            Assert.IsType<ImageHashRepository>(hashRepo);
         }
         finally
         {
@@ -353,7 +350,6 @@ public sealed class ArchitectureBoundaryTests
         var legacyMaxLines = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
         {
             ["ImageManager.App/Views/MainWindow.axaml.cs"] = 4542,
-            ["ImageManager.Infrastructure/Data/Repositories/ImageMetaRepository.cs"] = 4373,
             ["ImageManager.App/Services/PageManager.cs"] = 1486,
             ["ImageManager.App/ViewModels/CustomLibraryManagerViewModel.cs"] = 1373,
             ["ImageManager.Infrastructure/Services/LibraryBuilderService.cs"] = 1358,
