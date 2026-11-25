@@ -65,7 +65,7 @@ internal sealed class FolderBatchMenuCoordinator
         if (vm == null) return;
         _menu.CollapseBranch.IsEnabled = _getContextMenuFolder() is { } node &&
             VirtualFolderAndCardController.EnumerateTreeBranch(node, n => n.Children).Any(n => n.IsExpanded);
-        _menu.AutoTag.IsEnabled = !vm.IsAutoTagRunning;
+        _menu.AutoTag.IsEnabled = !vm.BackgroundTasks.IsAutoTagRunning;
         _menu.Character.IsEnabled = _characterMatchScope == null;
         var artistRunning = _artistMatchScope != null || _artistMatchGlobalRunning;
         _menu.Artist.IsEnabled = !artistRunning;
@@ -125,7 +125,7 @@ internal sealed class FolderBatchMenuCoordinator
     {
         var vm = _getVm();
         var folder = CaptureContextMenuFolder();
-        if (folder == null || vm.IsAutoTagRunning) return;
+        if (folder == null || vm.BackgroundTasks.IsAutoTagRunning) return;
         var recursive = await FolderActionDialog.ShowScopeAsync(_owner, "自动打标", folder.DisplayName, folder.Path,
             "为所选范围内的图片计算标签，自动跳过已打标图片。", "开始打标", _lastAutoTagRecursive);
         if (recursive == null) return;
@@ -170,7 +170,7 @@ internal sealed class FolderBatchMenuCoordinator
             var files = await GetFilesAsync(folder.Path, FileTypeConstants.IsMediaFile, recursive.Value);
             if (files.Count == 0) { vm.StatusText = "所选范围内没有图片或视频。"; return; }
             vm.StatusText = $"正在清空 {files.Count} 个文件的标签…";
-            await vm.ClearFilesTagsAndStatusAsync(files);
+            await vm.MediaTransfers.ClearFilesTagsAndStatusAsync(files);
             AppLogger.Info($"ClearFolderTags: folder={folder.Path}, recursive={recursive}, files={files.Count}");
             vm.StatusText = $"已清空 {files.Count} 个文件的标签。";
         }
@@ -189,15 +189,15 @@ internal sealed class FolderBatchMenuCoordinator
         if (_characterMatchScope != null || IsBlockedByTagClear(scope)) return;
         _characterMatchScope = scope;
         RefreshFolderMenuState();
-        try { await _getVm().RunCharacterMatchAsync(folder.Path); }
+        try { await _getVm().BackgroundTasks.RunCharacterMatchAsync(folder.Path); }
         finally { _characterMatchScope = null; RefreshFolderMenuState(); }
     }
 
     private string? BuildLegacyArtistStoreWarning()
     {
         var vm = _getVm();
-        return vm.HasLegacyArtistStoreDimensionMismatch
-            ? $"检测到旧版 {vm.LoadedArtistStoreDimension} 维 (PixAI) 自训练画师库已停用；本次将跳过自训练库（若已启用兜底仍可使用内置 44k 画师头）。可在「AI → 画师嵌入库构建」中一键重建为 256 维 Kaloscope 3.0 画师库。"
+        return vm.AiWorkspace.HasLegacyArtistStoreDimensionMismatch
+            ? $"检测到旧版 {vm.AiWorkspace.LoadedArtistStoreDimension} 维 (PixAI) 自训练画师库已停用；本次将跳过自训练库（若已启用兜底仍可使用内置 44k 画师头）。可在「AI → 画师嵌入库构建」中一键重建为 256 维 Kaloscope 3.0 画师库。"
             : null;
     }
 
@@ -212,7 +212,7 @@ internal sealed class FolderBatchMenuCoordinator
 
         _artistMatchScope = scope;
         RefreshFolderMenuState();
-        try { await _getVm().RunArtistMatchAsync(folder.Path, mode.Value, recursive: true); }
+        try { await _getVm().BackgroundTasks.RunArtistMatchAsync(folder.Path, mode.Value, recursive: true); }
         finally { _artistMatchScope = null; RefreshFolderMenuState(); }
     }
 
@@ -234,7 +234,7 @@ internal sealed class FolderBatchMenuCoordinator
 
         _artistMatchGlobalRunning = true;
         RefreshFolderMenuState();
-        try { await vm.RunArtistMatchAsync(null, mode.Value, recursive: true); }
+        try { await vm.BackgroundTasks.RunArtistMatchAsync(null, mode.Value, recursive: true); }
         finally { _artistMatchGlobalRunning = false; RefreshFolderMenuState(); }
     }
 
@@ -242,11 +242,15 @@ internal sealed class FolderBatchMenuCoordinator
     {
         if (_artistMatchScope == null && !_artistMatchGlobalRunning) return;
         var vm = _getVm();
-        vm.CancelArtistMatch();
+        vm.BackgroundTasks.CancelArtistMatch();
         vm.StatusText = "正在停止 Kaloscope 画师识别…";
     }
 
-    public void ReleaseKaloscopeSession() => _getVm().ReleaseKaloscopeSession();
+    public void ReleaseKaloscopeSession()
+    {
+        var vm = _getVm();
+        vm.AiWorkspace.ReleaseKaloscopeSession(msg => vm.StatusText = msg);
+    }
 
     public void StopVideoOriginalFrames()
     {
@@ -298,7 +302,7 @@ internal sealed class FolderBatchMenuCoordinator
             vm.StatusText = $"正在预生成 {paths.Count} 个媒体缩略图…";
             var progress = new Progress<MediaThumbnailPrewarmProgress>(u =>
                 vm.BackgroundStatusText = $"媒体缩略图 {u.Completed}/{u.Total} | 命中 {u.Cached} / 生成 {u.Generated} / 无封面 {u.NoPreview} / 跳过视频 {u.SkippedVideos} / 失败 {u.Failed}");
-            var result = await vm.PrewarmMediaThumbnailsAsync(paths, progress, token);
+            var result = await vm.BackgroundTasks.PrewarmMediaThumbnailsAsync(paths, progress, token);
             if (result is { } val)
                 vm.StatusText = $"媒体缩略图预生成完成: 总数 {val.Total}, 命中 {val.Cached}, 生成 {val.Generated}, 无封面 {val.NoPreview}, 跳过视频 {val.SkippedVideos}, 失败 {val.Failed}";
         }
@@ -339,7 +343,7 @@ internal sealed class FolderBatchMenuCoordinator
             await App.UI.InvokeAsync(() => { vm.StatusText = "正在扫描视频文件..."; vm.BackgroundStatusText = ""; });
             var videos = await GetFilesAsync(rootPath, FileTypeConstants.IsVideoFile, recursive: true);
             token.ThrowIfCancellationRequested();
-            await vm.PrewarmVideoOriginalFramesAsync(videos, token);
+            await vm.BackgroundTasks.PrewarmVideoOriginalFramesAsync(videos, token);
         }
         catch (OperationCanceledException)
         {
@@ -392,15 +396,15 @@ internal sealed class FolderBatchMenuCoordinator
     public async Task RunAutoTagAsync(FolderTreeNode? folder, List<string>? filePaths, bool recursive)
     {
         var vm = _getVm();
-        if (vm.IsAutoTagRunning) { vm.StatusText = "自动打标正在进行中"; return; }
+        if (vm.BackgroundTasks.IsAutoTagRunning) { vm.StatusText = "自动打标正在进行中"; return; }
         var scope = folder != null ? FolderOperationScope.ForFolder(folder.Path, recursive) : FolderOperationScope.ForFiles(filePaths ?? []);
         if (IsBlockedByTagClear(scope)) return;
 
         var runVersion = Interlocked.Increment(ref _autoTagRunVersion);
-        vm.IsAutoTagRunning = true;
+        vm.BackgroundTasks.IsAutoTagRunning = true;
         _autoTagScope = scope;
         RefreshFolderMenuState();
-        try { await vm.RunAutoTagAsync(folder?.DbId, folder?.Path, filePaths, recursive); }
+        try { await vm.BackgroundTasks.RunAutoTagAsync(folder?.DbId, folder?.Path, filePaths, recursive); }
         catch (Exception ex)
         {
             await App.UI.InvokeAsync(() => { vm.StatusText = $"打标失败: {ex.Message}"; AppLogger.Error($"AutoTag UI failed: {ex}"); });
@@ -411,7 +415,7 @@ internal sealed class FolderBatchMenuCoordinator
             {
                 if (runVersion == Volatile.Read(ref _autoTagRunVersion))
                 {
-                    vm.IsAutoTagRunning = false;
+                    vm.BackgroundTasks.IsAutoTagRunning = false;
                     _autoTagScope = null;
                     RefreshFolderMenuState();
                 }

@@ -912,9 +912,9 @@
                                ToolTip.Tip="{Binding BackgroundStatusText}"
                                IsVisible="{Binding BackgroundStatusText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
                     <Button Content="停止推理" Classes="workspace-quiet" VerticalAlignment="Center"
-                            IsVisible="{Binding IsAutoTagRunning}" Command="{Binding StopAutoTagCommand}"/>
+                            IsVisible="{Binding BackgroundTasks.IsAutoTagRunning}" Command="{Binding BackgroundTasks.StopAutoTagCommand}"/>
                     <Button Content="停止画师识别" Classes="workspace-quiet" VerticalAlignment="Center"
-                            IsVisible="{Binding IsArtistMatchRunning}" Command="{Binding StopArtistMatchCommand}"/>
+                            IsVisible="{Binding BackgroundTasks.IsArtistMatchRunning}" Command="{Binding BackgroundTasks.StopArtistMatchCommand}"/>
                 </WrapPanel>
             </DockPanel>
         </Border>

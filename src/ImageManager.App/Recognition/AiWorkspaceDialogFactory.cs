@@ -1,0 +1,122 @@
+using ImageManager.App.ViewModels;
+using ImageManager.Core.Models;
+using ImageManager.Core.Services;
+
+namespace ImageManager.App.Recognition;
+
+/// <summary>
+/// Owns AI, vector-index, and custom recognition-library dependencies and constructs their child ViewModels.
+/// </summary>
+public sealed class AiWorkspaceDialogFactory
+{
+    private readonly IArtistEmbeddingStore _artistStore;
+    private readonly ICharacterEmbeddingStore _characterStore;
+    private readonly IThumbnailCacheService _thumbCache;
+    private readonly ILibraryBuilderService? _libraryBuilderService;
+    private readonly IAiRecommendService? _aiRecommendService;
+    private readonly ITagMappingRepository? _tagMappingRepo;
+    private readonly IVectorIndexService? _vectorIndexService;
+    private readonly IChineseClipService? _chineseClipService;
+    private readonly IKaloscopeArtistService? _kaloscopeArtistService;
+    private readonly IImageEmbeddingRepository? _imageEmbeddingRepo;
+
+    public AiWorkspaceDialogFactory(
+        IArtistEmbeddingStore artistStore,
+        ICharacterEmbeddingStore characterStore,
+        IThumbnailCacheService thumbCache,
+        ILibraryBuilderService? libraryBuilderService = null,
+        IAiRecommendService? aiRecommendService = null,
+        ITagMappingRepository? tagMappingRepo = null,
+        IVectorIndexService? vectorIndexService = null,
+        IChineseClipService? chineseClipService = null,
+        IKaloscopeArtistService? kaloscopeArtistService = null,
+        IRecognitionLibraryRepository? recognitionLibraryRepository = null,
+        IImageEmbeddingRepository? imageEmbeddingRepository = null,
+        IArtistTagSuppressionRepository? artistTagSuppressionRepo = null)
+    {
+        _artistStore = artistStore;
+        _characterStore = characterStore;
+        _thumbCache = thumbCache;
+        _libraryBuilderService = libraryBuilderService;
+        _aiRecommendService = aiRecommendService;
+        _tagMappingRepo = tagMappingRepo;
+        _vectorIndexService = vectorIndexService;
+        _chineseClipService = chineseClipService;
+        _kaloscopeArtistService = kaloscopeArtistService;
+        RecognitionLibraryRepository = recognitionLibraryRepository;
+        _imageEmbeddingRepo = imageEmbeddingRepository;
+        ArtistTagSuppressionRepository = artistTagSuppressionRepo;
+    }
+
+    internal IArtistTagSuppressionRepository? ArtistTagSuppressionRepository { get; }
+    public IRecognitionLibraryRepository? RecognitionLibraryRepository { get; }
+    public bool HasLegacyArtistStoreDimensionMismatch => _artistStore?.IsLegacyDimensionMismatch == true;
+    public int LoadedArtistStoreDimension => _artistStore?.LoadedEmbeddingDim ?? 0;
+
+    public AiRecommendViewModel CreateAiRecommendViewModel() => new(
+        _aiRecommendService ?? throw new InvalidOperationException("IAiRecommendService is not registered."),
+        _tagMappingRepo ?? throw new InvalidOperationException("ITagMappingRepository is not registered."));
+
+    public VectorIndexViewModel CreateVectorIndexViewModel() => new(
+        _vectorIndexService ?? throw new InvalidOperationException("IVectorIndexService is not registered."),
+        _chineseClipService ?? throw new InvalidOperationException("IChineseClipService is not registered."));
+
+    public void ReleaseKaloscopeSession(Action<string> setStatus)
+    {
+        _kaloscopeArtistService?.ReleaseSession();
+        setStatus("已释放 Kaloscope 3.0 显存会话");
+    }
+
+    public async Task EnsureRecognitionStoreSyncedAsync(
+        LibraryBuildTarget target,
+        Action ensureCharacterStoreLoaded,
+        CancellationToken ct = default)
+    {
+        if (target == LibraryBuildTarget.Character)
+            ensureCharacterStoreLoaded();
+
+        await CustomLibraryManagerViewModel.SyncStoreEntriesAsync(
+            RecognitionLibraryRepository,
+            target,
+            _artistStore,
+            _characterStore,
+            ct);
+    }
+
+    public ArtistDbBuilderViewModel CreateArtistDbBuilderViewModel(
+        AppSettings appSettings,
+        LibraryBuildTarget target) => new(
+        _libraryBuilderService,
+        _artistStore,
+        _kaloscopeArtistService,
+        () => appSettings.KaloscopeBatchSize,
+        () => appSettings.KaloscopeGpuMemLimitMb,
+        () => appSettings.KaloscopeAutoReleaseSessionOnIdle)
+    {
+        Target = target
+    };
+
+    public CustomLibraryManagerViewModel CreateCustomLibraryManagerViewModel(
+        AppSettings appSettings,
+        Func<Task> saveSettingsAsync,
+        Func<LibraryBuildTarget, CancellationToken, Task> runGlobalRematchAsync,
+        Func<string, string, Task<RenameResult>> onRenameLibraryTagAsync,
+        Func<string, Task> onJumpToTagSearchAsync,
+        Func<Task> onTagsMutatedAsync,
+        LibraryBuildTarget initialTab) => new(
+        recognitionLibraryRepo: RecognitionLibraryRepository,
+        libraryBuilderService: _libraryBuilderService,
+        artistStore: _artistStore,
+        characterStore: _characterStore,
+        embeddingRepo: _imageEmbeddingRepo,
+        kaloscopeArtistService: _kaloscopeArtistService,
+        thumbCache: _thumbCache,
+        appSettings: appSettings,
+        saveSettingsAsync: saveSettingsAsync,
+        runGlobalRematchAsync: runGlobalRematchAsync,
+        onRenameLibraryTagAsync: onRenameLibraryTagAsync,
+        onJumpToTagSearchAsync: onJumpToTagSearchAsync,
+        onTagsMutatedAsync: onTagsMutatedAsync,
+        artistTagSuppressionRepo: ArtistTagSuppressionRepository,
+        initialTab: initialTab);
+}

@@ -835,7 +835,7 @@ public partial class MainWindowViewModel
                         Path = normalizedCreated,
                         DisplayName = createdName,
                         TreeCache = _folderTreeCache,
-                        ChildrenUpdated = OnFolderNodeChildrenUpdated
+                        ChildrenUpdated = _folderTreeIndex.OnNodeChildrenUpdated
                     };
                     inserted.SetHasRealChildrenHint(hasChildren);
                     var next = parentNode.Children
@@ -850,7 +850,7 @@ public partial class MainWindowViewModel
                         parentNode.Children.Clear();
                         foreach (var n in next) parentNode.Children.Add(n);
                     }
-                    OnFolderNodeChildrenUpdated(parentNode);
+                    _folderTreeIndex.OnNodeChildrenUpdated(parentNode);
                     if (_folderTreeCache != null)
                     {
                         var summary = next.Select(c => new CachedFolderChild(

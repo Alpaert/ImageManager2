@@ -2209,7 +2209,7 @@ public partial class MainWindow : Window
         Vm.ScrollSearchResultsToTopRequested -= OnScrollSearchResultsToTop;
         Vm.TreeScrollToNodeRequested -= OnTreeScrollToNode;
         Vm.ShutdownBackgroundWork();
-        try { await Vm.WaitForArtistMatchShutdownAsync(TimeSpan.FromSeconds(5)); }
+        try { await Vm.BackgroundTasks.WaitForArtistMatchShutdownAsync(TimeSpan.FromSeconds(5)); }
         catch (Exception ex) { AppLogger.Warn($"等待画师识别停止超时或失败: {ex.Message}"); }
         try { await Vm.FlushFolderTreeCacheAsync().WaitAsync(TimeSpan.FromSeconds(2)); }
         catch (Exception ex) { AppLogger.Warn($"保存目录树缓存超时或失败: {ex.Message}"); }

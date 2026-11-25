@@ -117,7 +117,7 @@ public partial class MainWindowViewModel
         {
             if (location.PhysicalPath is { } path)
             {
-                var enumeration = await EnumerateMediaFilesAsync(path, recursive, ct).ConfigureAwait(false);
+                var enumeration = await FolderContentOperations.EnumerateMediaFilesAsync(path, recursive, ct).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
                 return new MediaScopeSnapshot(location, recursive, version,
                     enumeration.Files.Distinct(StringComparer.OrdinalIgnoreCase)

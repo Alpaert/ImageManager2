@@ -825,7 +825,6 @@ public sealed class MainWindowTestContext : IDisposable
             CharacterStore,
             Messenger,
             Dispatcher,
-            characterMatchingService: null,
             mediaMoveService: MediaMoveService,
             regionSearchService: RegionService);
         // Unrelated VM tests do not launch optional detail I/O. Detail tests opt in explicitly.

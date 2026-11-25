@@ -329,16 +329,16 @@ public sealed class ArchitectureBoundaryTests
     {
         var vmDir = Path.Combine(FindSrcDirectory(), "ImageManager.App", "ViewModels");
         var partialFiles = Directory.GetFiles(vmDir, "MainWindowViewModel*.cs", SearchOption.TopDirectoryOnly);
-        Assert.True(partialFiles.Length <= 21,
-            $"MainWindowViewModel partial file count must not exceed 21 (found {partialFiles.Length}). Split new logic into standalone child ViewModels or services.");
+        Assert.True(partialFiles.Length <= 16,
+            $"MainWindowViewModel partial file count must not exceed 16 (found {partialFiles.Length}). Split new logic into standalone child ViewModels or services.");
 
         var ctors = typeof(ImageManager.App.ViewModels.MainWindowViewModel).GetConstructors();
         Assert.NotEmpty(ctors);
         foreach (var ctor in ctors)
         {
             var paramCount = ctor.GetParameters().Length;
-            Assert.True(paramCount <= 37,
-                $"MainWindowViewModel constructor parameter count must not exceed 37 (found {paramCount}).");
+            Assert.True(paramCount <= 25,
+                $"MainWindowViewModel constructor parameter count must not exceed 25 (found {paramCount}).");
         }
     }
 
@@ -357,8 +357,6 @@ public sealed class ArchitectureBoundaryTests
             ["ImageManager.Infrastructure/Data/Repositories/ImageEmbeddingRepository.cs"] = 1131,
             ["ImageManager.Infrastructure/Services/AutoTagPipelineService.cs"] = 1131,
             ["ImageManager.App/ViewModels/MainWindowViewModel.Folders.cs"] = 1089,
-            ["ImageManager.App/ViewModels/MainWindowViewModel.cs"] = 1046,
-            ["ImageManager.App/ViewModels/MainWindowViewModel.MediaOps.cs"] = 984,
             ["ImageManager.App/ViewModels/MainWindowViewModel.Navigation.cs"] = 982,
             ["ImageManager.App/Controls/VirtualizingWaterfallPanel.cs"] = 936,
             ["ImageManager.App/ViewModels/MainWindowViewModel.Maintenance.cs"] = 927,
@@ -396,6 +394,7 @@ public sealed class ArchitectureBoundaryTests
         Assert.Same(coreAssembly, typeof(DisplayFileFilter).Assembly);
         Assert.Same(coreAssembly, typeof(FolderOperationScope).Assembly);
         Assert.Same(coreAssembly, typeof(FolderContentOperations).Assembly);
+        Assert.Same(coreAssembly, typeof(MediaMoveResultFormatter).Assembly);
     }
 
     private static string FindSrcDirectory()

@@ -232,7 +232,7 @@ internal sealed class MediaContextActionCoordinator
                 ToolTip.SetShowOnDisabled(item, true);
             }
             if (item.Classes.Contains("virtual-add")) item.IsVisible = vm.VirtualFolderRepository != null;
-            if (item.Classes.Contains("recog-link")) item.IsVisible = vm.RecognitionLibraryRepository != null;
+            if (item.Classes.Contains("recog-link")) item.IsVisible = vm.AiWorkspace.RecognitionLibraryRepository != null;
             if (item.Classes.Contains("virtual-remove"))
             {
                 item.IsVisible = scoped;
@@ -265,7 +265,7 @@ internal sealed class MediaContextActionCoordinator
     public async Task LinkSelectedImagesToLibraryAsync(ImageViewItem clicked, LibraryBuildTarget target)
     {
         var vm = _getVm();
-        if (vm.RecognitionLibraryRepository is not { } repository) return;
+        if (vm.AiWorkspace.RecognitionLibraryRepository is not { } repository) return;
         var imagePaths = GetTargetFilePathsForContextMenu(clicked)
             .Where(FileTypeConstants.IsImageFile).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (imagePaths.Count == 0) { vm.StatusText = "选中的项目中没有可用于建库的图片文件。"; return; }
@@ -273,7 +273,7 @@ internal sealed class MediaContextActionCoordinator
 
         try
         {
-            await vm.EnsureRecognitionStoreSyncedAsync(target);
+            await vm.AiWorkspace.EnsureRecognitionStoreSyncedAsync(target, vm.EnsureCharacterStoreLoaded);
             var selection = await vm.ResolveMediaReferencesAsync(imagePaths);
             var model = new RecognitionSamplePickerViewModel(repository, target, selection);
             var window = new RecognitionSamplePickerWindow { DataContext = model };

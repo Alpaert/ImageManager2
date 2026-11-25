@@ -10,6 +10,7 @@ using ImageManager.App.Models;
 using ImageManager.App.Services;
 using ImageManager.Common.Constants;
 using ImageManager.Common.Helpers;
+using ImageManager.Core.Catalog;
 using ImageManager.Core.Models;
 using ImageManager.Core.Services;
 
@@ -240,7 +241,7 @@ public partial class MainWindowViewModel
             FileEnumerationResult refreshEnumResult;
             if (ShowAllSubfolders)
             {
-                refreshEnumResult = await EnumerateMediaFilesAsync(CurrentFolder, recursive: true, folderWorkToken);
+                refreshEnumResult = await FolderContentOperations.EnumerateMediaFilesAsync(CurrentFolder, recursive: true, folderWorkToken);
             }
             else
             {
@@ -412,10 +413,7 @@ public partial class MainWindowViewModel
                                     if (tagNames.Count > 0)
                                         await _metaRepo.SetTagsAsync(newId, tagNames);
                                 }
-                                lock (_tagCacheLock)
-                                {
-                                    _tagCacheByPath[file] = tagNames;
-                                }
+                                TagCatalog.CacheTagsForFile(file, tagNames);
                                 newFiles.Add(file);
                                 continue;
                             }

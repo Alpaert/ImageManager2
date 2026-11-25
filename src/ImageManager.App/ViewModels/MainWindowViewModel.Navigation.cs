@@ -30,7 +30,7 @@ public partial class MainWindowViewModel
         var info = await _folderRepo.GetByPathAsync(folderPath);
         if (info != null && FolderTree.All(f => !string.Equals(f.Path, folderPath, StringComparison.OrdinalIgnoreCase)))
         {
-            var node = CreateRootFolderTreeNode(info);
+            var node = _folderTreeIndex.CreateRootNode(info);
             await node.EnsureExpanderVisibleAsync();
             FolderTree.Add(node);
         }
@@ -98,7 +98,7 @@ public partial class MainWindowViewModel
     public async Task RefreshFolderTreeAsync()
     {
         var folders = await _folderRepo.GetAllAsync();
-        var nodes = folders.Where(f => !f.IsArchived).Select(CreateRootFolderTreeNode).ToList();
+        var nodes = folders.Where(f => !f.IsArchived).Select(_folderTreeIndex.CreateRootNode).ToList();
         await Task.WhenAll(nodes.Select(n => n.EnsureExpanderVisibleAsync()));
         FolderTree = new ObservableCollection<FolderTreeNode>(nodes);
     }
@@ -153,7 +153,7 @@ public partial class MainWindowViewModel
             if (_folderTreeCache != null && !string.IsNullOrWhiteSpace(node.Path))
                 await _folderTreeCache.InvalidateAsync(node.Path, includeDescendants: true);
             node.Path = newFolderPath;
-            RebuildFolderNodeIndex();
+            _folderTreeIndex.Rebuild();
         }
     }
 
@@ -340,9 +340,9 @@ public partial class MainWindowViewModel
         NotifyDisplayFilterState();
         _pageManager.InvalidateCache();
         _phashCache.Clear();
-        lock (_tagCacheLock) { _tagCacheByPath.Clear(); }
+        TagCatalog.ClearAllTagCache();
         _metaCache.Clear();
-        if (!IsArtistMatchRunning)
+        if (!BackgroundTasks.IsArtistMatchRunning)
             BackgroundStatusText = "";
         CommitPhysicalFolderLocation(folder, location, navigation);
         AppSettings.LastLocationKind = nameof(BrowseLocationKind.Physical);
@@ -482,17 +482,7 @@ public partial class MainWindowViewModel
 
 
 
-    public void ClearSearchHighlight()
-    {
-        foreach (var node in _highlightedFolderNodes)
-            node.IsSearchHighlight = false;
-        _highlightedFolderNodes.Clear();
-        foreach (var root in FolderTree)
-        {
-            if (root.IsSearchHighlight)
-                root.IsSearchHighlight = false;
-        }
-    }
+    public void ClearSearchHighlight() => _folderTreeIndex.ClearHighlights(FolderTree);
 
     private void CaptureSelectionForNextPageRefresh()
     {
@@ -676,7 +666,7 @@ public partial class MainWindowViewModel
         if (currentNode != null)
         {
             currentNode.IsSearchHighlight = true;
-            _highlightedFolderNodes.Add(currentNode);
+            _folderTreeIndex.MarkHighlight(currentNode);
 
             if (syncSelection)
             {
@@ -729,7 +719,7 @@ public partial class MainWindowViewModel
         }
         else if (showAllSubfolders)
         {
-            rebuildEnumResult = await EnumerateMediaFilesAsync(folderPath, recursive: true, folderWorkToken);
+            rebuildEnumResult = await FolderContentOperations.EnumerateMediaFilesAsync(folderPath, recursive: true, folderWorkToken);
         }
         else
         {
@@ -782,18 +772,7 @@ public partial class MainWindowViewModel
                 if (token.IsCancellationRequested ||
                     !IsFolderViewRequestCurrent(requestVersion, folderPath, showAllSubfolders))
                     return;
-                int loadedCount = 0;
-                    lock (_tagCacheLock)
-                    {
-                        foreach (var kv in tagMap)
-                        {
-                            if (kv.Value.Count > 0 && !_tagCacheByPath.ContainsKey(kv.Key))
-                            {
-                                _tagCacheByPath[kv.Key] = kv.Value;
-                                loadedCount++;
-                            }
-                        }
-                    }
+                int loadedCount = TagCatalog.SeedMissingTags(tagMap);
                     if (loadedCount > 0)
                     {
                         // Refresh current page to show newly loaded tags

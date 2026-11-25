@@ -5,12 +5,64 @@ namespace ImageManager.Core.Catalog;
 /// <summary>Captures a selectable item in the folder/media browser.</summary>
 public sealed record FolderOperationTarget(string Path, bool IsFolder);
 
+/// <summary>Result of enumerating media files under a root folder.</summary>
+public readonly record struct FileEnumerationResult(List<string> Files, bool Canceled);
+
 /// <summary>
 /// Pure path and enumeration helpers used by folder context-menu operations.
 /// These methods only resolve a scope; they never mutate the file system.
 /// </summary>
 public static class FolderContentOperations
 {
+    /// <summary>
+    /// Normalizes path separators and trailing slashes for case-insensitive tree/cache comparison.
+    /// </summary>
+    public static string NormalizeComparisonPath(string path)
+    {
+        if (string.IsNullOrEmpty(path))
+            return path;
+
+        return path
+            .TrimEnd('\\', '/')
+            .Replace('/', '\\');
+    }
+
+    /// <summary>
+    /// Asynchronously enumerates supported media files under <paramref name="root"/> while respecting cancellation.
+    /// </summary>
+    public static Task<FileEnumerationResult> EnumerateMediaFilesAsync(
+        string root,
+        bool recursive,
+        CancellationToken ct = default)
+    {
+        return Task.Run(() =>
+        {
+            var files = new List<string>();
+            try
+            {
+                var options = new EnumerationOptions
+                {
+                    RecurseSubdirectories = recursive,
+                    IgnoreInaccessible = true,
+                    AttributesToSkip = 0
+                };
+                foreach (var file in Directory.EnumerateFiles(root, "*.*", options))
+                {
+                    if (ct.IsCancellationRequested)
+                        return new FileEnumerationResult(files, true);
+                    if (FileTypeConstants.IsMediaFile(file))
+                        files.Add(file);
+                }
+            }
+            catch (Exception ex)
+            {
+                _ = ex;
+                return new FileEnumerationResult(new List<string>(), ct.IsCancellationRequested);
+            }
+
+            return new FileEnumerationResult(files, ct.IsCancellationRequested);
+        }, CancellationToken.None);
+    }
     /// <summary>
     /// Enumerates supported image and video files under <paramref name="path"/>.
     /// Inaccessible or missing directories produce an empty result so a stale

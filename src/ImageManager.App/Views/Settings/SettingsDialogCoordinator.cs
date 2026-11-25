@@ -129,13 +129,13 @@ internal sealed class SettingsDialogCoordinator
 
     public void ShowAiRecommend()
     {
-        var win = new AiRecommendWindow { DataContext = _getVm().CreateAiRecommendViewModel() };
+        var win = new AiRecommendWindow { DataContext = _getVm().AiWorkspace.CreateAiRecommendViewModel() };
         win.Show(_owner);
     }
 
     public async Task ShowVectorIndexSettingsAsync()
     {
-        var window = new VectorIndexWindow { DataContext = _getVm().CreateVectorIndexViewModel() };
+        var window = new VectorIndexWindow { DataContext = _getVm().AiWorkspace.CreateVectorIndexViewModel() };
         await window.ShowDialog(_owner);
     }
 
@@ -421,7 +421,17 @@ internal sealed class SettingsDialogCoordinator
 
     public async Task OpenCustomLibraryManagerAsync(LibraryBuildTarget initialTab)
     {
-        var vm = _getVm().CreateCustomLibraryManagerViewModel(initialTab);
+        var mainVm = _getVm();
+        var vm = mainVm.AiWorkspace.CreateCustomLibraryManagerViewModel(
+            mainVm.AppSettings,
+            mainVm.SaveSettingsAsync,
+            (target, ct) => target == LibraryBuildTarget.Artist
+                ? mainVm.BackgroundTasks.RunArtistMatchAsync(null, ArtistMatchComputeMode.RematchCachedOnly, recursive: true, ct)
+                : mainVm.BackgroundTasks.RunCharacterMatchAsync(null, ct),
+            mainVm.RenameTagAsync,
+            mainVm.JumpToTagSearchAsync,
+            () => mainVm.RefreshTagsAfterExternalWriteAsync(Array.Empty<string>()),
+            initialTab);
         await new CustomLibraryManagerWindow { DataContext = vm }.ShowDialog(_owner);
     }
 

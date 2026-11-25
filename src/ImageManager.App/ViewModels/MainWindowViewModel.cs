@@ -1,43 +1,32 @@
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
-using System.Threading.Channels;
 using Avalonia;
 using Avalonia.Media;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using CommunityToolkit.Mvvm.Messaging;
+using ImageManager.App.AutoTag;
+using ImageManager.App.Catalog;
 using ImageManager.App.Models;
+using ImageManager.App.Recognition;
 using ImageManager.App.Services;
-using ImageManager.Common.Constants;
+using ImageManager.Common.Helpers;
 using ImageManager.Core.Catalog;
 using ImageManager.Core.Models;
 using ImageManager.Core.Services;
-using ImageManager.Common.Helpers;
 
 namespace ImageManager.App.ViewModels;
-
-internal readonly record struct FileEnumerationResult(List<string> Files, bool Canceled);
 
 public partial class MainWindowViewModel : ViewModelBase
 {
     private readonly ISettingsRepository _settingsRepo;
     private readonly IFolderRepository _folderRepo;
     private readonly IImageMetaRepository _metaRepo;
-    private readonly ITagRepository _tagRepo;
-    private readonly ICharacterTagSuppressionRepository _characterTagSuppressionRepo;
-    private readonly IArtistTagSuppressionRepository? _artistTagSuppressionRepo;
     private readonly ISimilarImageService _similarService;
     private readonly IRegionSearchService? _regionSearchService;
-    private readonly IDuplicateService _duplicateService;
     private readonly IThumbnailCacheService _thumbCache;
-
-    // Tag counts cache
-    private List<TagCount>? _cachedTagCounts;
-    private DateTime _tagCountsCacheTime = DateTime.MinValue;
-    private readonly TimeSpan _tagCountsCacheDuration = TimeSpan.FromMinutes(5);
-    private readonly object _tagCountsCacheLock = new();
 
     // ==================== Settings ====================
     [ObservableProperty] private AppSettings _appSettings = new();
@@ -60,7 +49,7 @@ public partial class MainWindowViewModel : ViewModelBase
     public CornerRadius ThumbnailInnerCornerRadius =>
         new CornerRadius(Math.Max(0, CornerRadiusDip - (KeepPadding ? 3 : 0)));
     public CornerRadius ThumbnailSelectionCornerRadius =>
-        new CornerRadius(CornerRadiusDip -3);
+        new CornerRadius(CornerRadiusDip - 3);
 
     public PageManager PageManager => _pageManager;
     public IFolderRepository FolderRepository => _folderRepo;
@@ -83,7 +72,6 @@ public partial class MainWindowViewModel : ViewModelBase
         AppSettings.ImageSortScope = CurrentSortScope.ToString();
         AppSettings.ImageSortOrder = CurrentSortOrder.ToString();
         WaterfallMode = AppSettings.WaterfallMode;
-        // Restore zoom for the current mode
         ZoomTick = AppSettings.WaterfallMode switch
         {
             "Vertical" => AppSettings.VerticalZoomLevel,
@@ -139,10 +127,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private readonly IFolderTreeCacheService? _folderTreeCache;
     private readonly FlattenedTreeSource<FolderTreeNode> _flattenedFolderTreeSource;
     private readonly FlattenedTreeSource<VirtualFolderTreeNode> _flattenedVirtualFolderTreeSource;
-    private readonly Dictionary<string, FolderTreeNode> _folderNodesByPath = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<FolderTreeNode, List<string>> _indexedChildPathsByParent = new();
-    private readonly HashSet<FolderTreeNode> _highlightedFolderNodes = new();
-    private ObservableCollection<FolderTreeNode>? _subscribedFolderTree;
+    private readonly FolderTreeIndex _folderTreeIndex;
     [ObservableProperty] private string _folderSearchText = string.Empty;
     [ObservableProperty] private ObservableCollection<FolderTreeNode> _folderSearchSuggestions = new();
     [ObservableProperty] private bool _isFolderSearchPopupOpen;
@@ -157,9 +142,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private int _currentResultIndex;
     private readonly Dictionary<string, float> _similarityScores = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, SimilarityMatchKind> _similarityMatchKinds = new(StringComparer.OrdinalIgnoreCase);
-    public string SearchResultInfo => _tagSearch.SearchResultFiles.Count > 0
-        ? FormatSearchResultInfo()
-        : "";
+    public string SearchResultInfo => _tagSearch.SearchResultFiles.Count > 0 ? FormatSearchResultInfo() : "";
     public bool HasSearchResults => _tagSearch.SearchResultFiles.Count > 0;
     public event Action? ScrollToSelectedRequested;
     public event Action? ScrollSearchResultsToTopRequested;
@@ -168,168 +151,14 @@ public partial class MainWindowViewModel : ViewModelBase
     private Task<MediaScopeSnapshot?> GetSearchScopeAsync(CancellationToken cancellationToken) =>
         ResolveSearchScopeAsync(CurrentLocation, SearchScope != 0, cancellationToken);
 
-    private static Task<FileEnumerationResult> EnumerateMediaFilesAsync(
-        string root,
-        bool recursive,
-        CancellationToken ct = default)
-    {
-        return Task.Run(() =>
-        {
-            var files = new List<string>();
-            try
-            {
-                var options = new EnumerationOptions { RecurseSubdirectories = recursive, IgnoreInaccessible = true, AttributesToSkip = 0 };
-                foreach (var file in Directory.EnumerateFiles(root, "*.*", options))
-                {
-                    if (ct.IsCancellationRequested)
-                        return new FileEnumerationResult(files, true);
-                    if (FileTypeConstants.IsMediaFile(file))
-                        files.Add(file);
-                }
-            }
-            catch
-            {
-                return new FileEnumerationResult(new List<string>(), false);
-            }
+    private FolderTreeNode? FindNodeByPath(string path) => _folderTreeIndex.FindByPath(path);
+    partial void OnFolderTreeChanged(ObservableCollection<FolderTreeNode> value) => _folderTreeIndex.Attach(value);
+    private static string NormalizePath(string path) => FolderContentOperations.NormalizeComparisonPath(path);
 
-            return new FileEnumerationResult(files, ct.IsCancellationRequested);
-        }, CancellationToken.None);
-    }
-
-    private FolderTreeNode? FindNodeByPath(string path)
-    {
-        if (string.IsNullOrWhiteSpace(path)) return null;
-        return _folderNodesByPath.TryGetValue(NormalizePath(path), out var node) ? node : null;
-    }
-
-    private FolderTreeNode CreateRootFolderTreeNode(FolderInfo folder) => new()
-    {
-        Path = folder.Path,
-        DisplayName = folder.DisplayName,
-        Alias = folder.Alias,
-        DbId = folder.Id,
-        TreeCache = _folderTreeCache,
-        ChildrenUpdated = OnFolderNodeChildrenUpdated
-    };
-
-    partial void OnFolderTreeChanged(ObservableCollection<FolderTreeNode> value) => AttachFolderTree(value);
-
-    private void AttachFolderTree(ObservableCollection<FolderTreeNode> tree)
-    {
-        if (_subscribedFolderTree != null)
-            _subscribedFolderTree.CollectionChanged -= OnFolderTreeCollectionChanged;
-
-        _subscribedFolderTree = tree;
-        _subscribedFolderTree.CollectionChanged += OnFolderTreeCollectionChanged;
-        RebuildFolderNodeIndex();
-        _flattenedFolderTreeSource.SetRoots(tree);
-    }
-
-    private void OnFolderTreeCollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
-    {
-        if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Add && e.NewItems != null)
-        {
-            foreach (var item in e.NewItems)
-            {
-                if (item is FolderTreeNode node)
-                    IndexFolderSubtree(node);
-            }
-            return;
-        }
-
-        if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Remove && e.OldItems != null)
-        {
-            foreach (var item in e.OldItems)
-            {
-                if (item is FolderTreeNode node)
-                    RemoveFolderSubtreeFromIndex(node);
-            }
-            return;
-        }
-
-        RebuildFolderNodeIndex();
-    }
-
-    private void OnFolderNodeChildrenUpdated(FolderTreeNode parent)
-    {
-        if (_indexedChildPathsByParent.TryGetValue(parent, out var previousChildPaths))
-        {
-            foreach (var oldPath in previousChildPaths)
-                RemoveIndexedPathAndLoadedDescendants(oldPath);
-        }
-
-        var childPaths = new List<string>(parent.Children.Count);
-        foreach (var child in parent.Children)
-        {
-            if (FolderTreeNode.IsPlaceholderNode(child) || string.IsNullOrWhiteSpace(child.Path))
-                continue;
-            childPaths.Add(NormalizePath(child.Path));
-            IndexFolderSubtree(child);
-        }
-        _indexedChildPathsByParent[parent] = childPaths;
-    }
-
-    private void RebuildFolderNodeIndex()
-    {
-        _folderNodesByPath.Clear();
-        _indexedChildPathsByParent.Clear();
-        _highlightedFolderNodes.Clear();
-        foreach (var root in FolderTree)
-            IndexFolderSubtree(root);
-    }
-
-    private void IndexFolderSubtree(FolderTreeNode node)
-    {
-        node.TreeCache ??= _folderTreeCache;
-        node.ChildrenUpdated ??= OnFolderNodeChildrenUpdated;
-        if (!string.IsNullOrWhiteSpace(node.Path))
-            _folderNodesByPath[NormalizePath(node.Path)] = node;
-        if (node.IsSearchHighlight)
-            _highlightedFolderNodes.Add(node);
-
-        var childPaths = new List<string>();
-        foreach (var child in node.Children)
-        {
-            if (FolderTreeNode.IsPlaceholderNode(child)) continue;
-            if (!string.IsNullOrWhiteSpace(child.Path))
-                childPaths.Add(NormalizePath(child.Path));
-            IndexFolderSubtree(child);
-        }
-        _indexedChildPathsByParent[node] = childPaths;
-    }
-
-    private void RemoveFolderSubtreeFromIndex(FolderTreeNode node)
-    {
-        _highlightedFolderNodes.Remove(node);
-        if (!string.IsNullOrWhiteSpace(node.Path))
-        {
-            var key = NormalizePath(node.Path);
-            if (_folderNodesByPath.TryGetValue(key, out var existing) && ReferenceEquals(existing, node))
-                _folderNodesByPath.Remove(key);
-        }
-        if (_indexedChildPathsByParent.Remove(node, out var childPaths))
-        {
-            foreach (var childPath in childPaths)
-                RemoveIndexedPathAndLoadedDescendants(childPath);
-        }
-        foreach (var child in node.Children)
-        {
-            if (!FolderTreeNode.IsPlaceholderNode(child))
-                RemoveFolderSubtreeFromIndex(child);
-        }
-    }
-
-    private void RemoveIndexedPathAndLoadedDescendants(string normalizedPath)
-    {
-        if (_folderNodesByPath.Remove(normalizedPath, out var removedNode))
-            RemoveFolderSubtreeFromIndex(removedNode);
-    }
-
-    // ==================== Image Display ====================
+    // ==================== Image Display & Paging ====================
     [ObservableProperty] private ObservableCollection<ImageViewItem> _images = new();
     [ObservableProperty] private string _currentFolder = string.Empty;
 
-    // ==================== Paging ====================
     private List<string> _allFiles = new();
     private int _fileListMutationVersion;
     private FileSortSnapshot? _fileSortSnapshot;
@@ -339,20 +168,10 @@ public partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty] private ObservableCollection<int> _pageNumbers = new();
     [ObservableProperty] private ImageDisplayMode _displayMode = ImageDisplayMode.Paged;
 
-    /// <summary>
-    /// Continuous mode remains disabled until it can create only a bounded
-    /// viewport window of controls and thumbnail requests.
-    /// </summary>
     public bool IsContinuousDisplayAvailable => true;
     public bool IsPagedDisplay => DisplayMode == ImageDisplayMode.Paged;
-
-    /// <summary>Published display snapshot, shared by paging and selection.</summary>
     public List<string> ActiveFileList => _displayFilteredFiles;
 
-    // Continuous display keeps a complete lightweight geometry snapshot, but it
-    // must never turn that snapshot into a full set of view items or thumbnails.
-    // The UI integration will request this explicitly once its virtualizing panel
-    // is ready.
     private readonly ContinuousDisplayGeometryBuilder _continuousDisplayGeometryBuilder = new();
     private CancellationTokenSource? _continuousDisplayGeometryCts;
     private CancellationTokenSource? _continuousDimensionRepairCts;
@@ -368,16 +187,10 @@ public partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty] private ContinuousImageItemSource? _continuousImageItemSource;
     [ObservableProperty] private bool _isContinuousGeometryBuilding;
 
-    /// <summary>
-    /// Builds a frozen, complete geometry snapshot for a future virtualized
-    /// continuous display. It intentionally does not create thumbnail work or
-    /// materialize all <see cref="ImageViewItem"/> instances.
-    /// </summary>
     // ==================== Thumbnail Zoom ====================
     [ObservableProperty] private double _thumbnailBaseWidth = 160.0;
     [ObservableProperty] private double _zoomTick = 1;
 
-    /// <summary>Fixed height for grid mode thumbnails (NaN for waterfall = auto)</summary>
     public double GridThumbnailHeight =>
         WaterfallMode == "None"
             ? ThumbnailBaseWidth / Math.Max(0.01, AppSettings.ThumbnailAspectRatio)
@@ -385,7 +198,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public bool ShowAnyThumbnailText => ShowFileName || ShowTags || ShowOrientation;
 
-    // ==================== Filters ====================
+    // ==================== Filters & Status ====================
     [ObservableProperty] private string _tagSearchText = string.Empty;
     [ObservableProperty] private string _currentTagFilter = string.Empty;
     [ObservableProperty] private ObservableCollection<TagCount> _tagSearchSuggestions = new();
@@ -406,51 +219,33 @@ public partial class MainWindowViewModel : ViewModelBase
     private bool _suppressCoTagFilterChange;
     private bool _suppressTagSearchTextChange;
 
-    // ==================== Status ====================
     [ObservableProperty] private string _statusText = "就绪";
     [ObservableProperty] private string _backgroundStatusText = string.Empty;
     [ObservableProperty] private string _loadedInfoText = string.Empty;
-
-    [ObservableProperty] private bool _isAutoTagRunning;
-    [ObservableProperty] private bool _isArtistMatchRunning;
-
-    [RelayCommand]
-    private async Task StopAutoTag()
-    {
-        StatusText = "正在停止自动打标...";
-        if (_autoTagOrchestrator != null)
-        {
-            await _autoTagOrchestrator.CancelAsync();
-        }
-    }
-
-    [RelayCommand]
-    private void StopArtistMatch()
-    {
-        StatusText = "正在停止 Kaloscope 画师识别…";
-        CancelArtistMatch();
-    }
     [ObservableProperty] private bool _isShowingSearchResult;
 
     public bool IsSuggestionCoTagMode =>
         _tagSuggestionMode is TagSuggestionMode.FocusCoTags or TagSuggestionMode.SearchResultCoTags;
 
     public int GetCoTagState(string tagName) => _tagSearch.GetCoTagState(tagName);
-
     public string SearchBoxBorderColor => _tagSearch.SearchBoxBorderColor(TagSearchText);
 
-    // ==================== Page Manager ====================
+    // ==================== Core Collaborators & Sub-Workspaces ====================
     private readonly PageManager _pageManager;
     private readonly ITagSearchEngine _tagSearch;
-    private readonly CommunityToolkit.Mvvm.Messaging.IMessenger _messenger;
+    private readonly IMessenger _messenger;
     private readonly IHashService? _hashService;
     private readonly ImageManager.Core.Services.IDispatcher _dispatcher;
+    private readonly IVideoService? _videoService;
+    private readonly RecognitionTagSyncService _recognitionTagSync;
 
-    // ==================== Cache ====================
+    public AiWorkspaceDialogFactory AiWorkspace { get; }
+    public BackgroundTaskCenterViewModel BackgroundTasks { get; }
+    public MediaFileTransferCoordinator MediaTransfers { get; }
+    public ImageTagCatalogCoordinator TagCatalog { get; }
+
+    // ==================== Cache & Selection ====================
     private readonly ConcurrentDictionary<string, string> _phashCache = new(StringComparer.OrdinalIgnoreCase);
-
-    private Dictionary<string, List<string>> _tagCacheByPath = new(StringComparer.OrdinalIgnoreCase);
-    private readonly object _tagCacheLock = new();
     private Dictionary<string, ImageMeta> _metaCache = new(StringComparer.OrdinalIgnoreCase);
     [ObservableProperty] private ImageSortOrder _currentSortOrder = ImageSortOrder.FileNameAsc;
     [ObservableProperty] private ImageSortScope _currentSortScope = ImageSortScope.FolderGrouped;
@@ -470,11 +265,8 @@ public partial class MainWindowViewModel : ViewModelBase
     private int _resultNavigationVersion;
     private HashSet<string>? _pendingSelectionRestorePaths;
     private readonly HashSet<string> _selectedFilePaths = new(StringComparer.OrdinalIgnoreCase);
+    private TaskCompletionSource<bool>? _imagesUpdatedTcs;
 
-    /// <summary>
-    /// Canonical selection state for both paged and continuous display. UI items
-    /// are projections of these paths and may be recycled at any time.
-    /// </summary>
     public IReadOnlyCollection<string> SelectedFilePaths => _selectedFilePaths;
 
     public bool IsFileSelected(string? filePath) =>
@@ -482,7 +274,6 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public void ReplaceSelectedFiles(IEnumerable<string> filePaths)
     {
-        // Callers may pass SelectedFilePaths itself or a lazy projection of it.
         var paths = filePaths.Where(path => !string.IsNullOrWhiteSpace(path)).ToArray();
         _selectedFilePaths.Clear();
         foreach (var filePath in paths)
@@ -493,12 +284,9 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public void SetFileSelected(string filePath, bool selected)
     {
-        if (string.IsNullOrWhiteSpace(filePath))
-            return;
-        if (selected)
-            _selectedFilePaths.Add(filePath);
-        else
-            _selectedFilePaths.Remove(filePath);
+        if (string.IsNullOrWhiteSpace(filePath)) return;
+        if (selected) _selectedFilePaths.Add(filePath);
+        else _selectedFilePaths.Remove(filePath);
         ApplySelectionToRealizedItems();
         if (selected) _preferredDetailFilePath = filePath;
         QueueDetailsSelectionRefresh();
@@ -512,46 +300,9 @@ public partial class MainWindowViewModel : ViewModelBase
         foreach (var item in Images)
             item.IsSelected = IsFileSelected(item.FilePath);
         if (ContinuousImageItemSource is not null)
-        {
             foreach (var item in ContinuousImageItemSource.GetAllCachedItems())
                 item.IsSelected = IsFileSelected(item.FilePath);
-        }
     }
-
-    // 用于精确等待 Images 集合更新完成的信号
-    private TaskCompletionSource<bool>? _imagesUpdatedTcs;
-
-    private readonly IArtistEmbeddingStore _artistStore;
-    private readonly IChineseTagLibrary _chineseLib;
-    private readonly ICharacterEmbeddingStore _characterStore;
-    private bool _characterStoreLoadAttempted;
-
-    private readonly ICharacterMatchingService? _characterMatchingService;
-    private readonly IArtistMatchingService? _artistMatchingService;
-    private readonly IKaloscopeArtistService? _kaloscopeArtistService;
-    private readonly IRecognitionLibraryRepository? _recognitionLibraryRepo;
-    private readonly IImageEmbeddingRepository? _imageEmbeddingRepo;
-    private readonly IMediaMoveService? _mediaMoveService;
-    private readonly IMediaThumbnailPrewarmService? _mediaThumbnailPrewarmService;
-    private readonly IVideoOriginalFrameCacheService? _videoOriginalFrameCacheService;
-    private readonly IAutoTagOrchestrator? _autoTagOrchestrator;
-    private readonly ILibraryBuilderService? _libraryBuilderService;
-    private readonly IAiRecommendService? _aiRecommendService;
-    private readonly ITagMappingRepository? _tagMappingRepo;
-    private readonly IVectorIndexService? _vectorIndexService;
-    private readonly IChineseClipService? _chineseClipService;
-    private readonly IVideoService? _videoService;
-    private readonly object _backgroundTasksLock = new();
-    private CancellationTokenSource? _characterMatchCts;
-    private long _characterMatchOpId;
-    private CancellationTokenSource? _artistMatchCts;
-    private Task? _activeArtistMatchTask;
-    private long _artistMatchOpId;
-    private volatile bool _isShuttingDown;
-    private CancellationTokenSource? _mediaMoveCts;
-    private CancellationTokenSource? _mediaCopyCts;
-    private CancellationTokenSource? _mediaDeleteCts;
-    private CancellationTokenSource? _duplicateDetectCts;
 
     public MainWindowViewModel(
         ISettingsRepository settingsRepo,
@@ -567,18 +318,9 @@ public partial class MainWindowViewModel : ViewModelBase
         IArtistEmbeddingStore artistStore,
         IChineseTagLibrary chineseLib,
         ICharacterEmbeddingStore characterStore,
-        CommunityToolkit.Mvvm.Messaging.IMessenger messenger,
+        IMessenger messenger,
         ImageManager.Core.Services.IDispatcher dispatcher,
-        ICharacterMatchingService? characterMatchingService = null,
         IMediaMoveService? mediaMoveService = null,
-        IMediaThumbnailPrewarmService? mediaThumbnailPrewarmService = null,
-        IVideoOriginalFrameCacheService? videoOriginalFrameCacheService = null,
-        IAutoTagOrchestrator? autoTagOrchestrator = null,
-        ILibraryBuilderService? libraryBuilderService = null,
-        IAiRecommendService? aiRecommendService = null,
-        ITagMappingRepository? tagMappingRepo = null,
-        IVectorIndexService? vectorIndexService = null,
-        IChineseClipService? chineseClipService = null,
         IVideoService? videoService = null,
         IHashService? hashService = null,
         IFolderDetailsService? folderDetailsService = null,
@@ -586,53 +328,91 @@ public partial class MainWindowViewModel : ViewModelBase
         IVirtualFolderRepository? virtualFolderRepository = null,
         IMediaRelinkService? mediaRelinkService = null,
         IFolderTreeCacheService? folderTreeCacheService = null,
-        IArtistMatchingService? artistMatchingService = null,
-        IKaloscopeArtistService? kaloscopeArtistService = null,
-        IRecognitionLibraryRepository? recognitionLibraryRepository = null,
-        IImageEmbeddingRepository? imageEmbeddingRepository = null,
-        IArtistTagSuppressionRepository? artistTagSuppressionRepo = null)
+        AiWorkspaceDialogFactory? aiWorkspace = null,
+        BackgroundTaskCenterViewModel? backgroundTasks = null)
     {
         _settingsRepo = settingsRepo;
         _folderRepo = folderRepo;
         _metaRepo = metaRepo;
-        _tagRepo = tagRepo;
-        _characterTagSuppressionRepo = characterTagSuppressionRepo;
-        _artistTagSuppressionRepo = artistTagSuppressionRepo;
         _similarService = similarService;
         _regionSearchService = regionSearchService;
         VirtualFolderRepository = virtualFolderRepository;
         MediaRelinkService = mediaRelinkService;
-        _duplicateService = duplicateService;
         _thumbCache = thumbCache;
         _pageManager = pageManager;
         _pageManager.ConfigureSourceAvailability(PopulateMediaIdentity, RememberMediaAvailability);
         _tagSearch = tagSearch;
-        _artistStore = artistStore;
-        _chineseLib = chineseLib;
-        _characterStore = characterStore;
         _messenger = messenger;
         _dispatcher = dispatcher;
         _folderDetailsService = folderDetailsService;
-        DetailsPane = new DetailPaneViewModel(new DetailPaneDataLoader(_metaRepo, _thumbCache, folderDetailsService), dispatcher,
-            source => !_pageManager.UseViewportLoading || _pageManager.IsViewportThumbnailPending(source));
-        DetailsPane.ConfigureRatingEditor(CreateSingleRatingEditor);
-        _characterMatchingService = characterMatchingService;
-        _artistMatchingService = artistMatchingService;
-        _kaloscopeArtistService = kaloscopeArtistService;
-        _recognitionLibraryRepo = recognitionLibraryRepository;
-        _imageEmbeddingRepo = imageEmbeddingRepository;
-        _mediaMoveService = mediaMoveService;
-        _mediaThumbnailPrewarmService = mediaThumbnailPrewarmService;
-        _videoOriginalFrameCacheService = videoOriginalFrameCacheService;
-        _autoTagOrchestrator = autoTagOrchestrator;
-        _libraryBuilderService = libraryBuilderService;
-        _aiRecommendService = aiRecommendService;
-        _tagMappingRepo = tagMappingRepo;
-        _vectorIndexService = vectorIndexService;
-        _chineseClipService = chineseClipService;
         _videoService = videoService;
         _hashService = hashService;
         _folderTreeCache = folderTreeCacheService;
+
+        DetailsPane = new DetailPaneViewModel(new DetailPaneDataLoader(_metaRepo, _thumbCache, folderDetailsService), dispatcher,
+            source => !_pageManager.UseViewportLoading || _pageManager.IsViewportThumbnailPending(source));
+        DetailsPane.ConfigureRatingEditor(CreateSingleRatingEditor);
+
+        AiWorkspace = aiWorkspace ?? new AiWorkspaceDialogFactory(artistStore, characterStore, thumbCache);
+        _recognitionTagSync = new RecognitionTagSyncService(
+            characterTagSuppressionRepo,
+            AiWorkspace.ArtistTagSuppressionRepository,
+            artistStore,
+            chineseLib,
+            characterStore,
+            thumbCache);
+        TagCatalog = new ImageTagCatalogCoordinator(
+            metaRepo: _metaRepo,
+            tagRepo: tagRepo,
+            tagSearch: _tagSearch,
+            dispatcher: _dispatcher,
+            recognitionSync: _recognitionTagSync,
+            getDisplayedImages: () => Images,
+            getContinuousCachedItems: () => ContinuousImageItemSource?.GetAllCachedItems() ?? [],
+            getMaterializedThumbnailItems: GetMaterializedThumbnailItems,
+            getActiveDetailFilePath: () => !DetailsPane.IsFolder ? DetailsPane.CurrentPath : null,
+            refreshDetailsForFiles: paths => RefreshDetailsForFiles(paths),
+            refreshTypedSuggestionsIfFocusedAsync: () =>
+            {
+                if (_isTagSearchInputFocused &&
+                    _tagSuggestionMode == TagSuggestionMode.TypedSuggestions &&
+                    !string.IsNullOrWhiteSpace(TagSearchText))
+                {
+                    return _dispatcher.InvokeAsync(() => UpdateTagSuggestions(TagSearchText));
+                }
+                return Task.CompletedTask;
+            },
+            invalidateCoTagSuggestionCache: InvalidateCoTagSuggestionCache);
+        MediaTransfers = new MediaFileTransferCoordinator(
+            mediaMoveService: mediaMoveService,
+            metaRepo: _metaRepo,
+            thumbCache: _thumbCache,
+            folderDetailsService: _folderDetailsService,
+            pageManager: _pageManager,
+            getCurrentFolder: () => CurrentFolder,
+            getShowAllSubfolders: () => ShowAllSubfolders,
+            getIsShowingSearchResult: () => IsShowingSearchResult,
+            getIsVirtualLocation: () => IsVirtualLocation,
+            setStatusText: text => StatusText = text,
+            suppressDeletedEvent: SuppressDeletedEvent,
+            restoreDeletedEvent: RestoreDeletedEvent,
+            removeFilesFromViewAsync: RemoveFilesFromViewAsync,
+            refreshVirtualLocationAsync: () => RefreshVirtualLocationAsync(preserveState: true),
+            refreshCurrentFolderFromDiskAsync: RefreshCurrentFolderFromDiskAsync,
+            loadFolderPreserveCoverAsync: folder => LoadFolderAsync(folder, preserveCoverSelection: true),
+            handleLocalFolderMovedAsync: (src, dst) => HandleLocalFolderMovedAsync(src, dst),
+            refreshTagsAfterExternalWriteAsync: files => RefreshTagsAfterExternalWriteAsync(files));
+        BackgroundTasks = backgroundTasks ?? new BackgroundTaskCenterViewModel(duplicateService, messenger, dispatcher);
+        BackgroundTasks.AttachHost(
+            getAppSettings: () => AppSettings,
+            getCurrentFolder: () => CurrentFolder,
+            getAllFiles: () => _allFiles,
+            getThumbnailDecodeWidth: () => _pageManager.ThumbnailDecodeWidth,
+            setStatusText: text => StatusText = text,
+            setBackgroundStatusText: text => BackgroundStatusText = text,
+            refreshTagsAfterWriteAsync: RefreshTagsAfterExternalWriteAsync,
+            reloadCurrentFolderAfterDuplicatesAsync: () => LoadFolderAsync(CurrentFolder, preserveCoverSelection: true));
+
         _flattenedFolderTreeSource = new FlattenedTreeSource<FolderTreeNode>(
             node => node.Children,
             node => node.IsExpanded,
@@ -646,7 +426,8 @@ public partial class MainWindowViewModel : ViewModelBase
             (node, depth) => node.Depth = depth,
             node => node.IsPlaceholder,
             EnsureVirtualNodeChildrenSafe);
-        AttachFolderTree(_folderTree);
+        _folderTreeIndex = new FolderTreeIndex(_folderTreeCache, _flattenedFolderTreeSource);
+        _folderTreeIndex.Attach(_folderTree);
         _flattenedVirtualFolderTreeSource.SetRoots(VirtualFolderTree);
 
         _pageManager.PageChanged += args =>
@@ -661,13 +442,10 @@ public partial class MainWindowViewModel : ViewModelBase
             _isNavigating = false;
             LoadedInfoText = args.LoadedInfoText;
             RememberVirtualPage(args.PageIndex);
-
-            // 发送 Images 更新完成信号
             _imagesUpdatedTcs?.TrySetResult(true);
         };
         _pageManager.ThumbnailRefreshRequested += RefreshContinuousViewportThumbnailsAfterZoom;
 
-        // Tag search completed
         messenger.Register<MainWindowViewModel, ImageManager.Core.Messages.TagSearchCompletedMessage>(this, (r, msg) =>
         {
             void PublishSearchCompletion()
@@ -689,8 +467,6 @@ public partial class MainWindowViewModel : ViewModelBase
 
                 _ = ApplyTagSearchDisplayAsync();
 
-                // The result list is already available. Co-tag aggregation is the
-                // expensive secondary query and must never run on the UI thread.
                 if (_tagSuggestionMode == TagSuggestionMode.SearchResultCoTags)
                     _ = _tagSearch.RefreshCurrentCoTagSuggestionsAsync();
             }
@@ -698,7 +474,6 @@ public partial class MainWindowViewModel : ViewModelBase
             else _dispatcher.Post(PublishSearchCompletion);
         });
 
-        // Suggestions changed
         messenger.Register<MainWindowViewModel, ImageManager.Core.Messages.TagSearchSuggestionsChangedMessage>(this, (r, msg) =>
         {
             _dispatcher.Post(() =>
@@ -724,13 +499,11 @@ public partial class MainWindowViewModel : ViewModelBase
             });
         });
 
-        // Co-tag cycled
         messenger.Register<MainWindowViewModel, ImageManager.Core.Messages.CoTagCycledMessage>(this, (r, msg) =>
         {
             OnPropertyChanged(nameof(SearchBoxBorderColor));
         });
 
-        // Co-tag mode exited
         messenger.Register<MainWindowViewModel, ImageManager.Core.Messages.CoTagModeExitedMessage>(this, (r, msg) =>
         {
             SetCoTagFilterTextWithoutRefresh(string.Empty);
@@ -747,41 +520,29 @@ public partial class MainWindowViewModel : ViewModelBase
     public async Task InitializeAsync()
     {
         AppSettings = await _settingsRepo.LoadAsync();
-
         _pageManager.InitializeDecodeWidth(0);
         AppSettings.ImagesPerPage = ImagePaging.Clamp(AppSettings.ImagesPerPage);
         _pageManager.PageSize = AppSettings.ImagesPerPage;
 
-        // The startup selection owns all cache services and the database.
-        // A setting from the destination's existing database must not switch
-        // thumbnails back to a different drive after startup.
         var diskCacheNeedsSync = !string.Equals(AppSettings.DiskCacheDirectory,
             App.CacheDirectoryPath, StringComparison.OrdinalIgnoreCase);
-
         if (diskCacheNeedsSync)
         {
             AppSettings.DiskCacheDirectory = App.CacheDirectoryPath;
-            try
-            {
-                await _settingsRepo.SaveAsync(AppSettings);
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn($"修复缓存目录设置失败: {ex.Message}");
-            }
+            try { await _settingsRepo.SaveAsync(AppSettings); }
+            catch (Exception ex) { AppLogger.Warn($"修复缓存目录设置失败: {ex.Message}"); }
         }
         _thumbCache.CacheDirectory = AppSettings.DiskCacheDirectory;
 
         var folders = await _folderRepo.GetAllAsync();
-        var nodes = folders.Where(f => !f.IsArchived).Select(CreateRootFolderTreeNode).ToList();
+        var nodes = folders.Where(f => !f.IsArchived).Select(_folderTreeIndex.CreateRootNode).ToList();
         await Task.WhenAll(nodes.Select(n => n.EnsureExpanderVisibleAsync()));
         FolderTree = new ObservableCollection<FolderTreeNode>(nodes);
 
         SyncUISettingsFromAppData();
         await RefreshVirtualFolderTreeAsync();
 
-        // Clean orphan thumbnails from externally-deleted files
-        RunBackgroundSafe("initial-orphan-cleanup", CancellationToken.None, async token =>
+        RunBackgroundSafe("initial-orphan-cleanup", CancellationToken.None, async _ =>
         {
             var orphanFolders = await _metaRepo.UnlinkOrphanFolderIdsAsync();
             if (orphanFolders > 0)
@@ -792,7 +553,6 @@ public partial class MainWindowViewModel : ViewModelBase
                 _thumbCache.InvalidateThumbnail(m.FilePath);
         });
 
-        // Defer tag count refresh — not needed for initial display
         _ = RefreshTagCountsAsync();
 
         var virtualStartup = string.Equals(AppSettings.LastLocationKind, nameof(BrowseLocationKind.Virtual),
@@ -836,7 +596,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public void ShutdownBackgroundWork()
     {
-        _isShuttingDown = true;
+        BackgroundTasks.MarkShuttingDown();
         CancelFolderCardWork();
         ResetFolderCovers();
         _ = FlushFolderTreeCacheAsync();
@@ -858,12 +618,10 @@ public partial class MainWindowViewModel : ViewModelBase
         _tagSearch.Dispose();
     }
 
-    private bool IsFolderViewRequestCurrent(int requestVersion, string folderPath, bool showAllSubfolders)
-    {
-        return Volatile.Read(ref _folderViewRequestVersion) == requestVersion
-            && string.Equals(CurrentFolder, folderPath, StringComparison.OrdinalIgnoreCase)
-            && ShowAllSubfolders == showAllSubfolders;
-    }
+    private bool IsFolderViewRequestCurrent(int requestVersion, string folderPath, bool showAllSubfolders) =>
+        Volatile.Read(ref _folderViewRequestVersion) == requestVersion
+        && string.Equals(CurrentFolder, folderPath, StringComparison.OrdinalIgnoreCase)
+        && ShowAllSubfolders == showAllSubfolders;
 
     private async Task SortFilesAsync(
         List<string> files,
@@ -919,7 +677,6 @@ public partial class MainWindowViewModel : ViewModelBase
             var snapshot = await BuildFileSortSnapshotAsync(
                 files,
                 showAllSubfolders,
-                // Preparing a shortcut precedes both the empty shell and final file list publications.
                 Volatile.Read(ref _fileListMutationVersion) + (destination is null ? 1 : 2),
                 useFolderQuery: true,
                 cancellationToken, mediaScope, destination).ConfigureAwait(false);
@@ -933,95 +690,63 @@ public partial class MainWindowViewModel : ViewModelBase
         }
     }
 
-    // ==================== Settings ====================
-
-    public async Task SaveSettingsAsync()
-    {
-        await Task.Run(() => _settingsRepo.SaveAsync(AppSettings));
-    }
-
-    public AiRecommendViewModel CreateAiRecommendViewModel()
-    {
-        return new AiRecommendViewModel(
-            _aiRecommendService ?? throw new InvalidOperationException("IAiRecommendService is not registered."),
-            _tagMappingRepo ?? throw new InvalidOperationException("ITagMappingRepository is not registered."));
-    }
-
-    public VectorIndexViewModel CreateVectorIndexViewModel()
-    {
-        return new VectorIndexViewModel(
-            _vectorIndexService ?? throw new InvalidOperationException("IVectorIndexService is not registered."),
-            _chineseClipService ?? throw new InvalidOperationException("IChineseClipService is not registered."));
-    }
-
-    public bool HasLegacyArtistStoreDimensionMismatch => _artistStore.IsLegacyDimensionMismatch;
-    public int LoadedArtistStoreDimension => _artistStore.LoadedEmbeddingDim;
-
-    public void ReleaseKaloscopeSession()
-    {
-        _kaloscopeArtistService?.ReleaseSession();
-        StatusText = "已释放 Kaloscope 3.0 显存会话";
-    }
-
-    public IRecognitionLibraryRepository? RecognitionLibraryRepository => _recognitionLibraryRepo;
-
-    public async Task EnsureRecognitionStoreSyncedAsync(
-        LibraryBuildTarget target,
-        CancellationToken ct = default)
-    {
-        if (target == LibraryBuildTarget.Character)
-            EnsureCharacterStoreLoaded();
-
-        await CustomLibraryManagerViewModel.SyncStoreEntriesAsync(
-            _recognitionLibraryRepo,
-            target,
-            _artistStore,
-            _characterStore,
-            ct);
-    }
+    public Task SaveSettingsAsync() => Task.Run(() => _settingsRepo.SaveAsync(AppSettings));
 
     public async Task JumpToTagSearchAsync(string tagName)
     {
-        if (string.IsNullOrWhiteSpace(tagName))
-            return;
-
+        if (string.IsNullOrWhiteSpace(tagName)) return;
         TagSearchText = tagName.Trim();
         await SearchByTagCommand.ExecuteAsync(null);
     }
 
-    public ArtistDbBuilderViewModel CreateArtistDbBuilderViewModel(LibraryBuildTarget target)
+    internal void EnsureCharacterStoreLoaded() => _recognitionTagSync.EnsureCharacterStoreLoaded();
+
+    // ==================== Sub-Workspace Forwarders ====================
+    [RelayCommand]
+    public Task DetectDuplicatesAsync(string targetDir, CancellationToken ct = default) =>
+        BackgroundTasks.DetectDuplicatesAsync(targetDir, ct);
+
+    public void CancelActiveBackgroundTasks()
     {
-        return new ArtistDbBuilderViewModel(
-            _libraryBuilderService,
-            _artistStore,
-            _kaloscopeArtistService,
-            () => AppSettings.KaloscopeBatchSize,
-            () => AppSettings.KaloscopeGpuMemLimitMb,
-            () => AppSettings.KaloscopeAutoReleaseSessionOnIdle)
-        {
-            Target = target
-        };
+        SuspendRegionSearch();
+        BackgroundTasks.CancelAll();
+        MediaTransfers.CancelAll();
     }
 
-    public CustomLibraryManagerViewModel CreateCustomLibraryManagerViewModel(LibraryBuildTarget initialTab)
-    {
-        return new CustomLibraryManagerViewModel(
-            recognitionLibraryRepo: _recognitionLibraryRepo,
-            libraryBuilderService: _libraryBuilderService,
-            artistStore: _artistStore,
-            characterStore: _characterStore,
-            embeddingRepo: _imageEmbeddingRepo,
-            kaloscopeArtistService: _kaloscopeArtistService,
-            thumbCache: _thumbCache,
-            appSettings: AppSettings,
-            saveSettingsAsync: SaveSettingsAsync,
-            runGlobalRematchAsync: (target, ct) => target == LibraryBuildTarget.Artist
-                ? RunArtistMatchAsync(null, ArtistMatchComputeMode.RematchCachedOnly, recursive: true, ct)
-                : RunCharacterMatchAsync(null, ct),
-            onRenameLibraryTagAsync: RenameTagAsync,
-            onJumpToTagSearchAsync: JumpToTagSearchAsync,
-            onTagsMutatedAsync: () => RefreshTagsAfterExternalWriteAsync(Array.Empty<string>()),
-            artistTagSuppressionRepo: _artistTagSuppressionRepo,
-            initialTab: initialTab);
-    }
+    public static string FormatMoveBatchResult(MediaMoveBatchResult result, string targetDir) =>
+        MediaMoveResultFormatter.Format(result, targetDir);
+
+    public Task MoveFilesAsync(IReadOnlyList<string> filePaths, string targetDir, CancellationToken ct = default) =>
+        MediaTransfers.MoveFilesAsync(filePaths, targetDir, ct);
+
+    public Task<MediaMoveItemResult> MoveDirectoryAsync(string sourceDir, string targetParentDir, CancellationToken ct = default) =>
+        MediaTransfers.MoveDirectoryAsync(sourceDir, targetParentDir, ct);
+
+    public Task CopyFilesAsync(IReadOnlyList<string> filePaths, string targetDir, CancellationToken ct = default) =>
+        MediaTransfers.CopyFilesAsync(filePaths, targetDir, ct);
+
+    public Task DeleteFilesAsync(IEnumerable<string> filePaths, CancellationToken ct = default) =>
+        MediaTransfers.DeleteFilesAsync(filePaths, ct);
+
+    public void InvalidatePageCache() => _pageManager.InvalidateCache();
+    public Task<RenameResult> RenameTagAsync(string oldName, string newName) => TagCatalog.RenameTagAsync(oldName, newName);
+    public Task MergeTagsAsync(string oldName, string newName) => TagCatalog.MergeTagsAsync(oldName, newName);
+    public Task RefreshTagCountsAsync(bool forceRefresh = false) => TagCatalog.RefreshTagCountsAsync(forceRefresh);
+    public Task RefreshTagsAfterExternalWriteAsync(IEnumerable<string> affectedPaths, bool refreshCounts = true) =>
+        TagCatalog.RefreshTagsAfterExternalWriteAsync(affectedPaths, refreshCounts);
+    public List<TagCount> GetAllTagCounts() => TagCatalog.GetAllTagCounts();
+    public List<TagCount> GetAllTagCountsSnapshot() => TagCatalog.GetAllTagCountsSnapshot();
+    public Task DeleteTagFromAllImagesAsync(string tagName) => TagCatalog.DeleteTagFromAllImagesAsync(tagName);
+    public Task RefreshImageTagsAsync(string filePath) => TagCatalog.RefreshImageTagsAsync(filePath);
+    public Task SetImageTagsAsync(string filePath, List<string> tags) => TagCatalog.SetImageTagsAsync(filePath, tags);
+    public Task AddTagToImageAsync(string filePath, string tag) => TagCatalog.AddTagToImageAsync(filePath, tag);
+    public Task RemoveTagFromImageAsync(string filePath, string tag) => TagCatalog.RemoveTagFromImageAsync(filePath, tag);
+    public Task AddTagToImagesBatchAsync(List<string> filePaths, string tag) => TagCatalog.AddTagToImagesBatchAsync(filePaths, tag);
+    public Task RemoveTagFromImagesBatchAsync(List<string> filePaths, string tag) => TagCatalog.RemoveTagFromImagesBatchAsync(filePaths, tag);
+    public Task ClearTagsFromImagesBatchAsync(List<string> filePaths) => TagCatalog.ClearTagsFromImagesBatchAsync(filePaths);
+    public List<string> GetTagsForFile(string filePath) => TagCatalog.GetTagsForFile(filePath);
+    public Task PreloadTagsForFilesAsync(List<string> paths) => TagCatalog.PreloadTagsForFilesAsync(paths);
+    public void ClearTagCacheForPath(string filePath) => TagCatalog.ClearTagCacheForPath(filePath);
+    public Task<List<string>> GetTagsForFileAsync(string filePath) => TagCatalog.GetTagsForFileAsync(filePath);
+    public Task<Dictionary<string, List<string>>> EnsureTagsLoadedAsync(List<string> filePaths) => TagCatalog.EnsureTagsLoadedAsync(filePaths);
 }
