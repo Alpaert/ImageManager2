@@ -22,202 +22,38 @@ public partial class MainWindowViewModel
     // ==================== Folder Commands ====================
 
     [RelayCommand]
-    private async Task AddFolderAsync(string folderPath)
-    {
-        if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath)) return;
-
-        await _folderRepo.AddAsync(folderPath);
-        var info = await _folderRepo.GetByPathAsync(folderPath);
-        if (info != null && FolderTree.All(f => !string.Equals(f.Path, folderPath, StringComparison.OrdinalIgnoreCase)))
-        {
-            var node = _folderTreeIndex.CreateRootNode(info);
-            await node.EnsureExpanderVisibleAsync();
-            FolderTree.Add(node);
-        }
-
-        await SaveSettingsAsync();
-    }
+    private Task AddFolderAsync(string folderPath) =>
+        _folderSidebar.AddFolderAsync(folderPath);
 
     [RelayCommand]
-    private async Task RemoveFolderAsync()
-    {
-        var folder = SelectedFolderNode;
-        if (folder == null) return;
-
-        if (folder.DbId > 0 || !string.IsNullOrEmpty(folder.Path))
-        {
-            try
-            {
-                if (folder.DbId > 0)
-                {
-                    var unlinked = await _metaRepo.UnlinkFolderIdAsync(folder.DbId);
-                    AppLogger.Info($"RemoveFolder unlink folderId={folder.DbId} path={folder.Path} count={unlinked}");
-                }
-
-                var metas = await _metaRepo.GetByFolderAsync(folder.Path);
-                await Task.Run(() =>
-                {
-                    foreach (var meta in metas) _thumbCache.InvalidateThumbnail(meta.FilePath);
-                });
-            }
-            catch { }
-        }
-
-        if (_folderTreeCache != null && !string.IsNullOrWhiteSpace(folder.Path))
-            await _folderTreeCache.InvalidateAsync(folder.Path, includeDescendants: true);
-        await _folderRepo.RemoveAsync(folder.Path);
-        FolderTree.Remove(folder);
-        await SaveSettingsAsync();
-    }
+    private Task RemoveFolderAsync() =>
+        _folderSidebar.RemoveFolderAsync();
 
     [RelayCommand]
-    private async Task ArchiveFolderAsync()
-    {
-        var folder = SelectedFolderNode;
-        if (folder == null || folder.DbId <= 0) return;
+    private Task ArchiveFolderAsync() =>
+        _folderSidebar.ArchiveFolderAsync();
 
-        await _folderRepo.SetArchivedAsync(folder.DbId, true);
-        if (_folderTreeCache != null && !string.IsNullOrWhiteSpace(folder.Path))
-            await _folderTreeCache.InvalidateAsync(folder.Path, includeDescendants: true);
-        if (string.Equals(CurrentFolder, folder.Path, StringComparison.OrdinalIgnoreCase))
-        {
-            BeginFolderViewRequest();
-            BeginFolderWorkScope(string.Empty);
-            StopWatchingCurrentFolder();
-            CurrentFolder = string.Empty;
-            Images.Clear();
-            PublishAllFiles(new());
-            StatusText = "文件夹已归档";
-        }
-
-        FolderTree.Remove(folder);
-        SelectedFolderNode = null;
-        await SaveSettingsAsync();
-    }
-
-    public async Task RefreshFolderTreeAsync()
-    {
-        var folders = await _folderRepo.GetAllAsync();
-        var nodes = folders.Where(f => !f.IsArchived).Select(_folderTreeIndex.CreateRootNode).ToList();
-        await Task.WhenAll(nodes.Select(n => n.EnsureExpanderVisibleAsync()));
-        FolderTree = new ObservableCollection<FolderTreeNode>(nodes);
-    }
+    public Task RefreshFolderTreeAsync() =>
+        _folderSidebar.RefreshFolderTreeAsync();
 
     [RelayCommand]
-    private async Task SelectFolderSuggestion(FolderTreeNode folder)
-    {
-        FolderSearchText = string.Empty;
-        IsFolderSearchPopupOpen = false;
-
-        // 传递 syncSelection: true，让 ExpandAndHighlightFolderAsync 内部处理滚动
-        await ExpandAndHighlightFolderAsync(folder.Path, syncSelection: true);
-
-        if (!Directory.Exists(folder.Path))
-        {
-            StatusText = $"文件夹路径已变更: {folder.Path}";
-            return;
-        }
-
-        _isProgrammaticFolderSelection = true;
-        SelectedFolderNode = folder;
-        await LoadFolderAsync(folder.Path);
-        await SaveSettingsAsync();
-        _isProgrammaticFolderSelection = false;
-
-        // 删除显式滚动调用，避免双重滚动
-        // TreeScrollToNodeRequested?.Invoke(folder);
-    }
+    private Task SelectFolderSuggestion(FolderTreeNode folder) =>
+        _folderSidebar.SelectFolderSuggestionAsync(folder);
 
     internal bool _isProgrammaticFolderSelection;
 
-    public async Task UpdateFolderAliasAsync(string folderPath, string? alias)
-    {
-        await _folderRepo.UpdateAliasAsync(folderPath, alias);
-        var node = FindNodeByPath(folderPath);
-        if (node != null)
-        {
-            node.Alias = alias;
-            node.DisplayName = alias ?? System.IO.Path.GetFileName(folderPath.TrimEnd('\\', '/'));
-            if (string.Equals(NormalizePath(folderPath), NormalizePath(CurrentFolder), StringComparison.OrdinalIgnoreCase))
-                OnPropertyChanged(nameof(WorkspaceTitle));
-        }
-    }
+    public Task UpdateFolderAliasAsync(string folderPath, string? alias) =>
+        _folderSidebar.UpdateFolderAliasAsync(folderPath, alias);
 
     /// <summary>Relocate a folder whose path changed externally. Updates all paths in DB.</summary>
-    public async Task RelocateFolderAsync(long folderId, string newFolderPath)
-    {
-        await _folderRepo.RelocateFolderAsync(folderId, newFolderPath);
-        var node = FindNodeByPath(newFolderPath) ?? FindNodeByDbId(FolderTree, folderId);
-        if (node != null)
-        {
-            if (_folderTreeCache != null && !string.IsNullOrWhiteSpace(node.Path))
-                await _folderTreeCache.InvalidateAsync(node.Path, includeDescendants: true);
-            node.Path = newFolderPath;
-            _folderTreeIndex.Rebuild();
-        }
-    }
-
-    private static FolderTreeNode? FindNodeByDbId(IEnumerable<FolderTreeNode> nodes, long id)
-    {
-        foreach (var n in nodes)
-        {
-            if (n.DbId == id) return n;
-            var found = FindNodeByDbId(n.Children, id);
-            if (found != null) return found;
-        }
-        return null;
-    }
+    public Task RelocateFolderAsync(long folderId, string newFolderPath) =>
+        _folderSidebar.RelocateFolderAsync(folderId, newFolderPath);
 
     /// <summary>Returns true if folder needs relocation (path doesn't exist on disk)</summary>
     public bool NeedsRelocation(FolderTreeNode folder) => folder.DbId > 0 && !Directory.Exists(folder.Path);
 
-    public async Task SelectFolderAsync(FolderTreeNode? folder)
-    {
-        if (folder == null) return;
-
-        if (!Directory.Exists(folder.Path))
-        {
-            if (folder.DbId <= 0)
-            {
-                await SyncParentAfterMissingChildAsync(folder.Path);
-                StatusText = $"文件夹已不存在: {folder.DisplayName}";
-            }
-            else
-            {
-                StatusText = $"文件夹路径已变更: {folder.Path}";
-            }
-            return;
-        }
-
-        SelectedFolderNode = folder;
-        await LoadFolderAsync(folder.Path);
-        await SaveSettingsAsync();
-    }
-
-    private async Task SyncParentAfterMissingChildAsync(string missingChildPath)
-    {
-        var normalized = NormalizePath(missingChildPath);
-        var parentPath = Path.GetDirectoryName(normalized);
-        if (string.IsNullOrWhiteSpace(parentPath)) return;
-        if (_folderTreeCache != null)
-            await _folderTreeCache.InvalidateAsync(normalized, includeDescendants: true);
-
-        var parentNode = FindNodeByPath(parentPath);
-        if (parentNode == null) return;
-        var liveDirs = await Task.Run(() =>
-        {
-            try
-            {
-                return Directory.Exists(parentPath)
-                    ? Directory.EnumerateDirectories(parentPath)
-                        .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
-                        .ToList()
-                    : new List<string>();
-            }
-            catch { return new List<string>(); }
-        });
-        await parentNode.SyncWithDirectoriesAsync(liveDirs);
-    }
+    public Task SelectFolderAsync(FolderTreeNode? folder) =>
+        _folderSidebar.SelectFolderAsync(folder);
 
     // ==================== Folder Loading ====================
 
@@ -339,7 +175,7 @@ public partial class MainWindowViewModel
         _searchRatingFilter = null;
         NotifyDisplayFilterState();
         _pageManager.InvalidateCache();
-        _phashCache.Clear();
+        _hashPrecompute.ClearCache();
         TagCatalog.ClearAllTagCache();
         _metaCache.Clear();
         if (!BackgroundTasks.IsArtistMatchRunning)
@@ -514,181 +350,12 @@ public partial class MainWindowViewModel
         QueueDetailsSelectionRefresh();
     }
 
-    private bool IsPathHighlighted(string normalizedPath) =>
-        FindNodeByPath(normalizedPath)?.IsSearchHighlight == true;
-
-    public async Task<FolderTreeNode?> ExpandAndHighlightFolderAsync(
+    public Task<FolderTreeNode?> ExpandAndHighlightFolderAsync(
         string targetPath,
         bool syncSelection = false,
         bool forceScroll = false,
-        Func<bool>? isCurrent = null)
-    {
-        targetPath = NormalizePath(targetPath);
-        if (isCurrent?.Invoke() == false)
-            return null;
-
-        ClearSearchHighlight();
-
-        // 标准化输入路径
-        targetPath = NormalizePath(targetPath);
-
-        // 1. 构建路径层级列表
-        var parts = new List<string>();
-        var current = targetPath;
-        while (!string.IsNullOrEmpty(current))
-        {
-            parts.Insert(0, current);
-            var parent = Path.GetDirectoryName(current);
-            if (string.IsNullOrEmpty(parent) ||
-                string.Equals(NormalizePath(parent), NormalizePath(current), StringComparison.OrdinalIgnoreCase))
-                break;
-            current = parent;
-        }
-
-        if (parts.Count == 0)
-        {
-            StatusText = "路径解析失败";
-            return null;
-        }
-
-        // 2. 找到路径的根节点（FolderTree 中的顶层节点）
-        FolderTreeNode? rootNode = null;
-        int startIdx = -1;
-
-        // 从开头向后查找，找到第一个存在于 FolderTree 中的节点
-        for (int i = 0; i < parts.Count; i++)
-        {
-            rootNode = FolderTree.FirstOrDefault(n =>
-                string.Equals(
-                    NormalizePath(n.Path),
-                    NormalizePath(parts[i]),
-                    StringComparison.OrdinalIgnoreCase));
-            if (rootNode != null)
-            {
-                startIdx = i;
-                break;
-            }
-        }
-
-        if (rootNode == null || startIdx < 0)
-        {
-            // 调试信息：显示尝试匹配的路径和可用的根节点
-            var availableRoots = string.Join(", ", FolderTree.Select(n => $"[{NormalizePath(n.Path)}]"));
-            var attemptedPaths = string.Join(", ", parts.Select(p => $"[{NormalizePath(p)}]"));
-            StatusText = $"无法找到根节点。尝试: {attemptedPaths}；可用根节点: {availableRoots}";
-            return null;
-        }
-
-        // 3. 从根节点开始，逐层向下展开
-        var currentNode = rootNode;
-
-        for (int i = startIdx + 1; i < parts.Count; i++)
-        {
-            var targetPathAtLevel = parts[i];
-
-            // 3.1 确保当前节点已展开并加载子节点
-            if (!currentNode.IsExpanded)
-            {
-                currentNode.IsExpanded = true;
-                if (currentNode.LoadTask != null)
-                    await currentNode.LoadTask;
-                if (isCurrent?.Invoke() == false)
-                    return null;
-            }
-            else
-            {
-                // 节点已展开，需要确保子节点真的加载完成
-                if (!currentNode.ChildrenLoaded)
-                {
-                    // 子节点未加载，但LoadTask可能为null（节点初始就是展开状态）
-                    if (currentNode.LoadTask == null)
-                    {
-                        // LoadTask为null说明OnIsExpandedChanged未触发，强制重新触发
-                        currentNode.IsExpanded = false;
-                        await Task.Delay(1); // 确保UI处理属性变化
-                        currentNode.IsExpanded = true;
-                    }
-
-                    // 现在LoadTask应该存在了，等待它完成
-                    if (currentNode.LoadTask != null)
-                        await currentNode.LoadTask;
-                }
-                else if (currentNode.LoadTask != null && !currentNode.LoadTask.IsCompleted)
-                {
-                    // 已加载但可能有正在进行的任务
-                    await currentNode.LoadTask;
-                }
-
-                if (isCurrent?.Invoke() == false)
-                    return null;
-            }
-
-            // 3.2 在当前节点的直接子节点中查找下一级路径
-            var nextNode = currentNode.Children.FirstOrDefault(child =>
-                string.Equals(
-                    NormalizePath(child.Path),
-                    NormalizePath(targetPathAtLevel),
-                    StringComparison.OrdinalIgnoreCase));
-
-            if (nextNode == null && Directory.Exists(targetPathAtLevel))
-            {
-                var liveDirs = await Task.Run(() =>
-                {
-                    try
-                    {
-                        return Directory.EnumerateDirectories(currentNode.Path)
-                            .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
-                            .ToList();
-                    }
-                    catch { return new List<string>(); }
-                });
-                if (isCurrent?.Invoke() == false) return null;
-                await currentNode.SyncWithDirectoriesAsync(liveDirs);
-                if (isCurrent?.Invoke() == false) return null;
-                nextNode = currentNode.Children.FirstOrDefault(child =>
-                    string.Equals(
-                        NormalizePath(child.Path),
-                        NormalizePath(targetPathAtLevel),
-                        StringComparison.OrdinalIgnoreCase));
-            }
-
-            if (nextNode == null)
-            {
-                // 找不到子节点，可能是路径不存在或未加载
-                StatusText = $"无法展开到 {Path.GetFileName(targetPathAtLevel)}";
-                return null;
-            }
-
-            currentNode = nextNode;
-        }
-
-        // 4. 到达目标节点，高亮并滚动
-        if (currentNode != null)
-        {
-            currentNode.IsSearchHighlight = true;
-            _folderTreeIndex.MarkHighlight(currentNode);
-
-            if (syncSelection)
-            {
-                _isProgrammaticFolderSelection = true;
-                SelectedFolderNode = currentNode;
-                _isProgrammaticFolderSelection = false;
-            }
-
-            // 滚动条件：
-            // 1. forceScroll=true: 强制滚动（以图搜图切换场景）
-            // 2. syncSelection=true: 需要选中节点，滚动确保可见
-            if (forceScroll || syncSelection)
-            {
-                // The view owns any container-materialization retries. Waiting here
-                // serialized folder navigation behind up to several seconds of UI
-                // delays before media loading could start.
-                await _dispatcher.InvokeAsync(() => TreeScrollToNodeRequested?.Invoke(currentNode));
-            }
-        }
-
-        return currentNode;
-    }
+        Func<bool>? isCurrent = null) =>
+        _folderSidebar.ExpandAndHighlightFolderAsync(targetPath, syncSelection, forceScroll, isCurrent);
 
     public Task RebuildFileListAsync()
     {

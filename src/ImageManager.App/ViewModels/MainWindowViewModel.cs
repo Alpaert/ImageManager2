@@ -9,6 +9,8 @@ using CommunityToolkit.Mvvm.Input;
 using CommunityToolkit.Mvvm.Messaging;
 using ImageManager.App.AutoTag;
 using ImageManager.App.Catalog;
+using ImageManager.App.Gallery;
+using ImageManager.App.Media;
 using ImageManager.App.Models;
 using ImageManager.App.Recognition;
 using ImageManager.App.Search;
@@ -168,16 +170,10 @@ public partial class MainWindowViewModel : ViewModelBase
     public bool IsPagedDisplay => DisplayMode == ImageDisplayMode.Paged;
     public List<string> ActiveFileList => _displayFilteredFiles;
 
-    private readonly ContinuousDisplayGeometryBuilder _continuousDisplayGeometryBuilder = new();
-    private CancellationTokenSource? _continuousDisplayGeometryCts;
-    private CancellationTokenSource? _continuousDimensionRepairCts;
-    private readonly ConcurrentDictionary<string, (int Width, int Height)> _continuousResolvedDimensions =
-        new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? _continuousViewportThumbnailCts;
     private ContinuousImageItemSource? _continuousViewportSource;
     private ImageDisplayRange _continuousVisibleRange;
     private ImageDisplayRange _continuousPrefetchRange;
-    private int _continuousDisplayGeometryVersion;
     [ObservableProperty] private ContinuousDisplayGeometrySnapshot? _continuousDisplayGeometrySnapshot;
     [ObservableProperty] private ImageDisplayGeometryIndex? _continuousDisplayGeometryIndex;
     [ObservableProperty] private ContinuousImageItemSource? _continuousImageItemSource;
@@ -219,12 +215,16 @@ public partial class MainWindowViewModel : ViewModelBase
     private readonly PageManager _pageManager;
     private readonly ITagSearchEngine _tagSearch;
     private readonly IMessenger _messenger;
-    private readonly IHashService? _hashService;
     private readonly ImageManager.Core.Services.IDispatcher _dispatcher;
-    private readonly IVideoService? _videoService;
     private readonly RecognitionTagSyncService _recognitionTagSync;
     private readonly TagSuggestionCoordinator _tagSuggestions;
     private readonly SearchResultNavigator _resultNavigator;
+    private readonly HashPrecomputeCoordinator _hashPrecompute;
+    private readonly FolderWatcherCoordinator _folderWatcher;
+    private readonly FolderCardCountCoordinator _folderCardCounts;
+    private readonly FolderTreeSyncCoordinator _folderTreeSync;
+    private readonly FolderSidebarCoordinator _folderSidebar;
+    private readonly ContinuousDisplayGeometryCoordinator _continuousGeometry;
 
     public AiWorkspaceDialogFactory AiWorkspace { get; }
     public BackgroundTaskCenterViewModel BackgroundTasks { get; }
@@ -233,21 +233,17 @@ public partial class MainWindowViewModel : ViewModelBase
     public SimilarityAndTextSearchCoordinator SearchCoordinator { get; }
 
     // ==================== Cache & Selection ====================
-    private readonly ConcurrentDictionary<string, string> _phashCache = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, ImageMeta> _metaCache = new(StringComparer.OrdinalIgnoreCase);
     [ObservableProperty] private ImageSortOrder _currentSortOrder = ImageSortOrder.FileNameAsc;
     [ObservableProperty] private ImageSortScope _currentSortScope = ImageSortScope.FolderGrouped;
     private int _folderViewRequestVersion;
     private int _sortRequestVersion;
     private CancellationTokenSource _sortCts = new();
-    private readonly SemaphoreSlim _hashGate = new(1, 1);
     private readonly SemaphoreSlim _maintenanceGate = new(1, 1);
     private CancellationTokenSource? _hashCts;
     private CancellationTokenSource _folderWorkCts = new();
     private DispatcherTimer? _idleTimer;
     private DateTime _deferMaintenanceUntilUtc = DateTime.MinValue;
-    private FileSystemWatcher? _folderWatcher;
-    private CancellationTokenSource? _folderWatchDebounceCts;
     private HashSet<string>? _pendingSelectionRestorePaths;
     private readonly HashSet<string> _selectedFilePaths = new(StringComparer.OrdinalIgnoreCase);
 
@@ -327,9 +323,31 @@ public partial class MainWindowViewModel : ViewModelBase
         _messenger = messenger;
         _dispatcher = dispatcher;
         _folderDetailsService = folderDetailsService;
-        _videoService = videoService;
-        _hashService = hashService;
         _folderTreeCache = folderTreeCacheService;
+        _hashPrecompute = new HashPrecomputeCoordinator(
+            _metaRepo, _thumbCache, hashService, _dispatcher,
+            () => _automaticMaintenance.NotifyInteraction(),
+            next => Interlocked.Exchange(ref _hashCts, next),
+            () => _allFiles, text => BackgroundStatusText = text, RunBackgroundSafe);
+        _folderWatcher = new FolderWatcherCoordinator(
+            _thumbCache, _dispatcher, () => CurrentFolder, () => ShowAllSubfolders,
+            QueuePreviewInvalidation, StopPreviewChangeNotifications,
+            RefreshCurrentFolderFromDiskAsync, RefreshFolderItemsAsync, RunBackgroundSafe);
+        _folderCardCounts = new FolderCardCountCoordinator(
+            _dispatcher, () => VirtualFolderRepository,
+            () => Volatile.Read(ref _folderItemsRequestVersion), GetEffectiveFolderViewportRange);
+        _continuousGeometry = new ContinuousDisplayGeometryCoordinator(
+            _metaRepo, _thumbCache, videoService, _dispatcher,
+            () => ActiveFileList,
+            paths => _fileSortSnapshot?.GetKnownDimensions(paths) ?? new Dictionary<string, (int Width, int Height)>(StringComparer.OrdinalIgnoreCase),
+            () => _displayFilterVersion, () => WaterfallMode, () => ThumbnailBaseWidth,
+            () => AppSettings.ThumbnailAspectRatio, () => DisplayMode, () => _continuousVisibleRange.StartIndex,
+            () => ContinuousDisplayGeometrySnapshot, s => ContinuousDisplayGeometrySnapshot = s,
+            g => ContinuousDisplayGeometryIndex = g,
+            () => ContinuousImageItemSource, src => ContinuousImageItemSource = src,
+            b => IsContinuousGeometryBuilding = b,
+            CancelContinuousViewportThumbnailLoad, InvalidateContinuousThumbnailRanges,
+            GetTagsForFile, PopulateMediaIdentity, IsFileSelected, () => ContinuousDisplayRefreshRequested);
 
         DetailsPane = new DetailPaneViewModel(new DetailPaneDataLoader(_metaRepo, _thumbCache, folderDetailsService), dispatcher,
             source => !_pageManager.UseViewportLoading || _pageManager.IsViewportThumbnailPending(source));
@@ -475,6 +493,20 @@ public partial class MainWindowViewModel : ViewModelBase
             EnsureVirtualNodeChildrenSafe);
         _folderTreeIndex = new FolderTreeIndex(_folderTreeCache, _flattenedFolderTreeSource);
         _folderTreeIndex.Attach(_folderTree);
+        _folderTreeSync = new FolderTreeSyncCoordinator(
+            _folderTreeCache, _folderTreeIndex, () => FolderTree, FindNodeByPath,
+            RefreshFolderItemsAsync, RefreshFolderTreeAsync);
+        _folderSidebar = new FolderSidebarCoordinator(
+            _folderRepo, _metaRepo, _thumbCache, _folderTreeCache, _folderTreeIndex, _dispatcher,
+            () => FolderTree, nodes => FolderTree = nodes,
+            () => SelectedFolderNode, node => SelectedFolderNode = node,
+            () => CurrentFolder, path => CurrentFolder = path,
+            text => FolderSearchText = text, open => IsFolderSearchPopupOpen = open,
+            flag => _isProgrammaticFolderSelection = flag, text => StatusText = text,
+            () => BeginFolderViewRequest(), folder => BeginFolderWorkScope(folder),
+            StopWatchingCurrentFolder, () => Images.Clear(), files => PublishAllFiles(files),
+            path => LoadFolderAsync(path), SaveSettingsAsync, ClearSearchHighlight,
+            () => OnPropertyChanged(nameof(WorkspaceTitle)), node => TreeScrollToNodeRequested?.Invoke(node));
         _flattenedVirtualFolderTreeSource.SetRoots(VirtualFolderTree);
 
         _pageManager.PageChanged += args =>

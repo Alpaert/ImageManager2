@@ -356,11 +356,7 @@ public sealed class ArchitectureBoundaryTests
             ["ImageManager.Infrastructure/Data/Repositories/RecognitionLibraryRepository.cs"] = 1153,
             ["ImageManager.Infrastructure/Data/Repositories/ImageEmbeddingRepository.cs"] = 1131,
             ["ImageManager.Infrastructure/Services/AutoTagPipelineService.cs"] = 1131,
-            ["ImageManager.App/ViewModels/MainWindowViewModel.Folders.cs"] = 1089,
-            ["ImageManager.App/ViewModels/MainWindowViewModel.Navigation.cs"] = 982,
             ["ImageManager.App/Controls/VirtualizingWaterfallPanel.cs"] = 936,
-            ["ImageManager.App/ViewModels/MainWindowViewModel.Maintenance.cs"] = 927,
-            ["ImageManager.App/ViewModels/MainWindowViewModel.Display.cs"] = 865,
             ["ImageManager.App/Controls/RegionSearchPane.axaml.cs"] = 832
         };
 

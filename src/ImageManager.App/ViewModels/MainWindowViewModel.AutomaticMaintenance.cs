@@ -57,17 +57,10 @@ public partial class MainWindowViewModel
             {
                 if (!snapshot.HashesComplete)
                 {
-                    // Do not use PrecomputeHashesAsync here: it cancels the manual hash CTS.
-                    if (!await _hashGate.WaitAsync(0, token).ConfigureAwait(false)) return false;
-                    try
-                    {
-                        EnsureCurrent();
-                        if (AutoTagRuntimeState.IsRunning) return false;
-                        await PrecomputeHashesCoreAsync(token, folderInfo.Id, snapshot.Files).ConfigureAwait(false);
-                        EnsureCurrent();
-                        snapshot.HashesComplete = true;
-                    }
-                    finally { _hashGate.Release(); }
+                    if (!await _hashPrecompute.TryPrecomputeAutomaticAsync(
+                            folderInfo.Id, snapshot.Files, EnsureCurrent, token).ConfigureAwait(false))
+                        return false;
+                    snapshot.HashesComplete = true;
                 }
                 EnsureCurrent();
                 await SyncFolderAsync(snapshot.Folder, folderInfo.Id, FileTypeConstants.AllMediaExtensions.ToArray(),

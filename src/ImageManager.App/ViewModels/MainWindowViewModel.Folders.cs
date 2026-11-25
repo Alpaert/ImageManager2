@@ -14,7 +14,6 @@ namespace ImageManager.App.ViewModels;
 
 public partial class MainWindowViewModel
 {
-    private readonly SemaphoreSlim _folderMetadataGate = new(8, 8);
     private const int InitialFolderViewportFallbackCount = 40;
     private int _folderThumbnailRequestVersion;
     private int _folderItemsRequestVersion;
@@ -27,35 +26,9 @@ public partial class MainWindowViewModel
 
     private CancellationTokenSource? _folderCardWorkCts;
     private CancellationTokenSource? _viewportCoverDebounceCts;
-    private FolderCountWorkState? _activeCountWork;
     private ImageDisplayRange _folderVisibleRange;
     private ImageDisplayRange _folderRetainedRange;
     private bool _hasReportedFolderViewport;
-
-    private sealed class FolderCountWorkState
-    {
-        public readonly int RequestVersion;
-        public readonly IReadOnlyList<FolderViewItem> Items;
-        public readonly bool IsVirtual;
-        public readonly CancellationToken Token;
-        public readonly object Gate = new();
-        public readonly bool[] Claimed;
-        public readonly bool[] QueuedPriority;
-        public readonly Queue<int> PriorityQueue = new();
-        public readonly ConcurrentQueue<(int Index, int Count)> PendingResults = new();
-        public int NextBackgroundIndex;
-        public int FlushScheduled;
-
-        public FolderCountWorkState(int requestVersion, IReadOnlyList<FolderViewItem> items, bool isVirtual, CancellationToken token)
-        {
-            RequestVersion = requestVersion;
-            Items = items;
-            IsVirtual = isVirtual;
-            Token = token;
-            Claimed = new bool[items.Count];
-            QueuedPriority = new bool[items.Count];
-        }
-    }
 
     public bool HasFolderItems => FolderItems.Count > 0;
     // Similarity jump navigation stays in the normal media view, so it cannot
@@ -208,7 +181,7 @@ public partial class MainWindowViewModel
 
     private void CancelFolderCardWork()
     {
-        _activeCountWork = null;
+        _folderCardCounts.Cancel();
         _viewportCoverDebounceCts?.Cancel();
         _viewportCoverDebounceCts?.Dispose();
         _viewportCoverDebounceCts = null;
@@ -302,7 +275,7 @@ public partial class MainWindowViewModel
                 FolderItems = new ObservableCollection<FolderViewItem>(items);
                 _folderThumbnailDecodeWidth = GetFolderThumbnailDecodeWidth();
                 var workToken = ResetFolderCardWorkScope(cancellationToken);
-                StartFolderCountWorkers(requestVersion, FolderItems, isVirtual: false, workToken);
+                _folderCardCounts.StartWorkers(requestVersion, FolderItems, isVirtual: false, workToken);
                 ScheduleVisibleFolderCardWork(debounceColdCovers: false);
             }
         });
@@ -346,7 +319,7 @@ public partial class MainWindowViewModel
             if (!ShowAllSubfolders && cards.Length > 0)
             {
                 var workToken = ResetFolderCardWorkScope(token);
-                StartFolderCountWorkers(request, FolderItems, isVirtual: true, workToken);
+                _folderCardCounts.StartWorkers(request, FolderItems, isVirtual: true, workToken);
                 ScheduleVisibleFolderCardWork(debounceColdCovers: false);
             }
         }
@@ -357,160 +330,13 @@ public partial class MainWindowViewModel
         }
     }
 
-    private void StartFolderCountWorkers(
-        int requestVersion,
-        IReadOnlyList<FolderViewItem> items,
-        bool isVirtual,
-        CancellationToken token)
-    {
-        if (items.Count == 0 || token.IsCancellationRequested) return;
-        var state = new FolderCountWorkState(requestVersion, items, isVirtual, token);
-        _activeCountWork = state;
-        PrioritizeCountRange(state, GetEffectiveFolderViewportRange());
-
-        var workerCount = Math.Min(4, items.Count);
-        for (var w = 0; w < workerCount; w++)
-        {
-            _ = Task.Run(async () => await RunFolderCountWorkerAsync(state), CancellationToken.None);
-        }
-    }
-
-    private static void PrioritizeCountRange(FolderCountWorkState state, ImageDisplayRange range)
-    {
-        if (range.IsEmpty) return;
-        var start = Math.Clamp(range.StartIndex, 0, state.Items.Count);
-        var end = Math.Clamp(range.EndExclusive, start, state.Items.Count);
-        lock (state.Gate)
-        {
-            for (var i = start; i < end; i++)
-            {
-                if (!state.Claimed[i] && !state.QueuedPriority[i])
-                {
-                    state.QueuedPriority[i] = true;
-                    state.PriorityQueue.Enqueue(i);
-                }
-            }
-        }
-    }
-
-    private static int TryTakeNextCountIndex(FolderCountWorkState state)
-    {
-        lock (state.Gate)
-        {
-            while (state.PriorityQueue.Count > 0)
-            {
-                var idx = state.PriorityQueue.Dequeue();
-                if (!state.Claimed[idx])
-                {
-                    state.Claimed[idx] = true;
-                    return idx;
-                }
-            }
-
-            while (state.NextBackgroundIndex < state.Items.Count)
-            {
-                var idx = state.NextBackgroundIndex++;
-                if (!state.Claimed[idx])
-                {
-                    state.Claimed[idx] = true;
-                    return idx;
-                }
-            }
-
-            return -1;
-        }
-    }
-
-    private async Task RunFolderCountWorkerAsync(FolderCountWorkState state)
-    {
-        try
-        {
-            while (!state.Token.IsCancellationRequested &&
-                   state.RequestVersion == Volatile.Read(ref _folderItemsRequestVersion))
-            {
-                var idx = TryTakeNextCountIndex(state);
-                if (idx < 0) break;
-
-                var item = state.Items[idx];
-                int count;
-                if (state.IsVirtual)
-                {
-                    if (VirtualFolderRepository is not { } repository || item.VirtualFolderId is not { } id)
-                        continue;
-                    var members = await repository.GetMembersAsync(id, false, state.Token).ConfigureAwait(false);
-                    count = members.Count;
-                }
-                else
-                {
-                    count = CountDirectMediaFiles(item.FolderPath, state.Token);
-                }
-
-                if (state.Token.IsCancellationRequested ||
-                    state.RequestVersion != Volatile.Read(ref _folderItemsRequestVersion))
-                    break;
-
-                state.PendingResults.Enqueue((idx, count));
-                SchedulePendingCountFlush(state);
-            }
-        }
-        catch (OperationCanceledException) when (state.Token.IsCancellationRequested) { }
-        catch (Exception ex)
-        {
-            AppLogger.Warn($"Folder card count worker failed: {ex.Message}");
-        }
-    }
-
-    private void SchedulePendingCountFlush(FolderCountWorkState state)
-    {
-        if (Interlocked.CompareExchange(ref state.FlushScheduled, 1, 0) != 0)
-            return;
-
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await Task.Delay(35, state.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                Interlocked.Exchange(ref state.FlushScheduled, 0);
-                return;
-            }
-
-            await _dispatcher.InvokeAsync(() =>
-            {
-                Interlocked.Exchange(ref state.FlushScheduled, 0);
-                if (state.Token.IsCancellationRequested ||
-                    state.RequestVersion != Volatile.Read(ref _folderItemsRequestVersion))
-                    return;
-
-                var applied = 0;
-                while (state.PendingResults.TryDequeue(out var update))
-                {
-                    if ((uint)update.Index < (uint)state.Items.Count)
-                        state.Items[update.Index].SetMediaCount(update.Count);
-                    applied++;
-                    if (applied >= 250 && !state.PendingResults.IsEmpty)
-                    {
-                        SchedulePendingCountFlush(state);
-                        break;
-                    }
-                }
-            });
-        }, CancellationToken.None);
-    }
-
     private void ScheduleVisibleFolderCardWork(bool debounceColdCovers, bool forceRefreshCovers = false)
     {
         if (FolderItems.Count == 0 || ShowAllSubfolders) return;
         var range = GetEffectiveFolderViewportRange();
         if (range.IsEmpty) return;
 
-        if (_activeCountWork is { } countWork &&
-            countWork.RequestVersion == Volatile.Read(ref _folderItemsRequestVersion))
-        {
-            PrioritizeCountRange(countWork, range);
-        }
+        _folderCardCounts.PrioritizeVisibleRange(Volatile.Read(ref _folderItemsRequestVersion), range);
 
         var coldLocations = new List<BrowseLocation>();
         var cachedToValidate = new List<(BrowseLocation Location, string Path, string? Version)>();
@@ -676,220 +502,17 @@ public partial class MainWindowViewModel
         }
     }
 
-    private async Task SyncTreeWithLiveDirectoriesAsync(string folder, IReadOnlyList<string> liveDirectories, CancellationToken ct)
-    {
-        try
-        {
-            var node = FindNodeByPath(folder);
-            if (node != null)
-            {
-                await node.SyncWithDirectoriesAsync(liveDirectories, ct);
-                return;
-            }
+    private Task SyncTreeWithLiveDirectoriesAsync(string folder, IReadOnlyList<string> liveDirectories, CancellationToken ct) =>
+        _folderTreeSync.SyncTreeWithLiveDirectoriesAsync(folder, liveDirectories, ct);
 
-            if (_folderTreeCache == null) return;
-            var cached = await _folderTreeCache.TryGetChildrenAsync(folder, ct).ConfigureAwait(false);
-            if (cached == null) return;
+    public Task HandleLocalFolderDeletedAsync(string deletedFolderPath, CancellationToken ct = default) =>
+        _folderTreeSync.HandleLocalFolderDeletedAsync(deletedFolderPath, ct);
 
-            var liveNames = liveDirectories
-                .Select(d => Path.GetFileName(d.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)))
-                .ToArray();
-            if (cached.Count == liveNames.Length &&
-                cached.Select(c => c.Name).SequenceEqual(liveNames, StringComparer.OrdinalIgnoreCase))
-                return;
+    public Task HandleLocalFolderCreatedOrCopiedAsync(string createdFolderPath, CancellationToken ct = default) =>
+        _folderTreeSync.HandleLocalFolderCreatedOrCopiedAsync(createdFolderPath, ct);
 
-            var cachedLookup = cached.ToDictionary(c => c.Name, c => c.HasChildren, StringComparer.OrdinalIgnoreCase);
-            var updated = new CachedFolderChild[liveDirectories.Count];
-            var toProbe = new List<(int Index, string Path, string Name)>();
-            for (var i = 0; i < liveDirectories.Count; i++)
-            {
-                var path = liveDirectories[i];
-                var name = liveNames[i];
-                if (cachedLookup.TryGetValue(name, out var hasChildren))
-                    updated[i] = new CachedFolderChild(name, hasChildren);
-                else
-                    toProbe.Add((i, path, name));
-            }
-
-            if (toProbe.Count > 0)
-            {
-                await Parallel.ForEachAsync(toProbe, new ParallelOptions
-                {
-                    MaxDegreeOfParallelism = 8,
-                    CancellationToken = ct
-                }, (entry, token) =>
-                {
-                    token.ThrowIfCancellationRequested();
-                    updated[entry.Index] = new CachedFolderChild(
-                        entry.Name,
-                        FolderTreeNode.DirectoryHasSubdirectories(entry.Path));
-                    return ValueTask.CompletedTask;
-                }).ConfigureAwait(false);
-            }
-
-            await _folderTreeCache.SaveChildrenAsync(folder, updated, ct).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        catch (Exception ex)
-        {
-            AppLogger.Warn($"Sync tree cache failed for {folder}: {ex.Message}");
-        }
-    }
-
-    public async Task HandleLocalFolderDeletedAsync(string deletedFolderPath, CancellationToken ct = default)
-    {
-        await RemoveDeletedFolderFromTreeAndCacheAsync(deletedFolderPath, ct);
-        await RefreshFolderItemsAsync(ct);
-    }
-
-    public async Task HandleLocalFolderCreatedOrCopiedAsync(string createdFolderPath, CancellationToken ct = default)
-    {
-        await AddCreatedFolderToTreeAndCacheAsync(createdFolderPath, ct);
-        await RefreshFolderItemsAsync(ct);
-    }
-
-    public async Task HandleLocalFolderMovedAsync(string sourceDir, string destinationDir, CancellationToken ct = default)
-    {
-        if (!string.IsNullOrWhiteSpace(sourceDir) && _folderTreeCache != null)
-            await _folderTreeCache.InvalidateAsync(sourceDir, includeDescendants: true, ct);
-
-        var normalizedSource = NormalizePath(sourceDir);
-        var movedRoot = FolderTree.FirstOrDefault(r =>
-            string.Equals(NormalizePath(r.Path), normalizedSource, StringComparison.OrdinalIgnoreCase));
-        if (movedRoot != null)
-        {
-            await RefreshFolderTreeAsync();
-            return;
-        }
-
-        await RemoveDeletedFolderFromTreeAndCacheAsync(sourceDir, ct);
-        await AddCreatedFolderToTreeAndCacheAsync(destinationDir, ct);
-        await RefreshFolderItemsAsync(ct);
-    }
-
-    private async Task RemoveDeletedFolderFromTreeAndCacheAsync(string deletedFolderPath, CancellationToken ct)
-    {
-        if (!string.IsNullOrWhiteSpace(deletedFolderPath) && _folderTreeCache != null)
-            await _folderTreeCache.InvalidateAsync(deletedFolderPath, includeDescendants: true, ct);
-
-        var normalizedDeleted = NormalizePath(deletedFolderPath);
-        var rootMatch = FolderTree.FirstOrDefault(r =>
-            string.Equals(NormalizePath(r.Path), normalizedDeleted, StringComparison.OrdinalIgnoreCase));
-        if (rootMatch != null)
-        {
-            FolderTree.Remove(rootMatch);
-            return;
-        }
-
-        var parentPath = Path.GetDirectoryName(normalizedDeleted);
-        if (string.IsNullOrWhiteSpace(parentPath)) return;
-
-        var parentNode = FindNodeByPath(parentPath);
-        if (parentNode != null && parentNode.ChildrenLoaded)
-        {
-            var liveDirs = await Task.Run(() =>
-            {
-                try
-                {
-                    return Directory.Exists(parentPath)
-                        ? Directory.EnumerateDirectories(parentPath)
-                            .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
-                            .ToList()
-                        : new List<string>();
-                }
-                catch { return new List<string>(); }
-            }, ct);
-            await parentNode.SyncWithDirectoriesAsync(liveDirs, ct);
-        }
-        else if (_folderTreeCache != null)
-        {
-            var cached = await _folderTreeCache.TryGetChildrenAsync(parentPath, ct);
-            if (cached != null)
-            {
-                var deletedName = Path.GetFileName(normalizedDeleted);
-                var updated = cached.Where(c => !string.Equals(c.Name, deletedName, StringComparison.OrdinalIgnoreCase)).ToArray();
-                await _folderTreeCache.SaveChildrenAsync(parentPath, updated, ct);
-            }
-        }
-    }
-
-    private async Task AddCreatedFolderToTreeAndCacheAsync(string createdFolderPath, CancellationToken ct)
-    {
-        var normalizedCreated = NormalizePath(createdFolderPath);
-        var parentPath = Path.GetDirectoryName(normalizedCreated);
-        if (string.IsNullOrWhiteSpace(parentPath) || !Directory.Exists(normalizedCreated)) return;
-
-        var createdName = Path.GetFileName(normalizedCreated);
-        var hasChildren = await Task.Run(() => FolderTreeNode.DirectoryHasSubdirectories(normalizedCreated), ct);
-        var parentNode = FindNodeByPath(parentPath);
-        if (parentNode != null)
-        {
-            if (parentNode.ChildrenLoaded)
-            {
-                var existing = parentNode.Children.FirstOrDefault(c =>
-                    string.Equals(NormalizePath(c.Path), normalizedCreated, StringComparison.OrdinalIgnoreCase));
-                if (existing == null)
-                {
-                    var inserted = new FolderTreeNode
-                    {
-                        Path = normalizedCreated,
-                        DisplayName = createdName,
-                        TreeCache = _folderTreeCache,
-                        ChildrenUpdated = _folderTreeIndex.OnNodeChildrenUpdated
-                    };
-                    inserted.SetHasRealChildrenHint(hasChildren);
-                    var next = parentNode.Children
-                        .Where(c => !FolderTreeNode.IsPlaceholderNode(c))
-                        .Append(inserted)
-                        .OrderBy(c => c.DisplayName, StringComparer.OrdinalIgnoreCase)
-                        .ToList();
-                    if (parentNode.Children is BatchObservableCollection<FolderTreeNode> batch)
-                        batch.ReplaceAll(next);
-                    else
-                    {
-                        parentNode.Children.Clear();
-                        foreach (var n in next) parentNode.Children.Add(n);
-                    }
-                    _folderTreeIndex.OnNodeChildrenUpdated(parentNode);
-                    if (_folderTreeCache != null)
-                    {
-                        var summary = next.Select(c => new CachedFolderChild(
-                            Path.GetFileName(c.Path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)),
-                            c.HasExpander)).ToArray();
-                        await _folderTreeCache.SaveChildrenAsync(parentPath, summary, ct);
-                    }
-                }
-            }
-            else
-            {
-                parentNode.SetHasRealChildrenHint(true);
-                if (_folderTreeCache != null)
-                {
-                    var cached = await _folderTreeCache.TryGetChildrenAsync(parentPath, ct);
-                    if (cached != null && !cached.Any(c => string.Equals(c.Name, createdName, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        var updated = cached.Append(new CachedFolderChild(createdName, hasChildren))
-                            .OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
-                            .ToArray();
-                        await _folderTreeCache.SaveChildrenAsync(parentPath, updated, ct);
-                    }
-                }
-            }
-            return;
-        }
-
-        if (_folderTreeCache != null)
-        {
-            var cached = await _folderTreeCache.TryGetChildrenAsync(parentPath, ct);
-            if (cached != null && !cached.Any(c => string.Equals(c.Name, createdName, StringComparison.OrdinalIgnoreCase)))
-            {
-                var updated = cached.Append(new CachedFolderChild(createdName, hasChildren))
-                    .OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
-                    .ToArray();
-                await _folderTreeCache.SaveChildrenAsync(parentPath, updated, ct);
-            }
-        }
-    }
+    public Task HandleLocalFolderMovedAsync(string sourceDir, string destinationDir, CancellationToken ct = default) =>
+        _folderTreeSync.HandleLocalFolderMovedAsync(sourceDir, destinationDir, ct);
 
     private bool IsCurrentFolderRequest(string folder, int requestVersion) =>
         requestVersion == Volatile.Read(ref _folderItemsRequestVersion) &&
@@ -901,29 +524,6 @@ public partial class MainWindowViewModel
 
     private Task PublishFolderBreadcrumbsAsync() =>
         _dispatcher.InvokeAsync(NotifyWorkspaceLocationChanged);
-
-    private static int CountDirectMediaFiles(string folder, CancellationToken ct)
-    {
-        try
-        {
-            var count = 0;
-            foreach (var file in Directory.EnumerateFiles(folder, "*.*", SearchOption.TopDirectoryOnly))
-            {
-                ct.ThrowIfCancellationRequested();
-                if (FileTypeConstants.IsMediaFile(file))
-                    count++;
-            }
-            return count;
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch
-        {
-            return 0;
-        }
-    }
 
     public Task RefreshFolderCardThumbnailsForCurrentScaleAsync()
     {
