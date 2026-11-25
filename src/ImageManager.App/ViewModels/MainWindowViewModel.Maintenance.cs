@@ -108,7 +108,7 @@ public partial class MainWindowViewModel
         var folderWorkToken = CurrentFolderWorkToken;
         try
         {
-            var folderInfo = await _folderRepo.GetByPathAsync(folder.Path);
+            var folderInfo = await FolderRepository.GetByPathAsync(folder.Path);
             StatusText = $"正在计算 {files.Count} 张图片的指纹...";
             await PrecomputeHashesAsync(folderWorkToken, folderInfo?.Id ?? (folder.DbId > 0 ? folder.DbId : null), files);
             StatusText = $"增量计算完成: {files.Count} 张图片";
@@ -182,13 +182,13 @@ public partial class MainWindowViewModel
 
             AppLogger.Memory($"FolderRefresh reason={reason} added={added.Count} deleted={deleted.Count} showAll={ShowAllSubfolders}");
             PublishAllFiles(diskFiles, diskSnapshot);
-            if (_tagSearch.SearchResultFiles.Count > 0
-                && _tagSearch.SearchResultFiles.RemoveAll(path => deleted.Contains(path)) > 0)
-                _tagSearch.NotifySearchResultFilesChanged();
-            if (_tagSearch.IsSuggestionCoTagMode)
+            if (SearchWorkspace.TagSearch.SearchResultFiles.Count > 0
+                && SearchWorkspace.TagSearch.SearchResultFiles.RemoveAll(path => deleted.Contains(path)) > 0)
+                SearchWorkspace.TagSearch.NotifySearchResultFilesChanged();
+            if (SearchWorkspace.TagSearch.IsSuggestionCoTagMode)
             {
                 InvalidateCoTagSuggestionCache();
-                _ = _tagSearch.RefreshCurrentCoTagSuggestionsAsync();
+                _ = SearchWorkspace.TagSearch.RefreshCurrentCoTagSuggestionsAsync();
             }
 
             CaptureSelectionForNextPageRefresh();
@@ -441,5 +441,96 @@ public partial class MainWindowViewModel
             ScheduleAutomaticMaintenance();
     }
 
+    private readonly IdleMaintenanceScheduler _automaticMaintenance = new();
+    private AutomaticMaintenanceSnapshot? _automaticMaintenanceSnapshot;
+    private int _automaticMaintenanceRevision;
 
+    internal void NotifyGalleryInteraction() => _automaticMaintenance.NotifyInteraction();
+
+    private void InvalidateAutomaticMaintenance()
+    {
+        Interlocked.Increment(ref _automaticMaintenanceRevision);
+        _automaticMaintenanceSnapshot = null;
+        _automaticMaintenance.Request();
+        ScheduleAutomaticMaintenance();
+    }
+
+    private void ScheduleAutomaticMaintenance(TimeSpan minimumDelay = default)
+    {
+        if (!_automaticMaintenance.HasPendingWork || string.IsNullOrEmpty(CurrentFolder)) return;
+        var delay = _automaticMaintenance.RemainingIdle;
+        if (delay < minimumDelay) delay = minimumDelay;
+        if (delay < TimeSpan.FromSeconds(1)) delay = TimeSpan.FromSeconds(1);
+        _idleTimer?.Stop();
+        _idleTimer = new DispatcherTimer(delay, DispatcherPriority.Background, OnIdleTimerTick);
+        _idleTimer.Start();
+    }
+
+    private async Task<bool> RunAutomaticMaintenanceAsync(AutomaticMaintenanceSnapshot snapshot, CancellationToken token)
+    {
+        var gateEntered = false;
+        try
+        {
+            EnsureCurrent();
+            if (AutoTagRuntimeState.IsRunning || !await _maintenanceGate.WaitAsync(0, token).ConfigureAwait(false))
+                return false;
+            gateEntered = true;
+            var folderInfo = await FolderRepository.GetByPathAsync(snapshot.Folder).ConfigureAwait(false);
+            EnsureCurrent();
+
+            if (snapshot.Cleanup != null)
+            {
+                await snapshot.Cleanup.RunAsync(token, EnsureCurrent).ConfigureAwait(false);
+                snapshot.Cleanup = null;
+            }
+
+            if (folderInfo != null)
+            {
+                if (!snapshot.HashesComplete)
+                {
+                    if (!await _hashPrecompute.TryPrecomputeAutomaticAsync(
+                            folderInfo.Id, snapshot.Files, EnsureCurrent, token).ConfigureAwait(false))
+                        return false;
+                    snapshot.HashesComplete = true;
+                }
+
+                EnsureCurrent();
+                await SyncFolderAsync(snapshot.Folder, folderInfo.Id, FileTypeConstants.AllMediaExtensions.ToArray(),
+                    token, recursive: snapshot.Recursive,
+                    isCurrent: () => !token.IsCancellationRequested &&
+                        Volatile.Read(ref _automaticMaintenanceRevision) == snapshot.Revision,
+                    propagateErrors: true).ConfigureAwait(false);
+                EnsureCurrent();
+            }
+
+            return true;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            token.ThrowIfCancellationRequested();
+            var delay = _automaticMaintenance.RecordFailure(token);
+            AppLogger.Warn($"Automatic maintenance failed; retry after {delay.TotalSeconds:F0}s: {ex}");
+            return false;
+        }
+        finally { if (gateEntered) _maintenanceGate.Release(); }
+
+        void EnsureCurrent()
+        {
+            token.ThrowIfCancellationRequested();
+            if (Volatile.Read(ref _automaticMaintenanceRevision) != snapshot.Revision)
+                throw new OperationCanceledException("The maintenance snapshot is no longer current.", token);
+        }
+    }
+
+    private sealed class AutomaticMaintenanceSnapshot(
+        int revision, string folder, bool recursive, string[] files, IImageMetaRepository repository)
+    {
+        public int Revision { get; } = revision;
+        public string Folder { get; } = folder;
+        public bool Recursive { get; } = recursive;
+        public string[] Files { get; } = files;
+        public FolderMetadataCleanup? Cleanup { get; set; } = new(repository, folder, recursive, files);
+        public bool HashesComplete { get; set; }
+    }
 }

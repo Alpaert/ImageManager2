@@ -2,7 +2,11 @@ using System.Collections.Concurrent;
 using System.Reflection;
 using Avalonia;
 using CommunityToolkit.Mvvm.Messaging;
+using ImageManager.App.AutoTag;
+using ImageManager.App.Catalog;
 using ImageManager.App.Models;
+using ImageManager.App.Recognition;
+using ImageManager.App.Search;
 using ImageManager.App.Services;
 using ImageManager.App.ViewModels;
 using ImageManager.Core.Models;
@@ -811,22 +815,22 @@ public sealed class MainWindowTestContext : IDisposable
 
         ViewModel = new MainWindowViewModel(
             SettingsRepo,
-            FolderRepo,
             MetaRepo,
-            TagRepo,
-            SuppressionRepo,
-            SimilarService,
-            DuplicateService,
             CacheService,
             PageManager,
-            TagSearchEngine,
-            ArtistStore,
-            ChineseLib,
-            CharacterStore,
             Messenger,
             Dispatcher,
+            new SearchWorkspaceViewModel(TagSearchEngine, Messenger, Dispatcher, SimilarService, RegionService),
+            new FolderSidebarViewModel(FolderRepo, MetaRepo, CacheService, Dispatcher),
+            new BackgroundTaskCenterViewModel(DuplicateService, Messenger, Dispatcher),
+            tagRepo: TagRepo,
             mediaMoveService: MediaMoveService,
-            regionSearchService: RegionService);
+            aiWorkspace: new AiWorkspaceDialogFactory(
+                ArtistStore,
+                CharacterStore,
+                CacheService,
+                characterTagSuppressionRepo: SuppressionRepo,
+                chineseLib: ChineseLib));
         // Unrelated VM tests do not launch optional detail I/O. Detail tests opt in explicitly.
         SettingsRepo.Settings.DetailsPaneOpen = detailsPaneOpen;
         ViewModel.AppSettings.DetailsPaneOpen = detailsPaneOpen;

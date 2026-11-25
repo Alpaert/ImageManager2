@@ -10,6 +10,8 @@ using System.Diagnostics;
 
 namespace ImageManager.App.ViewModels;
 
+internal sealed record AppliedRatingFilter(int Threshold, IReadOnlyDictionary<string, int?> Ratings);
+
 public partial class MainWindowViewModel
 {
     [ObservableProperty] private DisplayFilterOptions _displayFilter = new();
@@ -23,7 +25,6 @@ public partial class MainWindowViewModel
     private int _displayFilterVersion;
     private int _publishedDisplayFilterVersion = -1;
 
-    private sealed record AppliedRatingFilter(int Threshold, IReadOnlyDictionary<string, int?> Ratings);
     private AppliedRatingFilter? _folderRatingFilter;
     private AppliedRatingFilter? _searchRatingFilter;
 
@@ -109,7 +110,7 @@ public partial class MainWindowViewModel
         // The owning operation disposes its CTS after its worker has stopped.
     }
 
-    private static AppliedRatingFilter? RemoveRatingFilterPaths(AppliedRatingFilter? filter, HashSet<string> removedPaths) =>
+    internal static AppliedRatingFilter? RemoveRatingFilterPaths(AppliedRatingFilter? filter, HashSet<string> removedPaths) =>
         filter is null ? null : filter with
         {
             Ratings = filter.Ratings.Where(pair => !removedPaths.Contains(pair.Key))
@@ -178,7 +179,7 @@ public partial class MainWindowViewModel
         bool newSearch = false, Func<bool>? isCurrent = null)
     {
         CancelDisplayFilter();
-        if (!preserveNavigation) _resultNavigator.IncrementNavigationVersion();
+        if (!preserveNavigation) SearchWorkspace.ResultNavigator.IncrementNavigationVersion();
         var version = _displayFilterVersion;
         var cts = new CancellationTokenSource();
         _displayFilterCts = cts;
@@ -187,18 +188,18 @@ public partial class MainWindowViewModel
         var previousFolderRatings = requestedOptions is null ? _folderRatingFilter : null;
         var previousSearchRatings = requestedOptions is null && !newSearch ? _searchRatingFilter : null;
         var showingSearch = IsShowingSearchResult;
-        var sourceList = showingSearch ? _tagSearch.SearchResultFiles : _allFiles;
+        var sourceList = showingSearch ? SearchWorkspace.TagSearch.SearchResultFiles : _allFiles;
         IReadOnlyList<string> source = options.IsActive ? sourceList.ToArray() : sourceList;
         var navigationList = !showingSearch && SearchCoordinator.HasSimilarityScores
-            ? _tagSearch.SearchResultFiles : null;
+            ? SearchWorkspace.TagSearch.SearchResultFiles : null;
         IReadOnlyList<string>? navigationSource = options.IsActive
             ? navigationList?.ToArray() ?? Array.Empty<string>()
             : navigationList;
         bool CanPublish() => version == _displayFilterVersion && !token.IsCancellationRequested &&
             isCurrent?.Invoke() != false &&
             IsShowingSearchResult == showingSearch &&
-            ReferenceEquals(sourceList, showingSearch ? _tagSearch.SearchResultFiles : _allFiles) &&
-            (navigationList is null || ReferenceEquals(navigationList, _tagSearch.SearchResultFiles));
+            ReferenceEquals(sourceList, showingSearch ? SearchWorkspace.TagSearch.SearchResultFiles : _allFiles) &&
+            (navigationList is null || ReferenceEquals(navigationList, SearchWorkspace.TagSearch.SearchResultFiles));
 
         IsDisplayFilterBusy = true;
         NotifyDisplayFilterState();
@@ -220,7 +221,7 @@ public partial class MainWindowViewModel
                 _publishedDisplayFilterVersion = version;
                 ReconcileSelectionWithPublishedResults();
                 PerfLogger.Log($"[SortPerf] filter_publish_ms={filterStopwatch.ElapsedMilliseconds} count={sourceList.Count} active=false");
-                if (!preserveNavigation) _resultNavigator.CurrentResultIndex = 0;
+                if (!preserveNavigation) SearchWorkspace.ResultNavigator.CurrentResultIndex = 0;
                 return true;
             }
 
@@ -248,7 +249,7 @@ public partial class MainWindowViewModel
             _publishedDisplayFilterVersion = version;
             ReconcileSelectionWithPublishedResults();
             PerfLogger.Log($"[SortPerf] filter_publish_ms={filterStopwatch.ElapsedMilliseconds} count={result.Files.Count} active={options.IsActive}");
-            if (!preserveNavigation) _resultNavigator.CurrentResultIndex = 0;
+            if (!preserveNavigation) SearchWorkspace.ResultNavigator.CurrentResultIndex = 0;
             return true;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return false; }
@@ -330,7 +331,7 @@ public partial class MainWindowViewModel
     {
         SearchCoordinator.ClearSimilarityResults();
         IsShowingSearchResult = true;
-        var source = _tagSearch.SearchResultFiles;
+        var source = SearchWorkspace.TagSearch.SearchResultFiles;
         var order = CurrentSortOrder;
         var scope = CurrentSortScope;
         var searchSource = _searchScopeSnapshot;
@@ -338,7 +339,7 @@ public partial class MainWindowViewModel
         var sortVersion = Volatile.Read(ref _sortRequestVersion);
         var searchVersion = SearchCoordinator.CurrentRequestVersion;
         bool IsCurrent() => IsShowingSearchResult &&
-            ReferenceEquals(source, _tagSearch.SearchResultFiles) &&
+            ReferenceEquals(source, SearchWorkspace.TagSearch.SearchResultFiles) &&
             sortVersion == Volatile.Read(ref _sortRequestVersion) &&
             searchVersion == SearchCoordinator.CurrentRequestVersion && order == CurrentSortOrder && scope == CurrentSortScope;
 
@@ -361,9 +362,9 @@ public partial class MainWindowViewModel
         }
 
         if (!IsCurrent()) return;
-        _tagSearch.SearchResultFiles = sorted;
+        SearchWorkspace.TagSearch.SearchResultFiles = sorted;
         await RebuildDisplayFilterAsync(newSearch: true, isCurrent: () =>
             searchVersion == SearchCoordinator.CurrentRequestVersion && IsShowingSearchResult &&
-            ReferenceEquals(sorted, _tagSearch.SearchResultFiles));
+            ReferenceEquals(sorted, SearchWorkspace.TagSearch.SearchResultFiles));
     }
 }

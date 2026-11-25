@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
+using ImageManager.App.Catalog;
 using ImageManager.App.Models;
 using ImageManager.App.Services;
 using ImageManager.Common.Helpers;
@@ -11,8 +12,6 @@ namespace ImageManager.App.ViewModels;
 
 public partial class MainWindowViewModel
 {
-    public IVirtualFolderRepository? VirtualFolderRepository { get; }
-    public IMediaRelinkService? MediaRelinkService { get; }
     public BrowseLocation? CurrentLocation { get; private set; }
     public bool IsVirtualLocation => CurrentLocation?.Kind == BrowseLocationKind.Virtual;
 
@@ -296,7 +295,7 @@ public partial class MainWindowViewModel
             if (!IsCurrent()) return;
             var searchScope = previousSearch is null ? null :
                 await ResolveSearchScopeAsync(location, previousSearch.Recursive, token);
-            var previousRegionScope = _regionSnapshot?.SearchScope;
+            var previousRegionScope = SearchWorkspace.RegionSnapshotSearchScope;
             var regionScope = previousRegionScope is null ? null : searchScope?.Recursive == previousRegionScope.Recursive
                 ? searchScope : await ResolveSearchScopeAsync(location, previousRegionScope.Recursive, token);
             if (!IsCurrent()) return;
@@ -355,7 +354,7 @@ public partial class MainWindowViewModel
     {
         AbandonRegionSearchSession();
         ResetTagSuggestionContext();
-        _tagSearch.ClearSearchResults();
+        SearchWorkspace.TagSearch.ClearSearchResults();
         IsShowingSearchResult = false;
         SearchCoordinator.ClearSimilarityResults();
         _folderRatingFilter = null;
@@ -381,7 +380,7 @@ public partial class MainWindowViewModel
         if (searchPaths is not null)
         {
             _searchRatingFilter = RemapRatingFilter(_searchRatingFilter, searchPaths);
-            _tagSearch.SearchResultFiles = TranslatePaths(_tagSearch.SearchResultFiles, searchPaths).ToList();
+            SearchWorkspace.TagSearch.SearchResultFiles = TranslatePaths(SearchWorkspace.TagSearch.SearchResultFiles, searchPaths).ToList();
             SearchCoordinator.RemapSimilarityPaths(searchPaths);
         }
         var selection = IsShowingSearchResult ? searchPaths ?? browsePaths : browsePaths;
@@ -394,17 +393,17 @@ public partial class MainWindowViewModel
             _regionDetailFilePath = selection.GetValueOrDefault(regionDetail);
     }
 
-    private static IEnumerable<string> TranslatePaths(IEnumerable<string> paths, IReadOnlyDictionary<string, string> changes) =>
+    internal static IEnumerable<string> TranslatePaths(IEnumerable<string> paths, IReadOnlyDictionary<string, string> changes) =>
         paths.Select(path => changes.GetValueOrDefault(path)).OfType<string>();
 
-    private static void RemapPathDictionary<T>(Dictionary<string, T> dictionary, IReadOnlyDictionary<string, string> changes)
+    internal static void RemapPathDictionary<T>(Dictionary<string, T> dictionary, IReadOnlyDictionary<string, string> changes)
     {
         var mapped = dictionary.Where(pair => changes.ContainsKey(pair.Key)).ToArray();
         dictionary.Clear();
         foreach (var pair in mapped) dictionary[changes[pair.Key]] = pair.Value;
     }
 
-    private static AppliedRatingFilter? RemapRatingFilter(AppliedRatingFilter? filter, IReadOnlyDictionary<string, string> paths) =>
+    internal static AppliedRatingFilter? RemapRatingFilter(AppliedRatingFilter? filter, IReadOnlyDictionary<string, string> paths) =>
         filter is null ? null : filter with
         {
             Ratings = filter.Ratings.Where(pair => paths.ContainsKey(pair.Key))

@@ -14,7 +14,6 @@ public partial class MainWindowViewModel
     private long? _preferredVirtualDetailFolderId;
     private VirtualFolderDetails? _virtualCardDetails;
     private string? _regionDetailFilePath;
-    private readonly IFolderDetailsService? _folderDetailsService;
     private int _detailsSelectionRefreshQueued;
     private bool _detailsDisposed;
     private long _detailsSettingsVersion;
@@ -80,7 +79,7 @@ public partial class MainWindowViewModel
 
     public void RefreshFolderDetails(string path, bool reselectCover = true)
     {
-        _folderDetailsService?.Invalidate(path);
+        FolderSidebar.FolderDetailsService?.Invalidate(path);
         var target = BrowseLocation.ForPhysical(path);
         if (reselectCover) ResetFolderCovers(target);
         _ = EnsureFolderCoverAsync(target, validate: true);
@@ -148,7 +147,7 @@ public partial class MainWindowViewModel
             FolderViewItem? card = null;
             if (!string.IsNullOrWhiteSpace(_preferredDetailFolderPath))
             {
-                card = GetCardsForLocation(BrowseLocation.ForPhysical(_preferredDetailFolderPath))
+                card = FolderSidebar.Covers.GetCardsForLocation(BrowseLocation.ForPhysical(_preferredDetailFolderPath))
                     .FirstOrDefault(item => item.IsSelected);
             }
             var folder = card?.FolderPath ?? (!IsShowingSearchResult && !string.IsNullOrWhiteSpace(CurrentFolder) ? CurrentFolder : null);
@@ -188,7 +187,7 @@ public partial class MainWindowViewModel
                 return;
             if (DetailsPane.IsFolder)
             {
-                _folderDetailsService?.Invalidate(path);
+                FolderSidebar.FolderDetailsService?.Invalidate(path);
                 DetailsPane.Refresh();
                 return;
             }

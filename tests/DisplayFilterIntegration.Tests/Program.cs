@@ -1,7 +1,10 @@
 using System.Diagnostics;
 using System.Reflection;
 using CommunityToolkit.Mvvm.Messaging;
+using ImageManager.App.AutoTag;
+using ImageManager.App.Catalog;
 using ImageManager.App.Models;
+using ImageManager.App.Search;
 using ImageManager.App.Services;
 using ImageManager.App.ViewModels;
 using ImageManager.Core.Catalog;
@@ -26,8 +29,17 @@ var fake = (MetadataProxy)(object)repository;
 var cache = new ThumbnailCacheService(null!, Path.Combine(Path.GetTempPath(), "ImageManager-FilterTests"));
 var page = new PageManager(cache, null!, dispatcher: new ImmediateDispatcher());
 var search = new TagSearchEngine(repository, messenger, ImagePaging.Default);
-var vm = new MainWindowViewModel(null!, null!, repository, null!, null!, null!, null!, cache, page,
-    search, null!, null!, null!, messenger, new ImmediateDispatcher());
+var immediateDispatcher = new ImmediateDispatcher();
+var vm = new MainWindowViewModel(
+    null!,
+    repository,
+    cache,
+    page,
+    messenger,
+    immediateDispatcher,
+    new SearchWorkspaceViewModel(search, messenger, immediateDispatcher),
+    new FolderSidebarViewModel(null!, repository, cache, immediateDispatcher),
+    new BackgroundTaskCenterViewModel(null!, messenger, immediateDispatcher));
 
 var cacheFixtureDirectory = Path.Combine(Path.GetTempPath(), "ImageManager-CachedDimensions-" + Guid.NewGuid().ToString("N"));
 try
@@ -669,8 +681,17 @@ Console.WriteLine("PASS all-files and folder-grouped sort scopes");
 
 var gatedSettings = new GatedSettingsRepository();
 var raceSearch = new TagSearchEngine(repository, messenger, ImagePaging.Default);
-var raceVm = new MainWindowViewModel(gatedSettings, null!, repository, null!, null!, null!, null!, cache, page,
-    raceSearch, null!, null!, null!, messenger, new ImmediateDispatcher())
+var raceDispatcher = new ImmediateDispatcher();
+var raceVm = new MainWindowViewModel(
+    gatedSettings,
+    repository,
+    cache,
+    page,
+    messenger,
+    raceDispatcher,
+    new SearchWorkspaceViewModel(raceSearch, messenger, raceDispatcher),
+    new FolderSidebarViewModel(null!, repository, cache, raceDispatcher),
+    new BackgroundTaskCenterViewModel(null!, messenger, raceDispatcher))
 {
     CurrentSortScope = ImageSortScope.AllFiles
 };
@@ -938,8 +959,17 @@ static async Task VerifyStableFilteredPagedDeletionAsync()
         var cache = new ThumbnailCacheService(processorFactory, Path.Combine(directory, "cache"));
         var page = new PageManager(cache, null!, dispatcher: new ImmediateDispatcher()) { PageSize = ImagePaging.Min };
         var search = new TagSearchEngine(repository, messenger, page.PageSize);
-        var vm = new MainWindowViewModel(null!, null!, repository, null!, null!, null!, null!, cache, page,
-            search, null!, null!, null!, messenger, new ImmediateDispatcher());
+        var d = new ImmediateDispatcher();
+        var vm = new MainWindowViewModel(
+            null!,
+            repository,
+            cache,
+            page,
+            messenger,
+            d,
+            new SearchWorkspaceViewModel(search, messenger, d),
+            new FolderSidebarViewModel(null!, repository, cache, d),
+            new BackgroundTaskCenterViewModel(null!, messenger, d));
         var photos = Enumerable.Range(0, page.PageSize + 1)
             .Select(index => Path.Combine(directory, $"landscape-{index:D3}.jpg"))
             .ToArray();

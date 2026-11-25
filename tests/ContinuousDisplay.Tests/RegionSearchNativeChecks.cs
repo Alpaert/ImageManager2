@@ -11,8 +11,11 @@ using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CommunityToolkit.Mvvm.Messaging;
+using ImageManager.App.AutoTag;
+using ImageManager.App.Catalog;
 using ImageManager.App.Controls;
 using ImageManager.App.Helpers;
+using ImageManager.App.Search;
 using ImageManager.App.Services;
 using ImageManager.App.ViewModels;
 using ImageManager.App.Views;
@@ -68,8 +71,16 @@ internal static class RegionSearchNativeChecks
         typeof(ImageManager.App.App).GetProperty("Services")!.SetValue(null, services);
         typeof(ImageManager.App.App).GetProperty("UI")!.SetValue(null, dispatcher);
         var tags = new TagSearchEngine(repo, messenger, ImagePaging.Default);
-        var vm = new MainWindowViewModel(settings, null!, repo, null!, null!, wholeImageSearch, null!, cache, page,
-            tags, null!, null!, null!, messenger, dispatcher, regionSearchService: search);
+        var vm = new MainWindowViewModel(
+            settings,
+            repo,
+            cache,
+            page,
+            messenger,
+            dispatcher,
+            new SearchWorkspaceViewModel(tags, messenger, dispatcher, wholeImageSearch, search),
+            new FolderSidebarViewModel(null!, repo, cache, dispatcher),
+            new BackgroundTaskCenterViewModel(null!, messenger, dispatcher));
         vm.AppSettings.SimilaritySearchResultLimit = 1;
         typeof(MainWindowViewModel).GetField("_allFiles", PrivateInstance)!.SetValue(vm, libraryPaths);
         typeof(MainWindowViewModel).GetField("_displayFilteredFiles", PrivateInstance)!.SetValue(vm, libraryPaths);

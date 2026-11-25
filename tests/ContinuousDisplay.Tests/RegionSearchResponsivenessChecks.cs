@@ -2,7 +2,10 @@
 using System.Reflection;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.Messaging;
+using ImageManager.App.AutoTag;
+using ImageManager.App.Catalog;
 using ImageManager.App.Helpers;
+using ImageManager.App.Search;
 using ImageManager.App.Services;
 using ImageManager.App.ViewModels;
 using ImageManager.Core.Models;
@@ -27,9 +30,17 @@ internal static class RegionSearchResponsivenessChecks
         servicesProperty.SetValue(null, services);
         try
         {
-            var vm = new MainWindowViewModel(null!, null!, repository, null!, null!, null!, null!, cache,
-                page, new TagSearchEngine(repository, messenger, ImagePaging.Default), null!, null!, null!,
-                messenger, new AvaloniaDispatcher(), regionSearchService: search);
+            var ui = new AvaloniaDispatcher();
+            var vm = new MainWindowViewModel(
+                null!,
+                repository,
+                cache,
+                page,
+                messenger,
+                ui,
+                new SearchWorkspaceViewModel(new TagSearchEngine(repository, messenger, ImagePaging.Default), messenger, ui, regionSearchService: search),
+                new FolderSidebarViewModel(null!, repository, cache, ui),
+                new BackgroundTaskCenterViewModel(null!, messenger, ui));
             var watch = Stopwatch.StartNew();
             var request = vm.SearchRegionAsync("fixture.png", new ImageRegion(0, 0, 8, 8), RegionSearchMode.SimilarContent);
             var returnedPromptly = watch.Elapsed < TimeSpan.FromMilliseconds(500);

@@ -7,8 +7,11 @@ using Avalonia.Input;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CommunityToolkit.Mvvm.Messaging;
+using ImageManager.App.AutoTag;
+using ImageManager.App.Catalog;
 using ImageManager.App.Helpers;
 using ImageManager.App.Models;
+using ImageManager.App.Search;
 using ImageManager.App.Services;
 using ImageManager.Core.Catalog;
 using ImageManager.App.ViewModels;
@@ -56,9 +59,17 @@ internal static class FolderNavigationShortcutNativeChecks
             .AddSingleton<ITagRepository>(tags).AddSingleton<IRegionSearchService>(region).BuildServiceProvider();
         typeof(ImageManager.App.App).GetProperty("Services")!.SetValue(null, services);
         typeof(ImageManager.App.App).GetProperty("UI")!.SetValue(null, dispatcher);
-        var vm = new MainWindowViewModel(settings, folders, meta, tags, null!, null!, null!, cache, page,
-            new TagSearchEngine(meta, messenger, ImagePaging.Default), null!, null!, null!, messenger, dispatcher,
-            regionSearchService: region, virtualFolderRepository: collections);
+        var vm = new MainWindowViewModel(
+            settings,
+            meta,
+            cache,
+            page,
+            messenger,
+            dispatcher,
+            new SearchWorkspaceViewModel(new TagSearchEngine(meta, messenger, ImagePaging.Default), messenger, dispatcher, regionSearchService: region),
+            new FolderSidebarViewModel(folders, meta, cache, dispatcher, virtualFolderRepository: collections),
+            new BackgroundTaskCenterViewModel(null!, messenger, dispatcher),
+            tagRepo: tags);
         var window = new TestMainWindow { DataContext = vm, Width = 1200, Height = 800, ShowInTaskbar = false };
         const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
         vm.PropertyChanged += (PropertyChangedEventHandler)typeof(MainWindow).GetMethod("OnViewModelPropertyChanged", privateInstance)!

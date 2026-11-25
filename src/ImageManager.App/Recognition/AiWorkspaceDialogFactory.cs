@@ -32,7 +32,9 @@ public sealed class AiWorkspaceDialogFactory
         IKaloscopeArtistService? kaloscopeArtistService = null,
         IRecognitionLibraryRepository? recognitionLibraryRepository = null,
         IImageEmbeddingRepository? imageEmbeddingRepository = null,
-        IArtistTagSuppressionRepository? artistTagSuppressionRepo = null)
+        IArtistTagSuppressionRepository? artistTagSuppressionRepo = null,
+        ICharacterTagSuppressionRepository? characterTagSuppressionRepo = null,
+        IChineseTagLibrary? chineseLib = null)
     {
         _artistStore = artistStore;
         _characterStore = characterStore;
@@ -46,8 +48,16 @@ public sealed class AiWorkspaceDialogFactory
         RecognitionLibraryRepository = recognitionLibraryRepository;
         _imageEmbeddingRepo = imageEmbeddingRepository;
         ArtistTagSuppressionRepository = artistTagSuppressionRepo;
+        RecognitionTagSync = new RecognitionTagSyncService(
+            characterTagSuppressionRepo,
+            artistTagSuppressionRepo,
+            artistStore,
+            chineseLib,
+            characterStore,
+            thumbCache);
     }
 
+    internal RecognitionTagSyncService RecognitionTagSync { get; }
     internal IArtistTagSuppressionRepository? ArtistTagSuppressionRepository { get; }
     public IRecognitionLibraryRepository? RecognitionLibraryRepository { get; }
     public bool HasLegacyArtistStoreDimensionMismatch => _artistStore?.IsLegacyDimensionMismatch == true;

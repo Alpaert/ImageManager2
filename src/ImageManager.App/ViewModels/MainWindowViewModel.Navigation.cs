@@ -6,6 +6,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using ImageManager.App.Catalog;
 using ImageManager.App.Controls;
 using ImageManager.App.Models;
 using ImageManager.App.Services;
@@ -23,37 +24,37 @@ public partial class MainWindowViewModel
 
     [RelayCommand]
     private Task AddFolderAsync(string folderPath) =>
-        _folderSidebar.AddFolderAsync(folderPath);
+        FolderSidebar.Sidebar.AddFolderAsync(folderPath);
 
     [RelayCommand]
     private Task RemoveFolderAsync() =>
-        _folderSidebar.RemoveFolderAsync();
+        FolderSidebar.Sidebar.RemoveFolderAsync();
 
     [RelayCommand]
     private Task ArchiveFolderAsync() =>
-        _folderSidebar.ArchiveFolderAsync();
+        FolderSidebar.Sidebar.ArchiveFolderAsync();
 
     public Task RefreshFolderTreeAsync() =>
-        _folderSidebar.RefreshFolderTreeAsync();
+        FolderSidebar.Sidebar.RefreshFolderTreeAsync();
 
     [RelayCommand]
     private Task SelectFolderSuggestion(FolderTreeNode folder) =>
-        _folderSidebar.SelectFolderSuggestionAsync(folder);
+        FolderSidebar.Sidebar.SelectFolderSuggestionAsync(folder);
 
     internal bool _isProgrammaticFolderSelection;
 
     public Task UpdateFolderAliasAsync(string folderPath, string? alias) =>
-        _folderSidebar.UpdateFolderAliasAsync(folderPath, alias);
+        FolderSidebar.Sidebar.UpdateFolderAliasAsync(folderPath, alias);
 
     /// <summary>Relocate a folder whose path changed externally. Updates all paths in DB.</summary>
     public Task RelocateFolderAsync(long folderId, string newFolderPath) =>
-        _folderSidebar.RelocateFolderAsync(folderId, newFolderPath);
+        FolderSidebar.Sidebar.RelocateFolderAsync(folderId, newFolderPath);
 
     /// <summary>Returns true if folder needs relocation (path doesn't exist on disk)</summary>
     public bool NeedsRelocation(FolderTreeNode folder) => folder.DbId > 0 && !Directory.Exists(folder.Path);
 
     public Task SelectFolderAsync(FolderTreeNode? folder) =>
-        _folderSidebar.SelectFolderAsync(folder);
+        FolderSidebar.Sidebar.SelectFolderAsync(folder);
 
     // ==================== Folder Loading ====================
 
@@ -103,9 +104,9 @@ public partial class MainWindowViewModel
             try
             {
                 preparedFiles = await Task.Run(() =>
-                    EnumerateShortcutMedia(folder, showAllSubfolders, preparationToken), preparationToken);
+                    FolderNavigationHistoryCoordinator.EnumerateShortcutMedia(folder, showAllSubfolders, preparationToken), preparationToken);
                 if (!IsPreparationCurrent()) return;
-                folderInfo = await Task.Run(() => _folderRepo.GetByPathAsync(folder), preparationToken);
+                folderInfo = await Task.Run(() => FolderRepository.GetByPathAsync(folder), preparationToken);
                 if (!IsPreparationCurrent()) return;
                 preparedSort = await SortFilesUsingCurrentSettingsAsync(preparedFiles, showAllSubfolders,
                     preparationToken, destination: BrowseLocation.ForPhysical(folder));
@@ -117,7 +118,7 @@ public partial class MainWindowViewModel
                 if (ex is (FileNotFoundException or DirectoryNotFoundException) &&
                     navigation.Origin == FolderNavigationOrigin.Back)
                 {
-                    var availability = await Task.Run(() => ProbeBackTarget(folder));
+                    var availability = await Task.Run(() => FolderNavigationHistoryCoordinator.ProbeBackTarget(folder));
                     if (!IsPreparationCurrent()) return;
                     if (availability == FolderAvailability.Missing)
                     {
@@ -140,7 +141,7 @@ public partial class MainWindowViewModel
         if (preparedFiles is null && !Directory.Exists(folder))
         {
             // Try to relocate if this was a previously imported folder
-            var existingFolder = await Task.Run(() => _folderRepo.GetByPathAsync(folder));
+            var existingFolder = await Task.Run(() => FolderRepository.GetByPathAsync(folder));
             if (folderWorkToken.IsCancellationRequested || isCurrent?.Invoke() == false ||
                 !IsFolderLocationRequestCurrent(navigation)) return;
             if (existingFolder != null)
@@ -208,7 +209,7 @@ public partial class MainWindowViewModel
         {
             try
             {
-                folderInfo = await Task.Run(() => _folderRepo.GetByPathAsync(folder), folderWorkToken);
+                folderInfo = await Task.Run(() => FolderRepository.GetByPathAsync(folder), folderWorkToken);
             }
             catch (OperationCanceledException) when (folderWorkToken.IsCancellationRequested) { return; }
         }
@@ -304,7 +305,7 @@ public partial class MainWindowViewModel
     {
         var folderWorkToken = CurrentFolderWorkToken;
         if (string.IsNullOrEmpty(CurrentFolder)) return;
-        var fi = await _folderRepo.GetByPathAsync(CurrentFolder);
+        var fi = await FolderRepository.GetByPathAsync(CurrentFolder);
         if (fi == null) return;
         var exts = FileTypeConstants.AllMediaExtensions.ToArray();
         await SyncFolderAsync(CurrentFolder, fi.Id, exts, folderWorkToken);
@@ -316,9 +317,7 @@ public partial class MainWindowViewModel
         });
     }
 
-
-
-    public void ClearSearchHighlight() => _folderTreeIndex.ClearHighlights(FolderTree);
+    public void ClearSearchHighlight() => FolderSidebar.TreeIndex.ClearHighlights(FolderTree);
 
     private void CaptureSelectionForNextPageRefresh()
     {
@@ -355,7 +354,7 @@ public partial class MainWindowViewModel
         bool syncSelection = false,
         bool forceScroll = false,
         Func<bool>? isCurrent = null) =>
-        _folderSidebar.ExpandAndHighlightFolderAsync(targetPath, syncSelection, forceScroll, isCurrent);
+        FolderSidebar.Sidebar.ExpandAndHighlightFolderAsync(targetPath, syncSelection, forceScroll, isCurrent);
 
     public Task RebuildFileListAsync()
     {
@@ -545,7 +544,7 @@ public partial class MainWindowViewModel
         CancelDisplayFilter();
         InvalidateFileSortSnapshot();
         InvalidateContinuousDisplayGeometry();
-        _resultNavigator.IncrementNavigationVersion();
+        SearchWorkspace.ResultNavigator.IncrementNavigationVersion();
         return Interlocked.Increment(ref _folderViewRequestVersion);
     }
 
@@ -553,7 +552,7 @@ public partial class MainWindowViewModel
     {
         CancelDisplayFilter();
         InvalidateContinuousDisplayGeometry();
-        _resultNavigator.IncrementNavigationVersion();
+        SearchWorkspace.ResultNavigator.IncrementNavigationVersion();
         var nextCts = CancellationTokenSource.CreateLinkedTokenSource(CurrentFolderWorkToken);
         var previousCts = Interlocked.Exchange(ref _sortCts, nextCts);
         previousCts.Cancel();

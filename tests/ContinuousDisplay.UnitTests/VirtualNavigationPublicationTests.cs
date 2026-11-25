@@ -1,5 +1,9 @@
 using System.Collections.Concurrent;
+using ImageManager.App.AutoTag;
+using ImageManager.App.Catalog;
 using ImageManager.App.Models;
+using ImageManager.App.Recognition;
+using ImageManager.App.Search;
 using ImageManager.App.ViewModels;
 using ImageManager.Core.Catalog;
 using ImageManager.Core.Models;
@@ -326,11 +330,32 @@ public sealed class VirtualNavigationPublicationTests
         {
             var files = Directory.GetFiles(Context.CreateTempFolderWithImages(4)).Order().ToArray();
             Repository = new NavigationRepository(files);
-            View = new MainWindowViewModel(Context.SettingsRepo, Context.FolderRepo, Context.MetaRepo,
-                Context.TagRepo, Context.SuppressionRepo, Context.SimilarService, Context.DuplicateService,
-                Context.CacheService, Context.PageManager, Context.TagSearchEngine, Context.ArtistStore,
-                Context.ChineseLib, Context.CharacterStore, Context.Messenger, Context.Dispatcher,
-                virtualFolderRepository: Repository);
+            View = new MainWindowViewModel(
+                Context.SettingsRepo,
+                Context.MetaRepo,
+                Context.CacheService,
+                Context.PageManager,
+                Context.Messenger,
+                Context.Dispatcher,
+                new SearchWorkspaceViewModel(
+                    Context.TagSearchEngine,
+                    Context.Messenger,
+                    Context.Dispatcher,
+                    Context.SimilarService),
+                new FolderSidebarViewModel(
+                    Context.FolderRepo,
+                    Context.MetaRepo,
+                    Context.CacheService,
+                    Context.Dispatcher,
+                    virtualFolderRepository: Repository),
+                new BackgroundTaskCenterViewModel(Context.DuplicateService, Context.Messenger, Context.Dispatcher),
+                tagRepo: Context.TagRepo,
+                aiWorkspace: new AiWorkspaceDialogFactory(
+                    Context.ArtistStore,
+                    Context.CharacterStore,
+                    Context.CacheService,
+                    characterTagSuppressionRepo: Context.SuppressionRepo,
+                    chineseLib: Context.ChineseLib));
             View.AppSettings.DetailsPaneOpen = false;
             View.DetailsPane.IsOpen = false;
         }

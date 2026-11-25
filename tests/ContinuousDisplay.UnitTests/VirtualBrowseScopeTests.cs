@@ -234,11 +234,36 @@ public sealed class VirtualBrowseScopeTests
     private static MainWindowViewModel MakeViewModel(
         MainWindowTestContext context, PageManager pages, IVirtualFolderRepository repository,
         IRegionSearchService? region = null) =>
-        new(context.SettingsRepo, context.FolderRepo, context.MetaRepo, context.TagRepo, context.SuppressionRepo,
-            context.SimilarService, context.DuplicateService, context.CacheService, pages,
-            new ImageManager.Infrastructure.Services.TagSearchEngine(context.MetaRepo, context.Messenger, 10),
-            context.ArtistStore, context.ChineseLib, context.CharacterStore, context.Messenger, context.Dispatcher,
-            virtualFolderRepository: repository, regionSearchService: region);
+        new(
+            context.SettingsRepo,
+            context.MetaRepo,
+            context.CacheService,
+            pages,
+            context.Messenger,
+            context.Dispatcher,
+            new ImageManager.App.Search.SearchWorkspaceViewModel(
+                new ImageManager.Infrastructure.Services.TagSearchEngine(context.MetaRepo, context.Messenger, 10),
+                context.Messenger,
+                context.Dispatcher,
+                context.SimilarService,
+                region),
+            new ImageManager.App.Catalog.FolderSidebarViewModel(
+                context.FolderRepo,
+                context.MetaRepo,
+                context.CacheService,
+                context.Dispatcher,
+                virtualFolderRepository: repository),
+            new ImageManager.App.AutoTag.BackgroundTaskCenterViewModel(
+                context.DuplicateService,
+                context.Messenger,
+                context.Dispatcher),
+            tagRepo: context.TagRepo,
+            aiWorkspace: new ImageManager.App.Recognition.AiWorkspaceDialogFactory(
+                context.ArtistStore,
+                context.CharacterStore,
+                context.CacheService,
+                characterTagSuppressionRepo: context.SuppressionRepo,
+                chineseLib: context.ChineseLib));
 
     private sealed class ScopeRecordingRegionService(string result) : IRegionSearchService
     {

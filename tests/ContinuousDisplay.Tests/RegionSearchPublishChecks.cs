@@ -5,8 +5,11 @@ using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.Messaging;
+using ImageManager.App.AutoTag;
+using ImageManager.App.Catalog;
 using ImageManager.App.Controls;
 using ImageManager.App.Helpers;
+using ImageManager.App.Search;
 using ImageManager.App.Models;
 using ImageManager.App.Services;
 using ImageManager.App.ViewModels;
@@ -62,8 +65,16 @@ internal static class RegionSearchPublishChecks
         typeof(ImageManager.App.App).GetProperty("Services")!.SetValue(null, services);
         typeof(ImageManager.App.App).GetProperty("UI")!.SetValue(null, dispatcher);
         var tags = new TagSearchEngine(repo, messenger, ImagePaging.Default);
-        var vm = new MainWindowViewModel(null!, null!, repo, null!, null!, null!, null!, cache, page,
-            tags, null!, null!, null!, messenger, dispatcher, regionSearchService: regionSearch);
+        var vm = new MainWindowViewModel(
+            null!,
+            repo,
+            cache,
+            page,
+            messenger,
+            dispatcher,
+            new SearchWorkspaceViewModel(tags, messenger, dispatcher, regionSearchService: regionSearch),
+            new FolderSidebarViewModel(null!, repo, cache, dispatcher),
+            new BackgroundTaskCenterViewModel(null!, messenger, dispatcher));
         vm.WaterfallMode = "Horizontal";
         typeof(MainWindowViewModel).GetField("_allFiles", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(vm, paths);
         typeof(MainWindowViewModel).GetField("_displayFilteredFiles", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(vm, paths);

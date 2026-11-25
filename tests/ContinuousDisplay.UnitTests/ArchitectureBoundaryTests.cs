@@ -330,16 +330,16 @@ public sealed class ArchitectureBoundaryTests
     {
         var vmDir = Path.Combine(FindSrcDirectory(), "ImageManager.App", "ViewModels");
         var partialFiles = Directory.GetFiles(vmDir, "MainWindowViewModel*.cs", SearchOption.TopDirectoryOnly);
-        Assert.True(partialFiles.Length <= 16,
-            $"MainWindowViewModel partial file count must not exceed 16 (found {partialFiles.Length}). Split new logic into standalone child ViewModels or services.");
+        Assert.True(partialFiles.Length <= 9,
+            $"MainWindowViewModel partial file count must not exceed 9 (found {partialFiles.Length}). Split new logic into standalone child ViewModels or services.");
 
         var ctors = typeof(ImageManager.App.ViewModels.MainWindowViewModel).GetConstructors();
         Assert.NotEmpty(ctors);
         foreach (var ctor in ctors)
         {
             var paramCount = ctor.GetParameters().Length;
-            Assert.True(paramCount <= 25,
-                $"MainWindowViewModel constructor parameter count must not exceed 25 (found {paramCount}).");
+            Assert.True(paramCount <= 14,
+                $"MainWindowViewModel constructor parameter count must not exceed 14 (found {paramCount}).");
         }
     }
 

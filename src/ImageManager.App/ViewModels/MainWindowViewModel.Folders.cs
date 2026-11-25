@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
+using ImageManager.App.Catalog;
 using ImageManager.App.Models;
 using ImageManager.App.Services;
 using ImageManager.Common.Constants;
@@ -22,7 +23,57 @@ public partial class MainWindowViewModel
     [ObservableProperty]
     private ObservableCollection<FolderViewItem> _folderItems = new();
 
-    public BatchObservableCollection<FolderTreeNode> FlattenedFolderTree => _flattenedFolderTreeSource.VisibleNodes;
+    public BatchObservableCollection<FolderTreeNode> FlattenedFolderTree => FolderSidebar.FlattenedFolderTree;
+    public ObservableCollection<VirtualFolderTreeNode> VirtualFolderTree => FolderSidebar.VirtualFolderTree;
+    public BatchObservableCollection<VirtualFolderTreeNode> FlattenedVirtualFolderTree => FolderSidebar.FlattenedVirtualFolderTree;
+
+    public bool CanUseFolderNavigationShortcuts => CurrentLocation is not null &&
+        !IsShowingSearchResult && !IsRegionSearchActive && !SearchCoordinator.HasSimilarityScores;
+
+    public Task NavigateBackAsync() => FolderSidebar.History.NavigateBackAsync();
+    public Task NavigateToParentAsync() => FolderSidebar.History.NavigateToParentAsync();
+    internal FolderNavigationRequest BeginFolderLocationRequest(FolderNavigationOrigin origin) => FolderSidebar.History.BeginRequest(origin);
+    internal bool IsFolderLocationRequestCurrent(FolderNavigationRequest? navigation) => FolderSidebar.History.IsRequestCurrent(navigation);
+    private void CommitFolderHistory(BrowseLocation destination, FolderNavigationRequest? navigation) => FolderSidebar.History.CommitHistory(destination, navigation);
+    private void CommitPhysicalFolderLocation(string folder, BrowseLocation location, FolderNavigationRequest? navigation) => FolderSidebar.History.CommitPhysicalLocation(folder, location, navigation);
+
+    public Task RefreshVirtualFolderTreeAsync(CancellationToken ct = default) => FolderSidebar.RefreshVirtualFolderTreeAsync(ct);
+    public Task AddToVirtualFolderAsync(long targetFolderId, IReadOnlyCollection<MediaReference> selection, CancellationToken ct = default) =>
+        FolderSidebar.AddToVirtualFolderAsync(targetFolderId, selection, ct);
+    internal Task<VirtualFolderInfo> CreateVirtualFolderAsync(long? parentId, string name, CancellationToken ct = default) =>
+        FolderSidebar.CreateVirtualFolderAsync(parentId, name, ct);
+    internal Task RenameVirtualFolderAsync(long id, string name, CancellationToken ct = default) =>
+        FolderSidebar.RenameVirtualFolderAsync(id, name, ct);
+    internal Task DeleteVirtualFolderAsync(long id, string token, IReadOnlyList<long> ancestorIds, CancellationToken ct = default) =>
+        FolderSidebar.DeleteVirtualFolderAsync(id, token, ancestorIds, ct);
+    internal Task RemoveVirtualMembershipsAsync(long rootId, bool recursive,
+        IReadOnlyCollection<VirtualFolderMembership> memberships, CancellationToken ct = default) =>
+        FolderSidebar.RemoveVirtualMembershipsAsync(rootId, recursive, memberships, ct);
+    internal static string DescribeVirtualFolderError(Exception ex) => FolderSidebarViewModel.DescribeVirtualFolderError(ex);
+    public Task<IReadOnlyList<MediaReference>> ResolveMediaReferencesAsync(IEnumerable<string> paths, CancellationToken ct = default) =>
+        FolderSidebar.ResolveMediaReferencesAsync(paths, ct);
+    public Task RelinkVirtualMediaAsync(long mediaId, string expectedOldPath, string newPath, CancellationToken ct = default) =>
+        FolderSidebar.RelinkVirtualMediaAsync(mediaId, expectedOldPath, newPath, ct);
+
+    private void ResetFolderCovers(BrowseLocation? target = null) => FolderSidebar.Covers.Reset(target);
+    private void PruneFolderCovers(IEnumerable<FolderViewItem> cards) => FolderSidebar.Covers.Prune(cards);
+    private FolderCoverResolution? GetFolderCover(BrowseLocation location) => FolderSidebar.Covers.GetCover(location);
+    private Task EnsureFolderCoverAsync(BrowseLocation location, bool validate = false, bool probeSource = false) =>
+        FolderSidebar.Covers.EnsureCoverAsync(location, validate, probeSource);
+    private Task RefreshKnownFolderCoversAsync() => FolderSidebar.Covers.RefreshKnownCoversAsync();
+
+    public async Task RefreshLocationWithCoversAsync()
+    {
+        var location = CurrentLocation;
+        ResetFolderCovers();
+        QueueDetailsSelectionRefresh();
+        if (IsVirtualLocation) await RefreshVirtualLocationAsync();
+        else if (ShowAllSubfolders) await RebuildFileListAsync();
+        else await SyncCurrentFolderAsync();
+        if (!SameLocation(location, CurrentLocation)) return;
+        await RefreshFolderItemsAsync();
+        await RefreshKnownFolderCoversAsync();
+    }
 
     private CancellationTokenSource? _folderCardWorkCts;
     private CancellationTokenSource? _viewportCoverDebounceCts;
@@ -170,7 +221,7 @@ public partial class MainWindowViewModel
 
     partial void OnFolderItemsChanged(ObservableCollection<FolderViewItem> value)
     {
-        RebuildFolderCardIndex(value);
+        FolderSidebar.Covers.RebuildCardIndex(value);
         _hasReportedFolderViewport = false;
         _folderVisibleRange = default;
         _folderRetainedRange = default;
@@ -181,7 +232,7 @@ public partial class MainWindowViewModel
 
     private void CancelFolderCardWork()
     {
-        _folderCardCounts.Cancel();
+        FolderSidebar.CardCounts.Cancel();
         _viewportCoverDebounceCts?.Cancel();
         _viewportCoverDebounceCts?.Dispose();
         _viewportCoverDebounceCts = null;
@@ -275,7 +326,7 @@ public partial class MainWindowViewModel
                 FolderItems = new ObservableCollection<FolderViewItem>(items);
                 _folderThumbnailDecodeWidth = GetFolderThumbnailDecodeWidth();
                 var workToken = ResetFolderCardWorkScope(cancellationToken);
-                _folderCardCounts.StartWorkers(requestVersion, FolderItems, isVirtual: false, workToken);
+                FolderSidebar.CardCounts.StartWorkers(requestVersion, FolderItems, isVirtual: false, workToken);
                 ScheduleVisibleFolderCardWork(debounceColdCovers: false);
             }
         });
@@ -319,7 +370,7 @@ public partial class MainWindowViewModel
             if (!ShowAllSubfolders && cards.Length > 0)
             {
                 var workToken = ResetFolderCardWorkScope(token);
-                _folderCardCounts.StartWorkers(request, FolderItems, isVirtual: true, workToken);
+                FolderSidebar.CardCounts.StartWorkers(request, FolderItems, isVirtual: true, workToken);
                 ScheduleVisibleFolderCardWork(debounceColdCovers: false);
             }
         }
@@ -336,7 +387,7 @@ public partial class MainWindowViewModel
         var range = GetEffectiveFolderViewportRange();
         if (range.IsEmpty) return;
 
-        _folderCardCounts.PrioritizeVisibleRange(Volatile.Read(ref _folderItemsRequestVersion), range);
+        FolderSidebar.CardCounts.PrioritizeVisibleRange(Volatile.Read(ref _folderItemsRequestVersion), range);
 
         var coldLocations = new List<BrowseLocation>();
         var cachedToValidate = new List<(BrowseLocation Location, string Path, string? Version)>();
@@ -344,12 +395,11 @@ public partial class MainWindowViewModel
         for (var i = range.StartIndex; i < range.EndExclusive && i < FolderItems.Count; i++)
         {
             var card = FolderItems[i];
-            var location = GetCardLocation(card);
+            var location = FolderCoverCoordinator.GetCardLocation(card);
             if (!seen.Add(location.CacheKey)) continue;
 
-            if (!forceRefreshCovers && _folderCovers.TryGetValue(location.CacheKey, out var existing))
+            if (!forceRefreshCovers && FolderSidebar.Covers.TryGetCachedCover(location.CacheKey, out var read))
             {
-                var read = existing.Read();
                 if (!string.Equals(card.CoverMediaPath, read.Path, StringComparison.OrdinalIgnoreCase) ||
                     !ReferenceEquals(card.ThumbnailData, read.Preview?.Data))
                 {
@@ -362,7 +412,7 @@ public partial class MainWindowViewModel
                 continue;
             }
 
-            if (!_folderCoverJobs.ContainsKey(location.CacheKey))
+            if (!FolderSidebar.Covers.IsJobActive(location.CacheKey))
                 coldLocations.Add(location);
         }
 
@@ -436,7 +486,7 @@ public partial class MainWindowViewModel
                     var activeKeys = new HashSet<string>(StringComparer.Ordinal);
                     var range = GetEffectiveFolderViewportRange();
                     for (var i = range.StartIndex; i < range.EndExclusive && i < FolderItems.Count; i++)
-                        activeKeys.Add(GetCardLocation(FolderItems[i]).CacheKey);
+                        activeKeys.Add(FolderCoverCoordinator.GetCardLocation(FolderItems[i]).CacheKey);
 
                     foreach (var loc in coldLocations)
                     {
@@ -503,16 +553,16 @@ public partial class MainWindowViewModel
     }
 
     private Task SyncTreeWithLiveDirectoriesAsync(string folder, IReadOnlyList<string> liveDirectories, CancellationToken ct) =>
-        _folderTreeSync.SyncTreeWithLiveDirectoriesAsync(folder, liveDirectories, ct);
+        FolderSidebar.TreeSync.SyncTreeWithLiveDirectoriesAsync(folder, liveDirectories, ct);
 
     public Task HandleLocalFolderDeletedAsync(string deletedFolderPath, CancellationToken ct = default) =>
-        _folderTreeSync.HandleLocalFolderDeletedAsync(deletedFolderPath, ct);
+        FolderSidebar.TreeSync.HandleLocalFolderDeletedAsync(deletedFolderPath, ct);
 
     public Task HandleLocalFolderCreatedOrCopiedAsync(string createdFolderPath, CancellationToken ct = default) =>
-        _folderTreeSync.HandleLocalFolderCreatedOrCopiedAsync(createdFolderPath, ct);
+        FolderSidebar.TreeSync.HandleLocalFolderCreatedOrCopiedAsync(createdFolderPath, ct);
 
     public Task HandleLocalFolderMovedAsync(string sourceDir, string destinationDir, CancellationToken ct = default) =>
-        _folderTreeSync.HandleLocalFolderMovedAsync(sourceDir, destinationDir, ct);
+        FolderSidebar.TreeSync.HandleLocalFolderMovedAsync(sourceDir, destinationDir, ct);
 
     private bool IsCurrentFolderRequest(string folder, int requestVersion) =>
         requestVersion == Volatile.Read(ref _folderItemsRequestVersion) &&
@@ -556,11 +606,12 @@ public partial class MainWindowViewModel
         int decodeWidth,
         CancellationToken cancellationToken)
     {
+        var location = FolderCoverCoordinator.GetCardLocation(item);
         if (cancellationToken.IsCancellationRequested ||
             requestVersion != Volatile.Read(ref _folderThumbnailRequestVersion) ||
-            !_folderCardsByCacheKey.ContainsKey(GetCardLocation(item).CacheKey))
+            !FolderSidebar.Covers.HasCardForLocation(location))
             return Task.CompletedTask;
-        return EnsureFolderCoverAsync(GetCardLocation(item), validate: true);
+        return EnsureFolderCoverAsync(location, validate: true);
     }
 
     public async Task OpenFolderFromCardAsync(FolderViewItem item)
@@ -582,7 +633,7 @@ public partial class MainWindowViewModel
 
     public Task OpenFolderFromCardAsync(string folderPath)
     {
-        var cards = GetCardsForLocation(BrowseLocation.ForPhysical(folderPath));
+        var cards = FolderSidebar.Covers.GetCardsForLocation(BrowseLocation.ForPhysical(folderPath));
         var item = cards.Count > 0 ? cards[0] : null;
         return item != null
             ? OpenFolderFromCardAsync(item)

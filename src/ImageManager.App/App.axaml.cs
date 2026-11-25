@@ -7,8 +7,10 @@ using Avalonia.Styling;
 using Avalonia.Markup.Xaml;
 using CommunityToolkit.Mvvm.Messaging;
 using ImageManager.App.AutoTag;
+using ImageManager.App.Catalog;
 using ImageManager.App.Helpers;
 using ImageManager.App.Recognition;
+using ImageManager.App.Search;
 using ImageManager.App.Services;
 using ImageManager.App.ViewModels;
 using ImageManager.App.Views;
@@ -228,6 +230,8 @@ public partial class App : Application
         services.AddSingleton<Services.ImagePreloader>();
         services.AddSingleton<AiWorkspaceDialogFactory>();
         services.AddTransient<BackgroundTaskCenterViewModel>();
+        services.AddTransient<SearchWorkspaceViewModel>();
+        services.AddTransient<FolderSidebarViewModel>();
         services.AddSingleton<MainWindowViewModel>();
 
         return services.BuildServiceProvider();

@@ -1,6 +1,10 @@
 using System.Reflection;
 using CommunityToolkit.Mvvm.Messaging;
+using ImageManager.App.AutoTag;
+using ImageManager.App.Catalog;
 using ImageManager.App.Models;
+using ImageManager.App.Recognition;
+using ImageManager.App.Search;
 using ImageManager.App.Services;
 using ImageManager.App.ViewModels;
 using ImageManager.Core.Models;
@@ -211,21 +215,30 @@ public sealed class FolderCardViewportLoadingTests : IDisposable
 
             ViewModel = new MainWindowViewModel(
                 settingsRepo,
-                FolderRepo,
                 metaRepo,
-                tagRepo,
-                new FakeCharacterTagSuppressionRepository(),
-                new FakeSimilarImageService(),
-                new FakeDuplicateService(),
                 ThumbCache,
                 PageManager,
-                new TagSearchEngine(metaRepo, messenger, ImagePaging.Default),
-                new FakeArtistEmbeddingStore(),
-                new FakeChineseTagLibrary(),
-                new FakeCharacterEmbeddingStore(),
                 messenger,
                 dispatcher,
-                folderTreeCacheService: TreeCache);
+                new SearchWorkspaceViewModel(
+                    new TagSearchEngine(metaRepo, messenger, ImagePaging.Default),
+                    messenger,
+                    dispatcher,
+                    new FakeSimilarImageService()),
+                new FolderSidebarViewModel(
+                    FolderRepo,
+                    metaRepo,
+                    ThumbCache,
+                    dispatcher,
+                    folderTreeCacheService: TreeCache),
+                new BackgroundTaskCenterViewModel(new FakeDuplicateService(), messenger, dispatcher),
+                tagRepo: tagRepo,
+                aiWorkspace: new AiWorkspaceDialogFactory(
+                    new FakeArtistEmbeddingStore(),
+                    new FakeCharacterEmbeddingStore(),
+                    ThumbCache,
+                    characterTagSuppressionRepo: new FakeCharacterTagSuppressionRepository(),
+                    chineseLib: new FakeChineseTagLibrary()));
         }
 
         public void Dispose()

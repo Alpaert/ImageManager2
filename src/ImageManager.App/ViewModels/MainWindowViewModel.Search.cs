@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.Input;
+using ImageManager.App.Catalog;
 using ImageManager.App.Models;
 using ImageManager.Common.Helpers;
 using ImageManager.Core.Catalog;
@@ -18,18 +19,18 @@ public partial class MainWindowViewModel
     private Task SearchByTag() => SearchCoordinator.SearchByTagAsync(TagSearchText);
 
     [RelayCommand]
-    private Task SelectTagSuggestion(TagCount tag) => _tagSuggestions.SelectSuggestion(tag);
+    private Task SelectTagSuggestion(TagCount tag) => SearchWorkspace.TagSuggestions.SelectSuggestion(tag);
 
-    partial void OnTagSearchTextChanged(string value) => _tagSuggestions.OnTagSearchTextChanged(value);
-    partial void OnCoTagFilterTextChanged(string value) => _tagSuggestions.OnCoTagFilterTextChanged(value);
+    partial void OnTagSearchTextChanged(string value) => SearchWorkspace.TagSuggestions.OnTagSearchTextChanged(value);
+    partial void OnCoTagFilterTextChanged(string value) => SearchWorkspace.TagSuggestions.OnCoTagFilterTextChanged(value);
 
     public Task OnTagSearchGotFocusAsync(bool preserveCurrentMode = false) =>
-        _tagSuggestions.OnGotFocusAsync(preserveCurrentMode, IsTagSearchPopupOpen);
+        SearchWorkspace.TagSuggestions.OnGotFocusAsync(preserveCurrentMode, IsTagSearchPopupOpen);
 
-    public void DismissTagSearchSuggestions() => _tagSuggestions.Dismiss();
-    private void ResetTagSuggestionContext() => _tagSuggestions.ResetContext();
-    private void InvalidateCoTagSuggestionCache() => _tagSuggestions.InvalidateCoTagCache();
-    private void InvalidateTagSuggestionRequest() => _tagSuggestions.InvalidateRequest();
+    public void DismissTagSearchSuggestions() => SearchWorkspace.TagSuggestions.Dismiss();
+    private void ResetTagSuggestionContext() => SearchWorkspace.TagSuggestions.ResetContext();
+    private void InvalidateCoTagSuggestionCache() => SearchWorkspace.TagSuggestions.InvalidateCoTagCache();
+    private void InvalidateTagSuggestionRequest() => SearchWorkspace.TagSuggestions.InvalidateRequest();
 
     // ==================== Incremental View Removal ====================
 
@@ -47,7 +48,7 @@ public partial class MainWindowViewModel
         var continuousAnchor = _continuousVisibleRange.StartIndex;
         var continuousSource = wasContinuous ? ContinuousImageItemSource : null;
         var continuousSnapshot = wasContinuous ? ContinuousDisplayGeometrySnapshot : null;
-        var selectedResult = _resultNavigator.CaptureSelectedResultPath();
+        var selectedResult = SearchWorkspace.ResultNavigator.CaptureSelectedResultPath();
 
         if (wasContinuous && continuousAnchor > 0)
             continuousAnchor -= ActiveFileList.Take(continuousAnchor).Count(deletedPaths.Contains);
@@ -63,12 +64,12 @@ public partial class MainWindowViewModel
         _selectedFilePaths.RemoveWhere(deletedPaths.Contains);
         QueueDetailsSelectionRefresh();
 
-        if (_tagSearch.SearchResultFiles.RemoveAll(deletedPaths.Contains) > 0)
-            _tagSearch.NotifySearchResultFilesChanged();
-        if (_tagSearch.IsSuggestionCoTagMode)
+        if (SearchWorkspace.TagSearch.SearchResultFiles.RemoveAll(deletedPaths.Contains) > 0)
+            SearchWorkspace.TagSearch.NotifySearchResultFilesChanged();
+        if (SearchWorkspace.TagSearch.IsSuggestionCoTagMode)
         {
             InvalidateCoTagSuggestionCache();
-            _ = _tagSearch.RefreshCurrentCoTagSuggestionsAsync();
+            _ = SearchWorkspace.TagSearch.RefreshCurrentCoTagSuggestionsAsync();
         }
 
         if (filterNeedsRebuild)
@@ -81,8 +82,8 @@ public partial class MainWindowViewModel
         _publishedDisplayFilterVersion = deletionVersion;
         _displayFilterUnknownPaths.ExceptWith(deletedPaths);
         DisplayFilterUnknownCount = _displayFilterUnknownPaths.Count;
-        DisplayFilterSourceCount = (IsShowingSearchResult ? _tagSearch.SearchResultFiles : _allFiles).Count;
-        _resultNavigator.ReconcileAfterDeletion(deletedPaths, selectedResult, ResultNavigationFiles);
+        DisplayFilterSourceCount = (IsShowingSearchResult ? SearchWorkspace.TagSearch.SearchResultFiles : _allFiles).Count;
+        SearchWorkspace.ResultNavigator.ReconcileAfterDeletion(deletedPaths, selectedResult, ResultNavigationFiles);
 
         var wasNavigating = _isNavigating;
         _isNavigating = true;
@@ -264,7 +265,7 @@ public partial class MainWindowViewModel
         {
             sortSnapshot = await BuildFileSortSnapshotAsync(
                 sorted, showAllSubfolders, mutationVersion, useFolderQuery: true, sortToken);
-            searchSource = _tagSearch.SearchResultFiles;
+            searchSource = SearchWorkspace.TagSearch.SearchResultFiles;
             sortedSearch = !SearchCoordinator.HasSimilarityScores ? searchSource.ToList() : null;
             var sortMainTask = SortFilesAsync(sorted, order, showAllSubfolders, sortScope, sortSnapshot, sortToken);
             Task sortSearchTask = Task.CompletedTask;
@@ -302,8 +303,8 @@ public partial class MainWindowViewModel
         }
 
         PublishAllFiles(sorted, sortSnapshot, contentChanged: false);
-        if (sortedSearch is not null && ReferenceEquals(searchSource, _tagSearch.SearchResultFiles))
-            _tagSearch.SearchResultFiles = sortedSearch;
+        if (sortedSearch is not null && ReferenceEquals(searchSource, SearchWorkspace.TagSearch.SearchResultFiles))
+            SearchWorkspace.TagSearch.SearchResultFiles = sortedSearch;
         if (!await RebuildDisplayFilterAsync(CurrentPage)) return;
 
         StatusText = SortOrderPresentation.FormatStatus(order, sortScope, showAllSubfolders);
@@ -316,7 +317,7 @@ public partial class MainWindowViewModel
     {
         InvalidateSearchRequest();
         ResetTagSuggestionContext();
-        _tagSearch.ClearSearchResults();
+        SearchWorkspace.TagSearch.ClearSearchResults();
         TagSearchText = string.Empty;
         CurrentTagFilter = string.Empty;
         DisplayFilter = new();
@@ -358,10 +359,10 @@ public partial class MainWindowViewModel
         IsShowingSearchResult ? ActiveFileList : _filteredNavigationFiles;
 
     [RelayCommand]
-    private Task PrevResult() => _resultNavigator.PrevResultAsync();
+    private Task PrevResult() => SearchWorkspace.ResultNavigator.PrevResultAsync();
 
     [RelayCommand]
-    private Task NextResult() => _resultNavigator.NextResultAsync();
+    private Task NextResult() => SearchWorkspace.ResultNavigator.NextResultAsync();
 
     private async Task<bool> SwitchToNavigationFolderAsync(
         string targetDir,
@@ -380,7 +381,7 @@ public partial class MainWindowViewModel
         if (!await UpdateDisplayFilterAsync(preserveNavigation: true) || !isCurrentNavigation())
             return false;
 
-        _resultNavigator.CurrentResultIndex = Math.Max(0, ResultNavigationFiles.FindIndex(f =>
+        SearchWorkspace.ResultNavigator.CurrentResultIndex = Math.Max(0, ResultNavigationFiles.FindIndex(f =>
             string.Equals(f, targetPath, StringComparison.OrdinalIgnoreCase)));
         SetDisplayPaging();
         _pageManager.InvalidateCache();
@@ -399,7 +400,7 @@ public partial class MainWindowViewModel
         if (!IsShowingSearchResult) return;
         InvalidateSearchRequest();
         ResetTagSuggestionContext();
-        _tagSearch.ClearSearchResults();
+        SearchWorkspace.TagSearch.ClearSearchResults();
         IsShowingSearchResult = false;
         SearchCoordinator.ClearSimilarityResults();
         NotifyFolderSectionSearchStateChanged();
@@ -408,5 +409,122 @@ public partial class MainWindowViewModel
         var page = _pageManager.TryRestorePreSearchState(out var savedPage) ? savedPage : 0;
         if (!await RebuildDisplayFilterAsync(page)) return;
         ScrollRestoreRequested?.Invoke();
+    }
+
+    // ==================== Region Search Forwarding ====================
+
+    public bool IsRegionSearchActive => SearchWorkspace.IsRegionSearchActive;
+    public bool IsRegionSearchBusy => SearchWorkspace.IsRegionSearchBusy;
+    public bool HasRegionSearchResults => SearchWorkspace.HasRegionSearchResults;
+    public string RegionSearchStatus
+    {
+        get => SearchWorkspace.RegionSearchStatus;
+        set => SearchWorkspace.RegionSearchStatus = value;
+    }
+    public string RegionSearchInputName => SearchWorkspace.RegionSearchInputName;
+    public string RegionSearchConditionText => SearchWorkspace.RegionSearchConditionText;
+    public int RegionSearchResultCount => SearchWorkspace.RegionSearchResultCount;
+    public bool RegionSearchRecursive
+    {
+        get => SearchWorkspace.RegionSearchRecursive;
+        set => SearchWorkspace.RegionSearchRecursive = value;
+    }
+    public string RegionSearchResultLimitLabel => SearchWorkspace.RegionSearchResultLimitLabel;
+    public double RegionSearchRestoreOffset => SearchWorkspace.RegionSearchRestoreOffset;
+    public bool CanRestoreRegionSearchScroll => SearchWorkspace.CanRestoreRegionSearchScroll;
+    public bool UseRegionSearchOnImageDrop
+    {
+        get => SearchWorkspace.UseRegionSearchOnImageDrop;
+        set => SearchWorkspace.UseRegionSearchOnImageDrop = value;
+    }
+    public bool CanSelectWholeImageSearchMode => SearchWorkspace.CanSelectWholeImageSearchMode;
+    public string ImageDropSearchHint => SearchWorkspace.ImageDropSearchHint;
+
+    public void BeginRegionSearchSession(double scrollOffset) => SearchWorkspace.BeginRegionSearchSession(scrollOffset);
+    public void SuspendRegionSearch() => SearchWorkspace.SuspendRegionSearch();
+    public void StopRegionSearch() => SearchWorkspace.StopRegionSearch();
+    public void InvalidateRegionSearchInput() => SearchWorkspace.InvalidateRegionSearchInput();
+    public void UpdateRegionSearchInputState(string? path, ImageRegion? region, RegionSearchMode mode, bool awaitingSelection) =>
+        SearchWorkspace.UpdateRegionSearchInputState(path, region, mode, awaitingSelection);
+    public Task RefreshRegionSearchSettingsAsync() => SearchWorkspace.RefreshRegionSearchSettingsAsync();
+    public Task QueueRegionSearchAsync(string path, ImageRegion? region, RegionSearchMode mode, bool immediate = false) =>
+        SearchWorkspace.QueueRegionSearchAsync(path, region, mode, immediate);
+    public Task ExitRegionSearchSessionAsync() => SearchWorkspace.ExitRegionSearchSessionAsync();
+    private void AbandonRegionSearchSession() => SearchWorkspace.AbandonRegionSearchSession();
+    private void ReleaseRegionModelLease() => SearchWorkspace.ReleaseRegionModelLease();
+    private void RemapRegionSnapshot(IReadOnlyDictionary<string, string> browsePaths, MediaScopeSnapshot? newSearchScope) =>
+        SearchWorkspace.RemapRegionSnapshot(browsePaths, newSearchScope);
+    private void RemoveFilesFromRegionSnapshot(HashSet<string> removedPaths) =>
+        SearchWorkspace.RemoveFilesFromRegionSnapshot(removedPaths);
+    public Task SaveImageDropPreferenceAsync() => SearchWorkspace.SaveImageDropPreferenceAsync();
+
+    private async Task<bool> RebuildSearchDisplayAsync(
+        Func<bool> isCurrent, bool renderPage = true, int preferredPage = 0, bool newSearch = false)
+    {
+        if (!isCurrent() || !await UpdateDisplayFilterCoreAsync(newSearch: newSearch, isCurrent: isCurrent) || !isCurrent())
+            return false;
+        _pageManager.CancelCurrentLoads();
+        _pageManager.InvalidateCache();
+        SetDisplayPaging();
+        if (TotalPages == 0)
+        {
+            _isNavigating = true;
+            CurrentPage = 0;
+            _isNavigating = false;
+            Images = new();
+            LoadedInfoText = "";
+        }
+        else if (renderPage) await ShowPageAsync(Math.Clamp(preferredPage, 0, TotalPages - 1));
+        return isCurrent();
+    }
+
+    private async Task PublishRankedSimilarityResultsAsync(
+        IReadOnlyList<SimilaritySearchResult> results, Func<bool> isCurrent, CancellationToken token = default,
+        MediaScopeSnapshot? searchScope = null)
+    {
+        var paths = results.Select(result => result.FilePath).ToArray();
+        DisplayFilterOptions options;
+        AppliedRatingFilter? ratings;
+        DisplayFilterResult filtered;
+        do
+        {
+            if (!isCurrent()) return;
+            options = DisplayFilter;
+            ratings = await ReadRatingFilterAsync(paths, options, null, token);
+            filtered = await FilterDisplayPathsAsync(paths, options, ratings, token);
+        } while (options != DisplayFilter);
+        if (!isCurrent()) return;
+        CancelDisplayFilter();
+        _pageManager.CancelCurrentLoads();
+        _pageManager.InvalidateCache();
+        SearchWorkspace.TagSearch.SearchResultFiles = paths.ToList();
+        _searchScopeSnapshot = searchScope;
+        SearchCoordinator.ReplaceSimilarityResults(results);
+        IsShowingSearchResult = true;
+        _searchRatingFilter = ratings;
+        _displayFilteredFiles = filtered.Files;
+        _filteredNavigationFiles = new();
+        _displayFilterUnknownPaths = filtered.UnknownDimensionsPaths ?? new(StringComparer.OrdinalIgnoreCase);
+        DisplayFilterSourceCount = paths.Length;
+        DisplayFilterUnknownCount = filtered.UnknownDimensionsCount;
+        _publishedDisplayFilterVersion = _displayFilterVersion;
+        InvalidateContinuousDisplayGeometry();
+        ReconcileSelectionWithPublishedResults();
+        SearchWorkspace.ResultNavigator.CurrentResultIndex = 0;
+        SetDisplayPaging();
+        NotifyDisplayFilterState();
+        NotifyFolderSectionSearchStateChanged();
+        if (TotalPages > 0) await ShowPageAsync(0);
+        else
+        {
+            _isNavigating = true;
+            CurrentPage = 0;
+            _isNavigating = false;
+            Images = new();
+            LoadedInfoText = "";
+        }
+        if (!isCurrent()) return;
+        if (ActiveFileList.Count > 0) ReplaceSelectedFiles(new[] { ActiveFileList[0] });
+        ScrollSearchResultsToTopRequested?.Invoke();
     }
 }

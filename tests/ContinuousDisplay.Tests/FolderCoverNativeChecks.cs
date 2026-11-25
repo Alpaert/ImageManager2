@@ -8,8 +8,11 @@ using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CommunityToolkit.Mvvm.Messaging;
+using ImageManager.App.AutoTag;
+using ImageManager.App.Catalog;
 using ImageManager.App.Helpers;
 using ImageManager.App.Models;
+using ImageManager.App.Search;
 using ImageManager.Core.Catalog;
 using ImageManager.App.Services;
 using ImageManager.App.ViewModels;
@@ -80,9 +83,18 @@ internal static class FolderCoverNativeChecks
             .AddSingleton<ITagRepository>(tagRepo).BuildServiceProvider();
         typeof(ImageManager.App.App).GetProperty("Services")!.SetValue(null, services);
         typeof(ImageManager.App.App).GetProperty("UI")!.SetValue(null, dispatcher);
-        var vm = new MainWindowViewModel(settings, folders, repo, tagRepo, null!, null!, null!, cache, page,
-            new TagSearchEngine(repo, messenger, ImagePaging.Default), null!, null!, null!, messenger, dispatcher,
-            virtualFolderRepository: collections);
+        var tags = new TagSearchEngine(repo, messenger, ImagePaging.Default);
+        var vm = new MainWindowViewModel(
+            settings,
+            repo,
+            cache,
+            page,
+            messenger,
+            dispatcher,
+            new SearchWorkspaceViewModel(tags, messenger, dispatcher),
+            new FolderSidebarViewModel(folders, repo, cache, dispatcher, virtualFolderRepository: collections),
+            new BackgroundTaskCenterViewModel(null!, messenger, dispatcher),
+            tagRepo: tagRepo);
         vm.SyncUISettingsFromAppData();
         var window = new TestMainWindow
         {

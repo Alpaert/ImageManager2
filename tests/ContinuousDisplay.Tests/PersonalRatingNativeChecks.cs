@@ -10,8 +10,11 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CommunityToolkit.Mvvm.Messaging;
 using CommunityToolkit.Mvvm.Input;
+using ImageManager.App.AutoTag;
+using ImageManager.App.Catalog;
 using ImageManager.App.Controls;
 using ImageManager.App.Helpers;
+using ImageManager.App.Search;
 using ImageManager.App.Services;
 using ImageManager.App.ViewModels;
 using ImageManager.App.Views;
@@ -60,8 +63,18 @@ internal static class PersonalRatingNativeChecks
             .BuildServiceProvider();
         typeof(ImageManager.App.App).GetProperty("Services")!.SetValue(null, services);
         typeof(ImageManager.App.App).GetProperty("UI")!.SetValue(null, dispatcher);
-        var vm = new MainWindowViewModel(settings, folders, repo, new TagRepository(factory), null!, null!, null!, cache,
-            page, tags, null!, null!, null!, messenger, dispatcher);
+        var tagRepo = new TagRepository(factory);
+        var vm = new MainWindowViewModel(
+            settings,
+            repo,
+            cache,
+            page,
+            messenger,
+            dispatcher,
+            new SearchWorkspaceViewModel(tags, messenger, dispatcher),
+            new FolderSidebarViewModel(folders, repo, cache, dispatcher),
+            new BackgroundTaskCenterViewModel(null!, messenger, dispatcher),
+            tagRepo: tagRepo);
         vm.AppSettings.ShowThumbnailPersonalRating = true;
         vm.SyncUISettingsFromAppData();
         typeof(MainWindowViewModel).GetField("_allFiles", PrivateInstance)!.SetValue(vm, paths.ToList());

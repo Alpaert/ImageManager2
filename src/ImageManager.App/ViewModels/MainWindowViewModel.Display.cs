@@ -429,7 +429,7 @@ partial void OnCornerRadiusDipChanged(double value)
         _searchRatingFilter = null;
         _searchScopeSnapshot = null;
         ResetTagSuggestionContext();
-        _tagSearch.ClearSearchResults();
+        SearchWorkspace.TagSearch.ClearSearchResults();
         IsShowingSearchResult = false;
         SearchCoordinator.ClearSimilarityResults();
         var requestVersion = BeginFolderViewRequest();

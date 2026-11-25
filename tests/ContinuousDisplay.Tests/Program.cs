@@ -6,8 +6,11 @@ using Avalonia.Media;
 using Avalonia.Themes.Fluent;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using ImageManager.App.AutoTag;
+using ImageManager.App.Catalog;
 using ImageManager.App.Controls;
 using ImageManager.App.Models;
+using ImageManager.App.Search;
 using ImageManager.App.Services;
 using ImageManager.App.ViewModels;
 using ImageManager.App.Views;
@@ -129,8 +132,16 @@ typeof(ImageManager.App.App).GetProperty("Services")!.SetValue(null, new Service
 typeof(ImageManager.App.App).GetProperty("UI")!.SetValue(null, dispatcher);
 var tagSearchEngine = new TagSearchEngine(repo, messenger, ImagePaging.Default);
 Console.WriteLine("CHECK create main view model");
-var vm = new MainWindowViewModel(null!, null!, repo, null!, null!, null!, null!, cache, page,
-    tagSearchEngine, null!, null!, null!, messenger, dispatcher);
+var vm = new MainWindowViewModel(
+    null!,
+    repo,
+    cache,
+    page,
+    messenger,
+    dispatcher,
+    new SearchWorkspaceViewModel(tagSearchEngine, messenger, dispatcher),
+    new FolderSidebarViewModel(null!, repo, cache, dispatcher),
+    new BackgroundTaskCenterViewModel(null!, messenger, dispatcher));
 vm.WaterfallMode = "Horizontal";
 typeof(MainWindowViewModel).GetField("_displayFilteredFiles", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(vm, paths.ToList());
 Console.WriteLine("CHECK create main window");

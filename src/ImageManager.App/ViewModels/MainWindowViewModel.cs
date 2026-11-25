@@ -25,7 +25,6 @@ namespace ImageManager.App.ViewModels;
 public partial class MainWindowViewModel : ViewModelBase
 {
     private readonly ISettingsRepository _settingsRepo;
-    private readonly IFolderRepository _folderRepo;
     private readonly IImageMetaRepository _metaRepo;
     private readonly IThumbnailCacheService _thumbCache;
 
@@ -53,7 +52,9 @@ public partial class MainWindowViewModel : ViewModelBase
         new CornerRadius(CornerRadiusDip - 3);
 
     public PageManager PageManager => _pageManager;
-    public IFolderRepository FolderRepository => _folderRepo;
+    public IFolderRepository FolderRepository => FolderSidebar.FolderRepository;
+    public IVirtualFolderRepository? VirtualFolderRepository => FolderSidebar.VirtualFolderRepository;
+    public IMediaRelinkService? MediaRelinkService => FolderSidebar.MediaRelinkService;
     public IThumbnailCacheService ThumbnailCache => _thumbCache;
     public Task ClearThumbnailCacheAsync() => _thumbCache.ClearAsync();
 
@@ -125,10 +126,6 @@ public partial class MainWindowViewModel : ViewModelBase
     // ==================== Folder Panel ====================
     [ObservableProperty] private ObservableCollection<FolderTreeNode> _folderTree = new();
     [ObservableProperty] private FolderTreeNode? _selectedFolderNode;
-    private readonly IFolderTreeCacheService? _folderTreeCache;
-    private readonly FlattenedTreeSource<FolderTreeNode> _flattenedFolderTreeSource;
-    private readonly FlattenedTreeSource<VirtualFolderTreeNode> _flattenedVirtualFolderTreeSource;
-    private readonly FolderTreeIndex _folderTreeIndex;
     [ObservableProperty] private string _folderSearchText = string.Empty;
     [ObservableProperty] private ObservableCollection<FolderTreeNode> _folderSearchSuggestions = new();
     [ObservableProperty] private bool _isFolderSearchPopupOpen;
@@ -138,10 +135,10 @@ public partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty] private string _naturalLanguageQuery = string.Empty;
     public IReadOnlyList<string> SimilaritySearchModes { get; } =
         ["感知相似", "语义相似", "氛围相似", "颜色相似"];
-    public string SearchResultInfo => _tagSearch.SearchResultFiles.Count > 0
-        ? SearchCoordinator.FormatSearchResultInfo(ResultNavigationFiles, _resultNavigator.CurrentResultIndex)
+    public string SearchResultInfo => SearchWorkspace.TagSearch.SearchResultFiles.Count > 0
+        ? SearchCoordinator.FormatSearchResultInfo(ResultNavigationFiles, SearchWorkspace.ResultNavigator.CurrentResultIndex)
         : "";
-    public bool HasSearchResults => _tagSearch.SearchResultFiles.Count > 0;
+    public bool HasSearchResults => SearchWorkspace.TagSearch.SearchResultFiles.Count > 0;
     public event Action? ScrollToSelectedRequested;
     public event Action? ScrollSearchResultsToTopRequested;
     public event Action<FolderTreeNode>? TreeScrollToNodeRequested;
@@ -149,8 +146,8 @@ public partial class MainWindowViewModel : ViewModelBase
     private Task<MediaScopeSnapshot?> GetSearchScopeAsync(CancellationToken cancellationToken) =>
         ResolveSearchScopeAsync(CurrentLocation, SearchScope != 0, cancellationToken);
 
-    private FolderTreeNode? FindNodeByPath(string path) => _folderTreeIndex.FindByPath(path);
-    partial void OnFolderTreeChanged(ObservableCollection<FolderTreeNode> value) => _folderTreeIndex.Attach(value);
+    private FolderTreeNode? FindNodeByPath(string path) => FolderSidebar.TreeIndex.FindByPath(path);
+    partial void OnFolderTreeChanged(ObservableCollection<FolderTreeNode> value) => FolderSidebar.TreeIndex.Attach(value);
     private static string NormalizePath(string path) => FolderContentOperations.NormalizeComparisonPath(path);
 
     // ==================== Image Display & Paging ====================
@@ -182,6 +179,7 @@ public partial class MainWindowViewModel : ViewModelBase
     // ==================== Thumbnail Zoom ====================
     [ObservableProperty] private double _thumbnailBaseWidth = 160.0;
     [ObservableProperty] private double _zoomTick = 1;
+    [ObservableProperty] private bool _showThumbnailRating;
 
     public double GridThumbnailHeight =>
         WaterfallMode == "None"
@@ -206,31 +204,27 @@ public partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty] private string _loadedInfoText = string.Empty;
     [ObservableProperty] private bool _isShowingSearchResult;
 
-    public bool IsSuggestionCoTagMode => _tagSuggestions.IsSuggestionCoTagMode;
+    public bool IsSuggestionCoTagMode => SearchWorkspace.TagSuggestions.IsSuggestionCoTagMode;
 
-    public int GetCoTagState(string tagName) => _tagSearch.GetCoTagState(tagName);
-    public string SearchBoxBorderColor => _tagSearch.SearchBoxBorderColor(TagSearchText);
+    public int GetCoTagState(string tagName) => SearchWorkspace.TagSearch.GetCoTagState(tagName);
+    public string SearchBoxBorderColor => SearchWorkspace.TagSearch.SearchBoxBorderColor(TagSearchText);
 
     // ==================== Core Collaborators & Sub-Workspaces ====================
     private readonly PageManager _pageManager;
-    private readonly ITagSearchEngine _tagSearch;
-    private readonly IMessenger _messenger;
     private readonly ImageManager.Core.Services.IDispatcher _dispatcher;
-    private readonly RecognitionTagSyncService _recognitionTagSync;
-    private readonly TagSuggestionCoordinator _tagSuggestions;
-    private readonly SearchResultNavigator _resultNavigator;
     private readonly HashPrecomputeCoordinator _hashPrecompute;
     private readonly FolderWatcherCoordinator _folderWatcher;
-    private readonly FolderCardCountCoordinator _folderCardCounts;
-    private readonly FolderTreeSyncCoordinator _folderTreeSync;
-    private readonly FolderSidebarCoordinator _folderSidebar;
     private readonly ContinuousDisplayGeometryCoordinator _continuousGeometry;
+    private readonly PersonalRatingCoordinator _ratings;
+    private readonly PreviewFileChangeCoordinator _previewChanges;
 
     public AiWorkspaceDialogFactory AiWorkspace { get; }
     public BackgroundTaskCenterViewModel BackgroundTasks { get; }
+    public SearchWorkspaceViewModel SearchWorkspace { get; }
+    public FolderSidebarViewModel FolderSidebar { get; }
     public MediaFileTransferCoordinator MediaTransfers { get; }
     public ImageTagCatalogCoordinator TagCatalog { get; }
-    public SimilarityAndTextSearchCoordinator SearchCoordinator { get; }
+    public SimilarityAndTextSearchCoordinator SearchCoordinator => SearchWorkspace.Coordinator;
 
     // ==================== Cache & Selection ====================
     private Dictionary<string, ImageMeta> _metaCache = new(StringComparer.OrdinalIgnoreCase);
@@ -286,44 +280,31 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public MainWindowViewModel(
         ISettingsRepository settingsRepo,
-        IFolderRepository folderRepo,
         IImageMetaRepository metaRepo,
-        ITagRepository tagRepo,
-        ICharacterTagSuppressionRepository characterTagSuppressionRepo,
-        ISimilarImageService similarService,
-        IDuplicateService duplicateService,
         IThumbnailCacheService thumbCache,
         PageManager pageManager,
-        ITagSearchEngine tagSearch,
-        IArtistEmbeddingStore artistStore,
-        IChineseTagLibrary chineseLib,
-        ICharacterEmbeddingStore characterStore,
         IMessenger messenger,
         ImageManager.Core.Services.IDispatcher dispatcher,
+        SearchWorkspaceViewModel searchWorkspace,
+        FolderSidebarViewModel folderSidebar,
+        BackgroundTaskCenterViewModel backgroundTasks,
+        ITagRepository? tagRepo = null,
         IMediaMoveService? mediaMoveService = null,
         IVideoService? videoService = null,
         IHashService? hashService = null,
-        IFolderDetailsService? folderDetailsService = null,
-        IRegionSearchService? regionSearchService = null,
-        IVirtualFolderRepository? virtualFolderRepository = null,
-        IMediaRelinkService? mediaRelinkService = null,
-        IFolderTreeCacheService? folderTreeCacheService = null,
-        AiWorkspaceDialogFactory? aiWorkspace = null,
-        BackgroundTaskCenterViewModel? backgroundTasks = null)
+        AiWorkspaceDialogFactory? aiWorkspace = null)
     {
         _settingsRepo = settingsRepo;
-        _folderRepo = folderRepo;
         _metaRepo = metaRepo;
-        VirtualFolderRepository = virtualFolderRepository;
-        MediaRelinkService = mediaRelinkService;
         _thumbCache = thumbCache;
         _pageManager = pageManager;
         _pageManager.ConfigureSourceAvailability(PopulateMediaIdentity, RememberMediaAvailability);
-        _tagSearch = tagSearch;
-        _messenger = messenger;
         _dispatcher = dispatcher;
-        _folderDetailsService = folderDetailsService;
-        _folderTreeCache = folderTreeCacheService;
+        SearchWorkspace = searchWorkspace;
+        FolderSidebar = folderSidebar;
+        BackgroundTasks = backgroundTasks;
+        AiWorkspace = aiWorkspace ?? new AiWorkspaceDialogFactory(null!, null!, thumbCache);
+
         _hashPrecompute = new HashPrecomputeCoordinator(
             _metaRepo, _thumbCache, hashService, _dispatcher,
             () => _automaticMaintenance.NotifyInteraction(),
@@ -333,9 +314,6 @@ public partial class MainWindowViewModel : ViewModelBase
             _thumbCache, _dispatcher, () => CurrentFolder, () => ShowAllSubfolders,
             QueuePreviewInvalidation, StopPreviewChangeNotifications,
             RefreshCurrentFolderFromDiskAsync, RefreshFolderItemsAsync, RunBackgroundSafe);
-        _folderCardCounts = new FolderCardCountCoordinator(
-            _dispatcher, () => VirtualFolderRepository,
-            () => Volatile.Read(ref _folderItemsRequestVersion), GetEffectiveFolderViewportRange);
         _continuousGeometry = new ContinuousDisplayGeometryCoordinator(
             _metaRepo, _thumbCache, videoService, _dispatcher,
             () => ActiveFileList,
@@ -349,110 +327,101 @@ public partial class MainWindowViewModel : ViewModelBase
             CancelContinuousViewportThumbnailLoad, InvalidateContinuousThumbnailRanges,
             GetTagsForFile, PopulateMediaIdentity, IsFileSelected, () => ContinuousDisplayRefreshRequested);
 
-        DetailsPane = new DetailPaneViewModel(new DetailPaneDataLoader(_metaRepo, _thumbCache, folderDetailsService), dispatcher,
+        DetailsPane = new DetailPaneViewModel(
+            new DetailPaneDataLoader(_metaRepo, _thumbCache, FolderSidebar.FolderDetailsService),
+            dispatcher,
             source => !_pageManager.UseViewportLoading || _pageManager.IsViewportThumbnailPending(source));
         DetailsPane.ConfigureRatingEditor(CreateSingleRatingEditor);
 
-        AiWorkspace = aiWorkspace ?? new AiWorkspaceDialogFactory(artistStore, characterStore, thumbCache);
-        _recognitionTagSync = new RecognitionTagSyncService(
-            characterTagSuppressionRepo,
-            AiWorkspace.ArtistTagSuppressionRepository,
-            artistStore,
-            chineseLib,
-            characterStore,
-            thumbCache);
-        _resultNavigator = new SearchResultNavigator(
-            dispatcher: _dispatcher,
-            getResultNavigationFiles: () => ResultNavigationFiles,
-            getActiveFileList: () => ActiveFileList,
-            getIsShowingSearchResult: () => IsShowingSearchResult,
-            getShowAllSubfolders: () => ShowAllSubfolders,
-            getCurrentFolder: () => CurrentFolder,
-            getCurrentPage: () => CurrentPage,
-            getDisplayMode: () => DisplayMode,
-            getPageSize: () => _pageManager.PageSize,
-            setStatusText: text => StatusText = text,
-            beginFolderLocationRequest: () => BeginFolderLocationRequest(FolderNavigationOrigin.User),
-            isFolderLocationRequestCurrent: nav => IsFolderLocationRequestCurrent((FolderNavigationRequest?)nav),
-            expandAndHighlightFolderAsync: (dir, sync, scroll, isCurrent) =>
-                ExpandAndHighlightFolderAsync(dir, syncSelection: sync, forceScroll: scroll, isCurrent),
-            switchFolderLightweightAsync: SwitchToNavigationFolderAsync,
-            showPageAsync: page => ShowPageAsync(page),
-            replaceSelectedFiles: ReplaceSelectedFiles,
-            invokeScrollToSelected: () => ScrollToSelectedRequested?.Invoke(),
-            notifySearchResultInfoChanged: () => OnPropertyChanged(nameof(SearchResultInfo)));
-        SearchCoordinator = new SimilarityAndTextSearchCoordinator(
-            similarService: similarService,
-            regionSearchService: regionSearchService,
-            tagSearch: _tagSearch,
-            pageManager: _pageManager,
-            getAppSettings: () => AppSettings,
-            getCurrentPage: () => CurrentPage,
-            getSearchScope: () => SearchScope,
-            getIsVirtualLocation: () => IsVirtualLocation,
-            getIsRegionSearchActive: () => IsRegionSearchActive,
-            getIsShowingSearchResult: () => IsShowingSearchResult,
-            setIsShowingSearchResult: value => IsShowingSearchResult = value,
-            getSearchScopeSnapshot: () => _searchScopeSnapshot,
-            setSearchScopeSnapshot: scope => _searchScopeSnapshot = scope,
-            setCurrentTagFilter: filter => CurrentTagFilter = filter,
-            setStatusText: text => StatusText = text,
-            exitRegionSearchSessionAsync: ExitRegionSearchSessionAsync,
-            dismissTagSearchSuggestions: DismissTagSearchSuggestions,
-            getSearchScopeAsync: GetSearchScopeAsync,
-            addTagSearchSuggestion: tag => TagSearchSuggestions.Add(tag),
-            publishRankedSimilarityResultsAsync: PublishRankedSimilarityResultsAsync,
-            rebuildSearchDisplayAsync: (isCurrent, renderPage) => RebuildSearchDisplayAsync(isCurrent, renderPage: renderPage, newSearch: true),
-            notifyFolderSectionSearchStateChanged: NotifyFolderSectionSearchStateChanged,
-            navigateToFirstResultAsync: () => _resultNavigator.NavigateToResultAsync(forcePageReload: true),
-            schedulePerceptualHashRepair: searchPaths => RunBackgroundSafe("similar-search-hash-repair", CurrentFolderWorkToken,
+        _ratings = new PersonalRatingCoordinator(
+            _metaRepo, _dispatcher, GetMaterializedThumbnailItems, InvalidateFileSortSnapshot, text => StatusText = text);
+        _previewChanges = new PreviewFileChangeCoordinator(
+            _thumbCache, _dispatcher, _pageManager,
+            () => FolderSidebar.FolderDetailsService, () => _detailsDisposed,
+            () => CurrentFolder, () => CurrentFolderWorkToken, () => Images, () => ContinuousImageItemSource,
+            () => DetailsPane.IsFolder, () => DetailsPane.CurrentPath, GetMaterializedThumbnailItems,
+            RefreshFolderDetails, RefreshDetailsForFiles, GetEffectiveFolderViewportRange, () => FolderItems,
+            () => Volatile.Read(ref _folderThumbnailRequestVersion), () => _folderThumbnailDecodeWidth,
+            LoadFolderCardThumbnailAsync, RefreshKnownFolderCoversAsync, RunBackgroundSafe);
+
+        FolderSidebar.AttachHost(
+            () => FolderTree, nodes => FolderTree = nodes,
+            () => SelectedFolderNode, node => SelectedFolderNode = node,
+            () => CurrentFolder, path => CurrentFolder = path,
+            () => CurrentLocation, SetCurrentLocation,
+            text => FolderSearchText = text, open => IsFolderSearchPopupOpen = open,
+            flag => _isProgrammaticFolderSelection = flag, text => StatusText = text,
+            () => BeginFolderViewRequest(), folder => BeginFolderWorkScope(folder),
+            StopWatchingCurrentFolder, () => Images.Clear(), files => PublishAllFiles(files),
+            path => LoadFolderAsync(path), SaveSettingsAsync, ClearSearchHighlight,
+            () => OnPropertyChanged(nameof(WorkspaceTitle)), node => TreeScrollToNodeRequested?.Invoke(node),
+            () => Volatile.Read(ref _folderItemsRequestVersion), () => FolderItems,
+            GetEffectiveFolderViewportRange, GetFolderThumbnailDecodeWidth,
+            () => _detailsDisposed, () => _preferredVirtualDetailFolderId, () => _preferredDetailFolderPath,
+            () => DetailsPane.IsFolder, () => DetailsPane.CurrentPath, QueueDetailsSelectionRefresh, SameLocation,
+            () => CanUseFolderNavigationShortcuts, FindImportedRoot, () => FolderBreadcrumbs,
+            NavigateToLocationCoreAsync, RefreshFolderItemsAsync,
+            () => IsVirtualLocation, preserve => RefreshVirtualLocationAsync(preserve),
+            ids => NavigateAfterVirtualFolderDeletionAsync(ids), GetMediaId,
+            InvalidatePageCache, InvalidateFileSortSnapshot);
+
+        SearchWorkspace.AttachHost(
+            this,
+            new SearchWorkspaceViewModel.HostCallbacks(
+                _pageManager, () => AppSettings, () => CurrentPage, () => SearchScope,
+                () => IsShowingSearchResult, v => IsShowingSearchResult = v,
+                () => _searchScopeSnapshot, s => _searchScopeSnapshot = s,
+                () => StatusText, text => StatusText = text,
+                () => Volatile.Read(ref _folderViewRequestVersion), CancelDisplayFilter,
+                () => _selectedFilePaths, () => ResultNavigationFiles, ReplaceSelectedFiles,
+                () => DisplayFilter, d => DisplayFilter = d,
+                () => _folderRatingFilter, r => _folderRatingFilter = r,
+                () => _searchRatingFilter, r => _searchRatingFilter = r,
+                () => CurrentLocation, SameLocation,
+                ResolveSearchScopeAsync, PublishRankedSimilarityResultsAsync, RebuildSearchDisplayAsync,
+                NotifyFolderSectionSearchStateChanged, () => OnPropertyChanged(nameof(HasSearchResults)),
+                () => OnPropertyChanged(nameof(SearchResultInfo)), SaveSettingsAsync),
+            filter => CurrentTagFilter = filter, GetSearchScopeAsync, tag => TagSearchSuggestions.Add(tag),
+            () => IsVirtualLocation, () => ActiveFileList, () => ShowAllSubfolders, () => CurrentFolder, () => DisplayMode,
+            () => BeginFolderLocationRequest(FolderNavigationOrigin.User),
+            nav => IsFolderLocationRequestCurrent((FolderNavigationRequest?)nav),
+            (dir, sync, scroll, isCurrent) => ExpandAndHighlightFolderAsync(dir, syncSelection: sync, forceScroll: scroll, isCurrent),
+            SwitchToNavigationFolderAsync, page => ShowPageAsync(page), () => ScrollToSelectedRequested?.Invoke(),
+            searchPaths => RunBackgroundSafe("similar-search-hash-repair", CurrentFolderWorkToken,
                 async token =>
                 {
                     await AutoTagRuntimeState.WaitForIdleAsync(token);
                     token.ThrowIfCancellationRequested();
                     await PrecomputeHashesAsync(token, paths: searchPaths);
-                }));
-        _tagSuggestions = new TagSuggestionCoordinator(
-            tagSearch: _tagSearch,
-            messenger: messenger,
-            dispatcher: _dispatcher,
-            getMode: () => _tagSuggestionMode,
-            setMode: mode => _tagSuggestionMode = mode,
-            getSearchResultVersion: () => _searchResultSuggestionVersion,
-            setSearchResultVersion: v => _searchResultSuggestionVersion = v,
-            getVersion: () => _tagSuggestionVersion,
-            incrementVersion: () => ++_tagSuggestionVersion,
-            getTagSearchText: () => TagSearchText,
-            setTagSearchText: text => TagSearchText = text,
-            getCoTagFilterText: () => CoTagFilterText,
-            setCoTagFilterText: text => CoTagFilterText = text,
-            setSuggestions: list => TagSearchSuggestions = list,
-            setIsPopupOpen: open => IsTagSearchPopupOpen = open,
-            getIsRegionSearchActive: () => IsRegionSearchActive,
-            tryMatchPendingTagSearchScope: SearchCoordinator.TryMatchPendingTagSearchScope,
-            setSearchScopeSnapshot: scope => _searchScopeSnapshot = scope,
-            applyTagSearchDisplayAsync: ApplyTagSearchDisplayAsync,
-            executeTagSearchAsync: () => SearchByTagCommand.ExecuteAsync(null),
-            notifySuggestionCoTagModeChanged: () => OnPropertyChanged(nameof(IsSuggestionCoTagMode)),
-            notifySearchBoxBorderColorChanged: () => OnPropertyChanged(nameof(SearchBoxBorderColor)));
+                }),
+            () => _tagSuggestionMode, m => _tagSuggestionMode = m,
+            () => _searchResultSuggestionVersion, v => _searchResultSuggestionVersion = v,
+            () => _tagSuggestionVersion, () => ++_tagSuggestionVersion,
+            () => TagSearchText, text => TagSearchText = text,
+            () => CoTagFilterText, text => CoTagFilterText = text,
+            list => TagSearchSuggestions = list, open => IsTagSearchPopupOpen = open,
+            ApplyTagSearchDisplayAsync, () => SearchByTagCommand.ExecuteAsync(null),
+            () => OnPropertyChanged(nameof(IsSuggestionCoTagMode)),
+            () => OnPropertyChanged(nameof(SearchBoxBorderColor)));
+
         TagCatalog = new ImageTagCatalogCoordinator(
             metaRepo: _metaRepo,
-            tagRepo: tagRepo,
-            tagSearch: _tagSearch,
+            tagRepo: tagRepo!,
+            tagSearch: SearchWorkspace.TagSearch,
             dispatcher: _dispatcher,
-            recognitionSync: _recognitionTagSync,
+            recognitionSync: AiWorkspace.RecognitionTagSync,
             getDisplayedImages: () => Images,
             getContinuousCachedItems: () => ContinuousImageItemSource?.GetAllCachedItems() ?? [],
             getMaterializedThumbnailItems: GetMaterializedThumbnailItems,
             getActiveDetailFilePath: () => !DetailsPane.IsFolder ? DetailsPane.CurrentPath : null,
             refreshDetailsForFiles: paths => RefreshDetailsForFiles(paths),
-            refreshTypedSuggestionsIfFocusedAsync: _tagSuggestions.RefreshTypedSuggestionsIfFocusedAsync,
+            refreshTypedSuggestionsIfFocusedAsync: SearchWorkspace.TagSuggestions.RefreshTypedSuggestionsIfFocusedAsync,
             invalidateCoTagSuggestionCache: InvalidateCoTagSuggestionCache);
         MediaTransfers = new MediaFileTransferCoordinator(
             mediaMoveService: mediaMoveService,
             metaRepo: _metaRepo,
             thumbCache: _thumbCache,
-            folderDetailsService: _folderDetailsService,
+            folderDetailsService: FolderSidebar.FolderDetailsService,
             pageManager: _pageManager,
             getCurrentFolder: () => CurrentFolder,
             getShowAllSubfolders: () => ShowAllSubfolders,
@@ -467,7 +436,6 @@ public partial class MainWindowViewModel : ViewModelBase
             loadFolderPreserveCoverAsync: folder => LoadFolderAsync(folder, preserveCoverSelection: true),
             handleLocalFolderMovedAsync: (src, dst) => HandleLocalFolderMovedAsync(src, dst),
             refreshTagsAfterExternalWriteAsync: files => RefreshTagsAfterExternalWriteAsync(files));
-        BackgroundTasks = backgroundTasks ?? new BackgroundTaskCenterViewModel(duplicateService, messenger, dispatcher);
         BackgroundTasks.AttachHost(
             getAppSettings: () => AppSettings,
             getCurrentFolder: () => CurrentFolder,
@@ -478,36 +446,16 @@ public partial class MainWindowViewModel : ViewModelBase
             refreshTagsAfterWriteAsync: RefreshTagsAfterExternalWriteAsync,
             reloadCurrentFolderAfterDuplicatesAsync: () => LoadFolderAsync(CurrentFolder, preserveCoverSelection: true));
 
-        _flattenedFolderTreeSource = new FlattenedTreeSource<FolderTreeNode>(
-            node => node.Children,
-            node => node.IsExpanded,
-            node => node.Depth,
-            (node, depth) => node.Depth = depth,
-            FolderTreeNode.IsPlaceholderNode);
-        _flattenedVirtualFolderTreeSource = new FlattenedTreeSource<VirtualFolderTreeNode>(
-            node => node.Children,
-            node => node.IsExpanded,
-            node => node.Depth,
-            (node, depth) => node.Depth = depth,
-            node => node.IsPlaceholder,
-            EnsureVirtualNodeChildrenSafe);
-        _folderTreeIndex = new FolderTreeIndex(_folderTreeCache, _flattenedFolderTreeSource);
-        _folderTreeIndex.Attach(_folderTree);
-        _folderTreeSync = new FolderTreeSyncCoordinator(
-            _folderTreeCache, _folderTreeIndex, () => FolderTree, FindNodeByPath,
-            RefreshFolderItemsAsync, RefreshFolderTreeAsync);
-        _folderSidebar = new FolderSidebarCoordinator(
-            _folderRepo, _metaRepo, _thumbCache, _folderTreeCache, _folderTreeIndex, _dispatcher,
-            () => FolderTree, nodes => FolderTree = nodes,
-            () => SelectedFolderNode, node => SelectedFolderNode = node,
-            () => CurrentFolder, path => CurrentFolder = path,
-            text => FolderSearchText = text, open => IsFolderSearchPopupOpen = open,
-            flag => _isProgrammaticFolderSelection = flag, text => StatusText = text,
-            () => BeginFolderViewRequest(), folder => BeginFolderWorkScope(folder),
-            StopWatchingCurrentFolder, () => Images.Clear(), files => PublishAllFiles(files),
-            path => LoadFolderAsync(path), SaveSettingsAsync, ClearSearchHighlight,
-            () => OnPropertyChanged(nameof(WorkspaceTitle)), node => TreeScrollToNodeRequested?.Invoke(node));
-        _flattenedVirtualFolderTreeSource.SetRoots(VirtualFolderTree);
+        SearchWorkspace.PropertyChanged += (_, e) =>
+        {
+            if (!string.IsNullOrEmpty(e.PropertyName))
+                OnPropertyChanged(e.PropertyName);
+        };
+        FolderSidebar.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(FolderSidebarViewModel.VirtualFolderTree))
+                OnPropertyChanged(nameof(VirtualFolderTree));
+        };
 
         _pageManager.PageChanged += args =>
         {
@@ -523,7 +471,6 @@ public partial class MainWindowViewModel : ViewModelBase
             RememberVirtualPage(args.PageIndex);
         };
         _pageManager.ThumbnailRefreshRequested += RefreshContinuousViewportThumbnailsAfterZoom;
-        _tagSuggestions.RegisterMessages(this);
     }
 
     public async Task InitializeAsync()
@@ -543,8 +490,8 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         _thumbCache.CacheDirectory = AppSettings.DiskCacheDirectory;
 
-        var folders = await _folderRepo.GetAllAsync();
-        var nodes = folders.Where(f => !f.IsArchived).Select(_folderTreeIndex.CreateRootNode).ToList();
+        var folders = await FolderRepository.GetAllAsync();
+        var nodes = folders.Where(f => !f.IsArchived).Select(FolderSidebar.TreeIndex.CreateRootNode).ToList();
         await Task.WhenAll(nodes.Select(n => n.EnsureExpanderVisibleAsync()));
         FolderTree = new ObservableCollection<FolderTreeNode>(nodes);
 
@@ -601,13 +548,13 @@ public partial class MainWindowViewModel : ViewModelBase
         }
     }
 
-    public Task FlushFolderTreeCacheAsync() => _folderTreeCache?.FlushAsync() ?? Task.CompletedTask;
+    public Task FlushFolderTreeCacheAsync() => FolderSidebar.FlushTreeCacheAsync();
 
     public void ShutdownBackgroundWork()
     {
         BackgroundTasks.MarkShuttingDown();
         CancelFolderCardWork();
-        ResetFolderCovers();
+        FolderSidebar.Covers.Dispose();
         _ = FlushFolderTreeCacheAsync();
         SuspendRegionSearch();
         ReleaseRegionModelLease();
@@ -622,9 +569,7 @@ public partial class MainWindowViewModel : ViewModelBase
         _folderWorkCts.Cancel();
         _sortCts.Cancel();
         _hashCts?.Cancel();
-        SearchCoordinator.Shutdown();
-        InvalidateTagSuggestionRequest();
-        _tagSearch.Dispose();
+        SearchWorkspace.Shutdown();
     }
 
     private bool IsFolderViewRequestCurrent(int requestVersion, string folderPath, bool showAllSubfolders) =>
@@ -708,7 +653,14 @@ public partial class MainWindowViewModel : ViewModelBase
         await SearchByTagCommand.ExecuteAsync(null);
     }
 
-    internal void EnsureCharacterStoreLoaded() => _recognitionTagSync.EnsureCharacterStoreLoaded();
+    internal void EnsureCharacterStoreLoaded() => AiWorkspace.RecognitionTagSync.EnsureCharacterStoreLoaded();
+
+    internal RatingEditorViewModel CreateSingleRatingEditor(string path) => _ratings.CreateSingleEditor(path);
+    internal RatingEditorViewModel CreateBatchRatingEditor(IEnumerable<string> paths) => _ratings.CreateBatchEditor(paths);
+    public Task HydratePersonalRatingsAsync(IReadOnlyList<ImageViewItem> items, CancellationToken cancellationToken = default) =>
+        _ratings.HydrateAsync(items, cancellationToken);
+    private void QueuePreviewInvalidation(string path) => _previewChanges.QueueInvalidation(path);
+    private void StopPreviewChangeNotifications() => _previewChanges.Stop();
 
     // ==================== Sub-Workspace Forwarders ====================
     [RelayCommand]
