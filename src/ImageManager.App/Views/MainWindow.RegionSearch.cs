@@ -144,7 +144,7 @@ public partial class MainWindow
         if (!Vm.CanRestoreRegionSearchScroll) return;
         await Dispatcher.Yield(DispatcherPriority.Loaded);
         if (_windowCloseStarted || Vm.IsRegionSearchActive || version != _regionOpenVersion || !Vm.CanRestoreRegionSearchScroll) return;
-        _continuousResizeAnchor = null;
+        _viewportController.ClearContinuousResizeAnchor();
         StopWheelAnimation();
         ThumbnailScrollViewer.Offset = new Vector(0, Vm.RegionSearchRestoreOffset);
         RootGrid.Focus();

@@ -349,7 +349,6 @@ public sealed class ArchitectureBoundaryTests
         const int MaxLinesForNormalFiles = 800;
         var legacyMaxLines = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
         {
-            ["ImageManager.App/Views/MainWindow.axaml.cs"] = 2310,
             ["ImageManager.App/Services/PageManager.cs"] = 1486,
             ["ImageManager.App/ViewModels/CustomLibraryManagerViewModel.cs"] = 1373,
             ["ImageManager.Infrastructure/Services/LibraryBuilderService.cs"] = 1358,
