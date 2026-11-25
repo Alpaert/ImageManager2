@@ -61,7 +61,7 @@ public partial class MainWindowViewModel
     // Similarity jump navigation stays in the normal media view, so it cannot
     // rely on IsShowingSearchResult alone to hide a potentially huge folder grid.
     public bool ShowFolderSection =>
-        !IsShowingSearchResult && _similarityScores.Count == 0 &&
+        !IsShowingSearchResult && !SearchCoordinator.HasSimilarityScores &&
         !ShowAllSubfolders && HasFolderItems;
 
     private void NotifyFolderSectionSearchStateChanged() =>

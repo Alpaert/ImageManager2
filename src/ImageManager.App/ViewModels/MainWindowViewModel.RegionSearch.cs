@@ -26,7 +26,7 @@ public partial class MainWindowViewModel
     public bool CanRestoreRegionSearchScroll => !IsRegionSearchActive &&
         _regionScrollRestoreIntent is { } intent &&
         intent.Region == _regionRequestVersion && intent.Folder == _folderViewRequestVersion &&
-        intent.Search == _searchRequestVersion;
+        intent.Search == SearchCoordinator.CurrentRequestVersion;
 
     private readonly SemaphoreSlim _regionInferenceGate = new(1, 1);
     private CancellationTokenSource? _regionSessionRequest;
@@ -43,16 +43,16 @@ public partial class MainWindowViewModel
     public void BeginRegionSearchSession(double scrollOffset)
     {
         if (IsRegionSearchActive) return;
-        _regionModelLease = _regionSearchService?.BeginSession();
+        _regionModelLease = SearchCoordinator.RegionSearchService?.BeginSession();
         _regionScrollRestoreIntent = null;
         Interlocked.Increment(ref _regionRequestVersion);
         CancelDisplayFilter();
         InvalidateSearchRequest();
-        Interlocked.Increment(ref _resultNavigationVersion);
+        _resultNavigator.IncrementNavigationVersion();
         _regionSnapshot = new(CurrentPage, IsShowingSearchResult, _tagSearch.SearchResultFiles.ToArray(),
-            new(_similarityScores, StringComparer.OrdinalIgnoreCase),
-            new(_similarityMatchKinds, StringComparer.OrdinalIgnoreCase),
-            SelectedFilePaths.ToArray(), ResultNavigationFiles.ToArray(), _currentResultIndex, StatusText, DisplayFilter,
+            SearchCoordinator.SnapshotSimilarityScores(),
+            SearchCoordinator.SnapshotSimilarityMatchKinds(),
+            SelectedFilePaths.ToArray(), ResultNavigationFiles.ToArray(), _resultNavigator.CurrentResultIndex, StatusText, DisplayFilter,
             _folderRatingFilter, _searchRatingFilter, CurrentLocation, _searchScopeSnapshot);
         RegionSearchRestoreOffset = scrollOffset;
         RegionSearchRecursive = SearchScope != 0;
@@ -77,7 +77,7 @@ public partial class MainWindowViewModel
         Interlocked.Exchange(ref _regionSessionRequest, null)?.Cancel();
         CancelDisplayFilter();
         _pageManager.CancelCurrentLoads();
-        Interlocked.Increment(ref _resultNavigationVersion);
+        _resultNavigator.IncrementNavigationVersion();
         IsRegionSearchBusy = false;
         if (IsRegionSearchActive)
             RegionSearchStatus = HasRegionSearchResults ? "正在调整输入，保留上次结果" : "等待输入图片或选区";
@@ -157,7 +157,7 @@ public partial class MainWindowViewModel
                     var candidates = ScopePaths(scope).Where(FileTypeConstants.IsImageFile).ToArray();
                     AppLogger.Info($"RegionSearch.ScopeReady request={version} candidates={candidates.Length} enumerateMs={enumerationWatch.ElapsedMilliseconds}");
                     token.ThrowIfCancellationRequested();
-                    var service = _regionSearchService ?? throw new InvalidOperationException("局部搜图服务未配置。");
+                    var service = SearchCoordinator.RegionSearchService ?? throw new InvalidOperationException("局部搜图服务未配置。");
                     var response = await service.SearchAsync(path, region, candidates, mode, limit, token)
                         .ConfigureAwait(false);
                     return (response, scope);
@@ -212,9 +212,9 @@ public partial class MainWindowViewModel
         ReleaseRegionModelLease();
         var exitVersion = _regionRequestVersion;
         var folderVersion = _folderViewRequestVersion;
-        var searchVersion = _searchRequestVersion;
+        var searchVersion = SearchCoordinator.CurrentRequestVersion;
         bool IsCurrentExit() => exitVersion == _regionRequestVersion && !IsRegionSearchActive &&
-            folderVersion == _folderViewRequestVersion && searchVersion == _searchRequestVersion;
+            folderVersion == _folderViewRequestVersion && searchVersion == SearchCoordinator.CurrentRequestVersion;
         var snapshot = _regionSnapshot;
         _regionSnapshot = null;
         _regionInput = null;
@@ -223,10 +223,7 @@ public partial class MainWindowViewModel
         if (snapshot is null || !SameLocation(snapshot.Location, CurrentLocation)) return;
         _searchScopeSnapshot = snapshot.SearchScope;
         _tagSearch.SearchResultFiles = snapshot.Results.ToList();
-        _similarityScores.Clear();
-        foreach (var pair in snapshot.Scores) _similarityScores[pair.Key] = pair.Value;
-        _similarityMatchKinds.Clear();
-        foreach (var pair in snapshot.Kinds) _similarityMatchKinds[pair.Key] = pair.Value;
+        SearchCoordinator.RestoreSimilarityResults(snapshot.Scores, snapshot.Kinds);
         IsShowingSearchResult = snapshot.ShowingSearch;
         DisplayFilter = snapshot.Filter;
         _folderRatingFilter = snapshot.FolderRatings;
@@ -235,7 +232,7 @@ public partial class MainWindowViewModel
         if (!await RebuildSearchDisplayAsync(IsCurrentExit, preferredPage: snapshot.Page)) return;
         if (!IsCurrentExit()) return;
         ReplaceSelectedFiles(snapshot.Selection);
-        _currentResultIndex = snapshot.ResultIndex;
+        _resultNavigator.CurrentResultIndex = snapshot.ResultIndex;
         StatusText = snapshot.Status;
         OnPropertyChanged(nameof(HasSearchResults));
         OnPropertyChanged(nameof(SearchResultInfo));
@@ -350,13 +347,7 @@ public partial class MainWindowViewModel
         _pageManager.InvalidateCache();
         _tagSearch.SearchResultFiles = paths.ToList();
         _searchScopeSnapshot = searchScope;
-        _similarityScores.Clear();
-        _similarityMatchKinds.Clear();
-        foreach (var result in results)
-        {
-            _similarityScores[result.FilePath] = result.Score;
-            _similarityMatchKinds[result.FilePath] = result.MatchKind;
-        }
+        SearchCoordinator.ReplaceSimilarityResults(results);
         IsShowingSearchResult = true;
         _searchRatingFilter = ratings;
         _displayFilteredFiles = filtered.Files;
@@ -367,7 +358,7 @@ public partial class MainWindowViewModel
         _publishedDisplayFilterVersion = _displayFilterVersion;
         InvalidateContinuousDisplayGeometry();
         ReconcileSelectionWithPublishedResults();
-        _currentResultIndex = 0;
+        _resultNavigator.CurrentResultIndex = 0;
         SetDisplayPaging();
         NotifyDisplayFilterState();
         NotifyFolderSectionSearchStateChanged();

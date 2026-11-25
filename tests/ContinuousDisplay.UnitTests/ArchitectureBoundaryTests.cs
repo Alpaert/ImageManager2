@@ -7,6 +7,7 @@ using ImageManager.App;
 using ImageManager.App.Services;
 using ImageManager.Core.Catalog;
 using ImageManager.Core.Models;
+using ImageManager.Core.Search;
 using ImageManager.Core.Services;
 using ImageManager.Infrastructure.Catalog;
 using ImageManager.Infrastructure.Data.Repositories;
@@ -352,7 +353,6 @@ public sealed class ArchitectureBoundaryTests
             ["ImageManager.App/Services/PageManager.cs"] = 1486,
             ["ImageManager.App/ViewModels/CustomLibraryManagerViewModel.cs"] = 1373,
             ["ImageManager.Infrastructure/Services/LibraryBuilderService.cs"] = 1358,
-            ["ImageManager.App/ViewModels/MainWindowViewModel.Search.cs"] = 1283,
             ["ImageManager.Infrastructure/Data/Repositories/RecognitionLibraryRepository.cs"] = 1153,
             ["ImageManager.Infrastructure/Data/Repositories/ImageEmbeddingRepository.cs"] = 1131,
             ["ImageManager.Infrastructure/Services/AutoTagPipelineService.cs"] = 1131,
@@ -395,6 +395,8 @@ public sealed class ArchitectureBoundaryTests
         Assert.Same(coreAssembly, typeof(FolderOperationScope).Assembly);
         Assert.Same(coreAssembly, typeof(FolderContentOperations).Assembly);
         Assert.Same(coreAssembly, typeof(MediaMoveResultFormatter).Assembly);
+        Assert.Same(coreAssembly, typeof(SortOrderPresentation).Assembly);
+        Assert.Same(coreAssembly, typeof(SimilaritySearchFormatter).Assembly);
     }
 
     private static string FindSrcDirectory()

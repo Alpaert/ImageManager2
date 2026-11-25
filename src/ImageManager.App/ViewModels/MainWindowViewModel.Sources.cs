@@ -357,8 +357,7 @@ public partial class MainWindowViewModel
         ResetTagSuggestionContext();
         _tagSearch.ClearSearchResults();
         IsShowingSearchResult = false;
-        _similarityScores.Clear();
-        _similarityMatchKinds.Clear();
+        SearchCoordinator.ClearSimilarityResults();
         _folderRatingFilter = null;
         _searchRatingFilter = null;
         _browseScope = null;
@@ -383,8 +382,7 @@ public partial class MainWindowViewModel
         {
             _searchRatingFilter = RemapRatingFilter(_searchRatingFilter, searchPaths);
             _tagSearch.SearchResultFiles = TranslatePaths(_tagSearch.SearchResultFiles, searchPaths).ToList();
-            RemapPathDictionary(_similarityScores, searchPaths);
-            RemapPathDictionary(_similarityMatchKinds, searchPaths);
+            SearchCoordinator.RemapSimilarityPaths(searchPaths);
         }
         var selection = IsShowingSearchResult ? searchPaths ?? browsePaths : browsePaths;
         var translated = TranslatePaths(_selectedFilePaths, selection).ToArray();

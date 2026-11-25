@@ -800,8 +800,7 @@ partial void OnCornerRadiusDipChanged(double value)
         ResetTagSuggestionContext();
         _tagSearch.ClearSearchResults();
         IsShowingSearchResult = false;
-        _similarityScores.Clear();
-        _similarityMatchKinds.Clear();
+        SearchCoordinator.ClearSimilarityResults();
         var requestVersion = BeginFolderViewRequest();
         var folderWorkToken = BeginFolderWorkScope(CurrentFolder);
         var folder = CurrentFolder;

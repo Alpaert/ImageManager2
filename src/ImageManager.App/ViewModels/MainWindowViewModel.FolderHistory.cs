@@ -20,7 +20,7 @@ public partial class MainWindowViewModel
     private bool _folderShortcutInProgress;
 
     public bool CanUseFolderNavigationShortcuts => CurrentLocation is not null &&
-        !IsShowingSearchResult && !IsRegionSearchActive && _similarityScores.Count == 0;
+        !IsShowingSearchResult && !IsRegionSearchActive && !SearchCoordinator.HasSimilarityScores;
 
     private FolderNavigationRequest BeginFolderLocationRequest(FolderNavigationOrigin origin)
         => new(Interlocked.Increment(ref _folderLocationRequestVersion), origin);

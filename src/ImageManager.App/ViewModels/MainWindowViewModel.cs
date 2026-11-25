@@ -11,6 +11,7 @@ using ImageManager.App.AutoTag;
 using ImageManager.App.Catalog;
 using ImageManager.App.Models;
 using ImageManager.App.Recognition;
+using ImageManager.App.Search;
 using ImageManager.App.Services;
 using ImageManager.Common.Helpers;
 using ImageManager.Core.Catalog;
@@ -24,8 +25,6 @@ public partial class MainWindowViewModel : ViewModelBase
     private readonly ISettingsRepository _settingsRepo;
     private readonly IFolderRepository _folderRepo;
     private readonly IImageMetaRepository _metaRepo;
-    private readonly ISimilarImageService _similarService;
-    private readonly IRegionSearchService? _regionSearchService;
     private readonly IThumbnailCacheService _thumbCache;
 
     // ==================== Settings ====================
@@ -135,14 +134,11 @@ public partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty] private bool _showAllSubfolders;
     [ObservableProperty] private int _selectedSimilarityMode;
     [ObservableProperty] private string _naturalLanguageQuery = string.Empty;
-    private static readonly SimilaritySearchMode[] SimilaritySearchModeValues =
-        [SimilaritySearchMode.Perceptual, SimilaritySearchMode.Semantic, SimilaritySearchMode.Atmosphere, SimilaritySearchMode.Color];
     public IReadOnlyList<string> SimilaritySearchModes { get; } =
         ["感知相似", "语义相似", "氛围相似", "颜色相似"];
-    private int _currentResultIndex;
-    private readonly Dictionary<string, float> _similarityScores = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, SimilarityMatchKind> _similarityMatchKinds = new(StringComparer.OrdinalIgnoreCase);
-    public string SearchResultInfo => _tagSearch.SearchResultFiles.Count > 0 ? FormatSearchResultInfo() : "";
+    public string SearchResultInfo => _tagSearch.SearchResultFiles.Count > 0
+        ? SearchCoordinator.FormatSearchResultInfo(ResultNavigationFiles, _resultNavigator.CurrentResultIndex)
+        : "";
     public bool HasSearchResults => _tagSearch.SearchResultFiles.Count > 0;
     public event Action? ScrollToSelectedRequested;
     public event Action? ScrollSearchResultsToTopRequested;
@@ -204,28 +200,17 @@ public partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty] private ObservableCollection<TagCount> _tagSearchSuggestions = new();
     [ObservableProperty] private bool _isTagSearchPopupOpen;
     [ObservableProperty] private string _coTagFilterText = string.Empty;
-    private enum TagSuggestionMode { None, FocusCoTags, TypedSuggestions, SearchResultCoTags }
-    private readonly List<TagCount> _coTagSuggestionBase = new();
-    private List<string> _coTagSuggestionFiles = new();
-    private bool _coTagSuggestionBaseLoaded;
-    private CancellationTokenSource? _tagSuggestionCts;
+    // Retained directly on MainWindowViewModel for headless UI reflection checks.
     private int _tagSuggestionVersion;
-    private CancellationTokenSource? _coTagFilterCts;
-    private readonly object _coTagFilterCtsSync = new();
-    private int _coTagFilterVersion;
     private int _searchResultSuggestionVersion = -1;
     private TagSuggestionMode _tagSuggestionMode;
-    private bool _isTagSearchInputFocused;
-    private bool _suppressCoTagFilterChange;
-    private bool _suppressTagSearchTextChange;
 
     [ObservableProperty] private string _statusText = "就绪";
     [ObservableProperty] private string _backgroundStatusText = string.Empty;
     [ObservableProperty] private string _loadedInfoText = string.Empty;
     [ObservableProperty] private bool _isShowingSearchResult;
 
-    public bool IsSuggestionCoTagMode =>
-        _tagSuggestionMode is TagSuggestionMode.FocusCoTags or TagSuggestionMode.SearchResultCoTags;
+    public bool IsSuggestionCoTagMode => _tagSuggestions.IsSuggestionCoTagMode;
 
     public int GetCoTagState(string tagName) => _tagSearch.GetCoTagState(tagName);
     public string SearchBoxBorderColor => _tagSearch.SearchBoxBorderColor(TagSearchText);
@@ -238,11 +223,14 @@ public partial class MainWindowViewModel : ViewModelBase
     private readonly ImageManager.Core.Services.IDispatcher _dispatcher;
     private readonly IVideoService? _videoService;
     private readonly RecognitionTagSyncService _recognitionTagSync;
+    private readonly TagSuggestionCoordinator _tagSuggestions;
+    private readonly SearchResultNavigator _resultNavigator;
 
     public AiWorkspaceDialogFactory AiWorkspace { get; }
     public BackgroundTaskCenterViewModel BackgroundTasks { get; }
     public MediaFileTransferCoordinator MediaTransfers { get; }
     public ImageTagCatalogCoordinator TagCatalog { get; }
+    public SimilarityAndTextSearchCoordinator SearchCoordinator { get; }
 
     // ==================== Cache & Selection ====================
     private readonly ConcurrentDictionary<string, string> _phashCache = new(StringComparer.OrdinalIgnoreCase);
@@ -252,8 +240,6 @@ public partial class MainWindowViewModel : ViewModelBase
     private int _folderViewRequestVersion;
     private int _sortRequestVersion;
     private CancellationTokenSource _sortCts = new();
-    private CancellationTokenSource? _searchCts;
-    private int _searchRequestVersion;
     private readonly SemaphoreSlim _hashGate = new(1, 1);
     private readonly SemaphoreSlim _maintenanceGate = new(1, 1);
     private CancellationTokenSource? _hashCts;
@@ -262,10 +248,8 @@ public partial class MainWindowViewModel : ViewModelBase
     private DateTime _deferMaintenanceUntilUtc = DateTime.MinValue;
     private FileSystemWatcher? _folderWatcher;
     private CancellationTokenSource? _folderWatchDebounceCts;
-    private int _resultNavigationVersion;
     private HashSet<string>? _pendingSelectionRestorePaths;
     private readonly HashSet<string> _selectedFilePaths = new(StringComparer.OrdinalIgnoreCase);
-    private TaskCompletionSource<bool>? _imagesUpdatedTcs;
 
     public IReadOnlyCollection<string> SelectedFilePaths => _selectedFilePaths;
 
@@ -334,8 +318,6 @@ public partial class MainWindowViewModel : ViewModelBase
         _settingsRepo = settingsRepo;
         _folderRepo = folderRepo;
         _metaRepo = metaRepo;
-        _similarService = similarService;
-        _regionSearchService = regionSearchService;
         VirtualFolderRepository = virtualFolderRepository;
         MediaRelinkService = mediaRelinkService;
         _thumbCache = thumbCache;
@@ -361,6 +343,80 @@ public partial class MainWindowViewModel : ViewModelBase
             chineseLib,
             characterStore,
             thumbCache);
+        _resultNavigator = new SearchResultNavigator(
+            dispatcher: _dispatcher,
+            getResultNavigationFiles: () => ResultNavigationFiles,
+            getActiveFileList: () => ActiveFileList,
+            getIsShowingSearchResult: () => IsShowingSearchResult,
+            getShowAllSubfolders: () => ShowAllSubfolders,
+            getCurrentFolder: () => CurrentFolder,
+            getCurrentPage: () => CurrentPage,
+            getDisplayMode: () => DisplayMode,
+            getPageSize: () => _pageManager.PageSize,
+            setStatusText: text => StatusText = text,
+            beginFolderLocationRequest: () => BeginFolderLocationRequest(FolderNavigationOrigin.User),
+            isFolderLocationRequestCurrent: nav => IsFolderLocationRequestCurrent((FolderNavigationRequest?)nav),
+            expandAndHighlightFolderAsync: (dir, sync, scroll, isCurrent) =>
+                ExpandAndHighlightFolderAsync(dir, syncSelection: sync, forceScroll: scroll, isCurrent),
+            switchFolderLightweightAsync: SwitchToNavigationFolderAsync,
+            showPageAsync: page => ShowPageAsync(page),
+            replaceSelectedFiles: ReplaceSelectedFiles,
+            invokeScrollToSelected: () => ScrollToSelectedRequested?.Invoke(),
+            notifySearchResultInfoChanged: () => OnPropertyChanged(nameof(SearchResultInfo)));
+        SearchCoordinator = new SimilarityAndTextSearchCoordinator(
+            similarService: similarService,
+            regionSearchService: regionSearchService,
+            tagSearch: _tagSearch,
+            pageManager: _pageManager,
+            getAppSettings: () => AppSettings,
+            getCurrentPage: () => CurrentPage,
+            getSearchScope: () => SearchScope,
+            getIsVirtualLocation: () => IsVirtualLocation,
+            getIsRegionSearchActive: () => IsRegionSearchActive,
+            getIsShowingSearchResult: () => IsShowingSearchResult,
+            setIsShowingSearchResult: value => IsShowingSearchResult = value,
+            getSearchScopeSnapshot: () => _searchScopeSnapshot,
+            setSearchScopeSnapshot: scope => _searchScopeSnapshot = scope,
+            setCurrentTagFilter: filter => CurrentTagFilter = filter,
+            setStatusText: text => StatusText = text,
+            exitRegionSearchSessionAsync: ExitRegionSearchSessionAsync,
+            dismissTagSearchSuggestions: DismissTagSearchSuggestions,
+            getSearchScopeAsync: GetSearchScopeAsync,
+            addTagSearchSuggestion: tag => TagSearchSuggestions.Add(tag),
+            publishRankedSimilarityResultsAsync: PublishRankedSimilarityResultsAsync,
+            rebuildSearchDisplayAsync: (isCurrent, renderPage) => RebuildSearchDisplayAsync(isCurrent, renderPage: renderPage, newSearch: true),
+            notifyFolderSectionSearchStateChanged: NotifyFolderSectionSearchStateChanged,
+            navigateToFirstResultAsync: () => _resultNavigator.NavigateToResultAsync(forcePageReload: true),
+            schedulePerceptualHashRepair: searchPaths => RunBackgroundSafe("similar-search-hash-repair", CurrentFolderWorkToken,
+                async token =>
+                {
+                    await AutoTagRuntimeState.WaitForIdleAsync(token);
+                    token.ThrowIfCancellationRequested();
+                    await PrecomputeHashesAsync(token, paths: searchPaths);
+                }));
+        _tagSuggestions = new TagSuggestionCoordinator(
+            tagSearch: _tagSearch,
+            messenger: messenger,
+            dispatcher: _dispatcher,
+            getMode: () => _tagSuggestionMode,
+            setMode: mode => _tagSuggestionMode = mode,
+            getSearchResultVersion: () => _searchResultSuggestionVersion,
+            setSearchResultVersion: v => _searchResultSuggestionVersion = v,
+            getVersion: () => _tagSuggestionVersion,
+            incrementVersion: () => ++_tagSuggestionVersion,
+            getTagSearchText: () => TagSearchText,
+            setTagSearchText: text => TagSearchText = text,
+            getCoTagFilterText: () => CoTagFilterText,
+            setCoTagFilterText: text => CoTagFilterText = text,
+            setSuggestions: list => TagSearchSuggestions = list,
+            setIsPopupOpen: open => IsTagSearchPopupOpen = open,
+            getIsRegionSearchActive: () => IsRegionSearchActive,
+            tryMatchPendingTagSearchScope: SearchCoordinator.TryMatchPendingTagSearchScope,
+            setSearchScopeSnapshot: scope => _searchScopeSnapshot = scope,
+            applyTagSearchDisplayAsync: ApplyTagSearchDisplayAsync,
+            executeTagSearchAsync: () => SearchByTagCommand.ExecuteAsync(null),
+            notifySuggestionCoTagModeChanged: () => OnPropertyChanged(nameof(IsSuggestionCoTagMode)),
+            notifySearchBoxBorderColorChanged: () => OnPropertyChanged(nameof(SearchBoxBorderColor)));
         TagCatalog = new ImageTagCatalogCoordinator(
             metaRepo: _metaRepo,
             tagRepo: tagRepo,
@@ -372,16 +428,7 @@ public partial class MainWindowViewModel : ViewModelBase
             getMaterializedThumbnailItems: GetMaterializedThumbnailItems,
             getActiveDetailFilePath: () => !DetailsPane.IsFolder ? DetailsPane.CurrentPath : null,
             refreshDetailsForFiles: paths => RefreshDetailsForFiles(paths),
-            refreshTypedSuggestionsIfFocusedAsync: () =>
-            {
-                if (_isTagSearchInputFocused &&
-                    _tagSuggestionMode == TagSuggestionMode.TypedSuggestions &&
-                    !string.IsNullOrWhiteSpace(TagSearchText))
-                {
-                    return _dispatcher.InvokeAsync(() => UpdateTagSuggestions(TagSearchText));
-                }
-                return Task.CompletedTask;
-            },
+            refreshTypedSuggestionsIfFocusedAsync: _tagSuggestions.RefreshTypedSuggestionsIfFocusedAsync,
             invalidateCoTagSuggestionCache: InvalidateCoTagSuggestionCache);
         MediaTransfers = new MediaFileTransferCoordinator(
             mediaMoveService: mediaMoveService,
@@ -442,79 +489,9 @@ public partial class MainWindowViewModel : ViewModelBase
             _isNavigating = false;
             LoadedInfoText = args.LoadedInfoText;
             RememberVirtualPage(args.PageIndex);
-            _imagesUpdatedTcs?.TrySetResult(true);
         };
         _pageManager.ThumbnailRefreshRequested += RefreshContinuousViewportThumbnailsAfterZoom;
-
-        messenger.Register<MainWindowViewModel, ImageManager.Core.Messages.TagSearchCompletedMessage>(this, (r, msg) =>
-        {
-            void PublishSearchCompletion()
-            {
-                if (IsRegionSearchActive || !ReferenceEquals(msg.ResultFiles, _tagSearch.SearchResultFiles)) return;
-                if (_pendingTagSearchScope is not { } pending || pending.Version != Volatile.Read(ref _searchRequestVersion))
-                    return;
-                _searchScopeSnapshot = pending.Scope;
-                InvalidateTagSuggestionRequest();
-                _searchResultSuggestionVersion = _tagSuggestionVersion;
-                SetCoTagFilterTextWithoutRefresh(string.Empty);
-                _tagSuggestionMode = _tagSearch.IsSuggestionCoTagMode && msg.ResultFiles.Count > 0
-                    ? TagSuggestionMode.SearchResultCoTags
-                    : TagSuggestionMode.None;
-                _coTagSuggestionBase.Clear();
-                _coTagSuggestionBaseLoaded = false;
-                _coTagSuggestionFiles = msg.ResultFiles.ToList();
-                OnPropertyChanged(nameof(IsSuggestionCoTagMode));
-
-                _ = ApplyTagSearchDisplayAsync();
-
-                if (_tagSuggestionMode == TagSuggestionMode.SearchResultCoTags)
-                    _ = _tagSearch.RefreshCurrentCoTagSuggestionsAsync();
-            }
-            if (Dispatcher.UIThread.CheckAccess()) PublishSearchCompletion();
-            else _dispatcher.Post(PublishSearchCompletion);
-        });
-
-        messenger.Register<MainWindowViewModel, ImageManager.Core.Messages.TagSearchSuggestionsChangedMessage>(this, (r, msg) =>
-        {
-            _dispatcher.Post(() =>
-            {
-                if (!_tagSearch.IsSuggestionCoTagMode ||
-                    _tagSuggestionMode != TagSuggestionMode.SearchResultCoTags ||
-                    _tagSuggestionVersion != _searchResultSuggestionVersion)
-                    return;
-
-                _tagSuggestionMode = TagSuggestionMode.SearchResultCoTags;
-                _coTagSuggestionBase.Clear();
-                _coTagSuggestionBase.AddRange(msg.Suggestions);
-                _coTagSuggestionBaseLoaded = true;
-                _coTagSuggestionFiles = _tagSearch.SearchResultFiles.ToList();
-                if (_isTagSearchInputFocused)
-                {
-                    if (string.IsNullOrWhiteSpace(CoTagFilterText))
-                        PublishTagSuggestions(msg.Suggestions);
-                    else
-                        FilterCoTagSuggestions(CoTagFilterText);
-                }
-                OnPropertyChanged(nameof(IsSuggestionCoTagMode));
-            });
-        });
-
-        messenger.Register<MainWindowViewModel, ImageManager.Core.Messages.CoTagCycledMessage>(this, (r, msg) =>
-        {
-            OnPropertyChanged(nameof(SearchBoxBorderColor));
-        });
-
-        messenger.Register<MainWindowViewModel, ImageManager.Core.Messages.CoTagModeExitedMessage>(this, (r, msg) =>
-        {
-            SetCoTagFilterTextWithoutRefresh(string.Empty);
-            if (_tagSuggestionMode != TagSuggestionMode.TypedSuggestions)
-                _tagSuggestionMode = TagSuggestionMode.None;
-            _coTagSuggestionBase.Clear();
-            _coTagSuggestionBaseLoaded = false;
-            _coTagSuggestionFiles.Clear();
-            OnPropertyChanged(nameof(SearchBoxBorderColor));
-            OnPropertyChanged(nameof(IsSuggestionCoTagMode));
-        });
+        _tagSuggestions.RegisterMessages(this);
     }
 
     public async Task InitializeAsync()
@@ -613,7 +590,7 @@ public partial class MainWindowViewModel : ViewModelBase
         _folderWorkCts.Cancel();
         _sortCts.Cancel();
         _hashCts?.Cancel();
-        _searchCts?.Cancel();
+        SearchCoordinator.Shutdown();
         InvalidateTagSuggestionRequest();
         _tagSearch.Dispose();
     }

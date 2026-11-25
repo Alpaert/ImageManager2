@@ -878,7 +878,7 @@ public partial class MainWindowViewModel
         CancelDisplayFilter();
         InvalidateFileSortSnapshot();
         InvalidateContinuousDisplayGeometry();
-        Interlocked.Increment(ref _resultNavigationVersion);
+        _resultNavigator.IncrementNavigationVersion();
         return Interlocked.Increment(ref _folderViewRequestVersion);
     }
 
@@ -886,7 +886,7 @@ public partial class MainWindowViewModel
     {
         CancelDisplayFilter();
         InvalidateContinuousDisplayGeometry();
-        Interlocked.Increment(ref _resultNavigationVersion);
+        _resultNavigator.IncrementNavigationVersion();
         var nextCts = CancellationTokenSource.CreateLinkedTokenSource(CurrentFolderWorkToken);
         var previousCts = Interlocked.Exchange(ref _sortCts, nextCts);
         previousCts.Cancel();
