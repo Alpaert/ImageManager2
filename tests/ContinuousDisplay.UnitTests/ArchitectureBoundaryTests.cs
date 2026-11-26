@@ -221,7 +221,7 @@ public sealed class ArchitectureBoundaryTests
             Assert.NotNull(provider.GetRequiredService<IAutoTagOrchestrator>());
             Assert.NotNull(provider.GetRequiredService<IVideoService>());
             Assert.NotNull(provider.GetRequiredService<IVideoOriginalFrameCacheService>());
-            Assert.NotNull(provider.GetRequiredService<IChineseClipService>());
+            Assert.NotNull(provider.GetRequiredService<ImageManager.Core.Search.ISemanticEmbeddingService>());
             Assert.NotNull(provider.GetRequiredService<IHashService>());
 
             // Verify MainWindowViewModel resolves cleanly with all its dependencies

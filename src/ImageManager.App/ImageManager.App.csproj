@@ -66,6 +66,11 @@
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       <Link>tag-mappings\kaloscope3\class_mapping.csv</Link>
     </None>
+    <None Update="Workers\*.py">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <Link>workers\%(Filename)%(Extension)</Link>
+    </None>
   </ItemGroup>
 
   <!-- 发布时把 ONNX Runtime GPU 原生 DLL 放到 EXE 根目录，

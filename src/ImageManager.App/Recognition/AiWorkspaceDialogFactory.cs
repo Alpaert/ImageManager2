@@ -1,5 +1,6 @@
 using ImageManager.App.ViewModels;
 using ImageManager.Core.Models;
+using ImageManager.Core.Search;
 using ImageManager.Core.Services;
 
 namespace ImageManager.App.Recognition;
@@ -16,7 +17,7 @@ public sealed class AiWorkspaceDialogFactory
     private readonly IAiRecommendService? _aiRecommendService;
     private readonly ITagMappingRepository? _tagMappingRepo;
     private readonly IVectorIndexService? _vectorIndexService;
-    private readonly IChineseClipService? _chineseClipService;
+    private readonly ISemanticEmbeddingService? _semanticEmbeddingService;
     private readonly IKaloscopeArtistService? _kaloscopeArtistService;
     private readonly IImageEmbeddingRepository? _imageEmbeddingRepo;
 
@@ -28,7 +29,7 @@ public sealed class AiWorkspaceDialogFactory
         IAiRecommendService? aiRecommendService = null,
         ITagMappingRepository? tagMappingRepo = null,
         IVectorIndexService? vectorIndexService = null,
-        IChineseClipService? chineseClipService = null,
+        ISemanticEmbeddingService? semanticEmbeddingService = null,
         IKaloscopeArtistService? kaloscopeArtistService = null,
         IRecognitionLibraryRepository? recognitionLibraryRepository = null,
         IImageEmbeddingRepository? imageEmbeddingRepository = null,
@@ -43,7 +44,7 @@ public sealed class AiWorkspaceDialogFactory
         _aiRecommendService = aiRecommendService;
         _tagMappingRepo = tagMappingRepo;
         _vectorIndexService = vectorIndexService;
-        _chineseClipService = chineseClipService;
+        _semanticEmbeddingService = semanticEmbeddingService;
         _kaloscopeArtistService = kaloscopeArtistService;
         RecognitionLibraryRepository = recognitionLibraryRepository;
         _imageEmbeddingRepo = imageEmbeddingRepository;
@@ -69,7 +70,7 @@ public sealed class AiWorkspaceDialogFactory
 
     public VectorIndexViewModel CreateVectorIndexViewModel() => new(
         _vectorIndexService ?? throw new InvalidOperationException("IVectorIndexService is not registered."),
-        _chineseClipService ?? throw new InvalidOperationException("IChineseClipService is not registered."));
+        _semanticEmbeddingService ?? throw new InvalidOperationException("ISemanticEmbeddingService is not registered."));
 
     public void ReleaseKaloscopeSession(Action<string> setStatus)
     {

@@ -1,3 +1,4 @@
+using ImageManager.Infrastructure.Search;
 using ImageManager.Infrastructure.Services;
 using ImageManager.Infrastructure.Video;
 using SkiaSharp;
@@ -28,57 +29,35 @@ public sealed class ChineseClipAndVideoServiceTests : IDisposable
     }
 
     [Fact]
-    public void ChineseClip_ValidateModelFiles_ThrowsFileNotFoundException_WhenMissing()
+    public void Qwen3Vl_ValidateModelFiles_ThrowsFileNotFoundException_WhenMissing()
     {
-        using var clipService = new ChineseClipService(_cacheDir);
+        using var service = new Qwen3VlEmbeddingService(_cacheDir);
 
-        Assert.Contains(ChineseClipService.ModelKey, clipService.ModelDirectory);
+        Assert.Contains(Qwen3VlEmbeddingService.DefaultModelKey, service.ModelDirectory);
+        Assert.Equal(768, service.EmbeddingDimension);
 
-        var exImage = Assert.Throws<FileNotFoundException>(() => clipService.ValidateImageModelFiles());
-        Assert.Contains("Chinese-CLIP 模型文件不存在", exImage.Message);
-
-        var exText = Assert.Throws<FileNotFoundException>(() => clipService.ValidateTextModelFiles());
-        Assert.Contains("Chinese-CLIP 模型文件不存在", exText.Message);
+        var ex = Assert.Throws<FileNotFoundException>(() => service.ValidateModelFiles());
+        Assert.Contains("Qwen3-VL", ex.Message);
     }
 
     [Fact]
-    public async Task ChineseClip_GetTextEmbeddingAsync_NullOrWhitespace_ReturnsEmptyArray()
+    public async Task Qwen3Vl_GetTextEmbeddingAsync_NullOrWhitespace_ReturnsEmptyArray()
     {
-        using var clipService = new ChineseClipService(_cacheDir);
+        using var service = new Qwen3VlEmbeddingService(_cacheDir);
 
-        var resultEmpty = await clipService.GetTextEmbeddingAsync(string.Empty);
+        var resultEmpty = await service.GetTextEmbeddingAsync(string.Empty);
         Assert.Empty(resultEmpty);
 
-        var resultWhitespace = await clipService.GetTextEmbeddingAsync("   \t\r\n  ");
+        var resultWhitespace = await service.GetTextEmbeddingAsync("   \t\r\n  ");
         Assert.Empty(resultWhitespace);
     }
 
     [Fact]
-    public void ChineseClip_SessionReleaseAndDispose_CanBeCalledSafely()
+    public void Qwen3Vl_ReleaseModelAndDispose_CanBeCalledSafely()
     {
-        using var clipService = new ChineseClipService(_cacheDir);
+        using var service = new Qwen3VlEmbeddingService(_cacheDir);
 
-        // Can release without active sessions without error
-        clipService.ReleaseImageSession();
-        clipService.ReleaseAllSessions();
-    }
-
-    [Fact]
-    public async Task ChineseClip_InvalidModelProtobuf_ThrowsOnnxRuntimeException()
-    {
-        var modelDir = Path.Combine(_cacheDir, "models", ChineseClipService.ModelKey);
-        var onnxDir = Path.Combine(modelDir, "onnx");
-        Directory.CreateDirectory(onnxDir);
-
-        // Create corrupt onnx file and valid vocab file
-        File.WriteAllBytes(Path.Combine(onnxDir, "chinese_clip_text_encoder.onnx"), [0x01, 0x02]);
-        File.WriteAllLines(Path.Combine(modelDir, "vocab.txt"), ["[CLS]", "[SEP]", "[PAD]", "[UNK]"]);
-
-        using var clipService = new ChineseClipService(_cacheDir);
-
-        // When EnsureTextSession runs inside GetTextEmbeddingAsync, ONNX Runtime fails to parse invalid protobuf
-        await Assert.ThrowsAnyAsync<Microsoft.ML.OnnxRuntime.OnnxRuntimeException>(() =>
-            clipService.GetTextEmbeddingAsync("hello world"));
+        service.ReleaseModel();
     }
 
     [Fact]

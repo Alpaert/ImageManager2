@@ -1,17 +1,21 @@
 using ImageManager.Common.Constants;
 using ImageManager.Common.Helpers;
 using ImageManager.Core.Models;
+using ImageManager.Core.Search;
 using ImageManager.Core.Services;
 using ImageManager.Infrastructure.Hashing;
 using ImageManager.Infrastructure.Imaging;
+using ImageManager.Infrastructure.Search;
 
 namespace ImageManager.Infrastructure.Services;
 
 public sealed class VectorIndexService : IVectorIndexService
 {
+    private const int SemanticBatchSize = 16;
+
     private readonly IImageEmbeddingRepository _repository;
     private readonly IImageMetaRepository _metaRepository;
-    private readonly ChineseClipService _chineseClip;
+    private readonly ISemanticEmbeddingService _semanticEmbedding;
     private readonly ISimilarImageService _similarImageService;
     private readonly SscdEmbeddingService? _sscd;
     private readonly SscdIndexWriter? _sscdWriter;
@@ -23,14 +27,14 @@ public sealed class VectorIndexService : IVectorIndexService
     public VectorIndexService(
         IImageEmbeddingRepository repository,
         IImageMetaRepository metaRepository,
-        ChineseClipService chineseClip,
+        ISemanticEmbeddingService semanticEmbedding,
         ISimilarImageService similarImageService,
         SscdEmbeddingService? sscd = null,
         SscdIndexWriter? sscdWriter = null)
     {
         _repository = repository;
         _metaRepository = metaRepository;
-        _chineseClip = chineseClip;
+        _semanticEmbedding = semanticEmbedding;
         _similarImageService = similarImageService;
         _sscd = sscd;
         _sscdWriter = sscdWriter;
@@ -45,7 +49,7 @@ public sealed class VectorIndexService : IVectorIndexService
         var statuses = new List<VectorIndexStatus>(4);
         foreach (var kind in new[] { VectorIndexKind.Semantic, VectorIndexKind.Atmosphere, VectorIndexKind.Color, VectorIndexKind.Sscd })
         {
-            var (modelKey, modelVersion) = GetModel(kind);
+            var (modelKey, modelVersion) = ResolveModel(kind);
             var validIds = kind == VectorIndexKind.Sscd && _sscdWriter is not null
                 ? await _sscdWriter.GetValidIdsAsync()
                 : await _repository.GetValidSearchEmbeddingIdsAsync(modelKey, modelVersion);
@@ -81,7 +85,7 @@ public sealed class VectorIndexService : IVectorIndexService
         }
 
         var token = _runCancellation.Token;
-        var (modelKey, modelVersion) = GetModel(kind);
+        var (modelKey, modelVersion) = ResolveModel(kind);
         try
         {
             if (kind == VectorIndexKind.Sscd)
@@ -91,27 +95,35 @@ public sealed class VectorIndexService : IVectorIndexService
             }
 
             if (kind == VectorIndexKind.Semantic)
-                _chineseClip.ValidateImageModelFiles();
+                _semanticEmbedding.ValidateModelFiles();
             var candidates = await GetImageCandidatesAsync(scope);
             if (rebuild)
             {
+                var candidateIds = candidates.Select(item => item.ImageMetaId).ToArray();
                 if (scope.IsAll)
                     await _repository.DeleteModelAsync(modelKey, modelVersion);
                 else
-                    await _repository.DeleteModelForImagesAsync(
-                        modelKey,
-                        modelVersion,
-                        candidates.Select(item => item.ImageMetaId).ToArray());
+                    await _repository.DeleteModelForImagesAsync(modelKey, modelVersion, candidateIds);
+
+                if (kind == VectorIndexKind.Semantic)
+                    await DeleteLegacySemanticVectorsAsync(scope, candidateIds);
             }
             var validIds = rebuild
                 ? []
                 : await _repository.GetValidSearchEmbeddingIdsAsync(modelKey, modelVersion);
             var pending = candidates.Where(item => !validIds.Contains(item.ImageMetaId)).ToList();
+            var skipped = candidates.Count - pending.Count;
+
+            if (kind == VectorIndexKind.Semantic)
+            {
+                await BuildSemanticBatchAsync(candidates.Count, pending, skipped, modelKey, modelVersion, progress, token);
+                return;
+            }
+
             var processed = 0;
             var generated = 0;
-            var skipped = candidates.Count - pending.Count;
             var failed = 0;
-            var batch = new List<SearchEmbeddingWrite>(kind == VectorIndexKind.Semantic ? 8 : 64);
+            var batch = new List<SearchEmbeddingWrite>(64);
 
             Report(progress, kind, candidates.Count, processed, generated, skipped, failed, null, null);
             foreach (var candidate in pending)
@@ -147,7 +159,7 @@ public sealed class VectorIndexService : IVectorIndexService
                 }
 
                 processed++;
-                if (batch.Count >= (kind == VectorIndexKind.Semantic ? 8 : 64))
+                if (batch.Count >= 64)
                     await FlushAsync(batch, modelKey, modelVersion);
                 Report(progress, kind, candidates.Count, processed, generated, skipped, failed, candidate.FilePath, null);
             }
@@ -173,11 +185,11 @@ public sealed class VectorIndexService : IVectorIndexService
                 {
                     try
                     {
-                        _chineseClip.ReleaseImageSession();
+                        _semanticEmbedding.ReleaseModel();
                     }
                     catch (Exception ex)
                     {
-                        AppLogger.Warn($"Failed to release Chinese CLIP image session: {ex.Message}");
+                        AppLogger.Warn($"Failed to release Qwen3-VL embedding worker: {ex.Message}");
                     }
                 }
             }
@@ -468,11 +480,105 @@ public sealed class VectorIndexService : IVectorIndexService
         catch { return false; }
     }
 
+    private async Task BuildSemanticBatchAsync(
+        int totalCandidates,
+        IReadOnlyList<SearchIndexCandidate> pending,
+        int skipped,
+        string modelKey,
+        string modelVersion,
+        IProgress<VectorIndexProgress>? progress,
+        CancellationToken ct)
+    {
+        var processed = 0;
+        var generated = 0;
+        var failed = 0;
+        var writes = new List<SearchEmbeddingWrite>(SemanticBatchSize);
+
+        Report(progress, VectorIndexKind.Semantic, totalCandidates, processed, generated, skipped, failed, null, null);
+        for (var offset = 0; offset < pending.Count; offset += SemanticBatchSize)
+        {
+            ct.ThrowIfCancellationRequested();
+            await WaitWhilePausedAsync(ct);
+            await AutoTagRuntimeState.WaitForIdleAsync(ct);
+
+            var count = Math.Min(SemanticBatchSize, pending.Count - offset);
+            var chunk = new List<SearchIndexCandidate>(count);
+            var paths = new string[count];
+            for (var i = 0; i < count; i++)
+            {
+                var item = pending[offset + i];
+                chunk.Add(item);
+                paths[i] = item.FilePath;
+            }
+
+            IReadOnlyList<float[]?> vectors;
+            try
+            {
+                vectors = await _semanticEmbedding.GetImageEmbeddingsBatchAsync(paths, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                failed += count;
+                processed += count;
+                AppLogger.Warn($"Semantic batch embedding failed count={count} first={paths[0]}: {ex.Message}");
+                Report(progress, VectorIndexKind.Semantic, totalCandidates, processed, generated, skipped, failed, paths[0], ex.Message);
+                continue;
+            }
+
+            for (var i = 0; i < chunk.Count; i++)
+            {
+                var candidate = chunk[i];
+                var vector = i < vectors.Count ? vectors[i] : null;
+                if (vector is { Length: > 0 })
+                {
+                    writes.Add(new SearchEmbeddingWrite(
+                        candidate.ImageMetaId,
+                        candidate.FileSize,
+                        candidate.LastWriteTicks,
+                        vector,
+                        candidate.SourceRevision));
+                    generated++;
+                }
+                else
+                {
+                    failed++;
+                }
+                processed++;
+            }
+
+            await FlushAsync(writes, modelKey, modelVersion);
+            Report(progress, VectorIndexKind.Semantic, totalCandidates, processed, generated, skipped, failed, chunk[^1].FilePath, null);
+        }
+
+        Report(progress, VectorIndexKind.Semantic, totalCandidates, processed, generated, skipped, failed, null, null);
+    }
+
+    private async Task DeleteLegacySemanticVectorsAsync(VectorIndexScope scope, long[] candidateIds)
+    {
+        if (scope.IsAll)
+        {
+            await _repository.DeleteModelAsync(
+                Qwen3VlEmbeddingService.LegacyChineseClipModelKey,
+                Qwen3VlEmbeddingService.LegacyChineseClipModelVersion);
+        }
+        else if (candidateIds.Length > 0)
+        {
+            await _repository.DeleteModelForImagesAsync(
+                Qwen3VlEmbeddingService.LegacyChineseClipModelKey,
+                Qwen3VlEmbeddingService.LegacyChineseClipModelVersion,
+                candidateIds);
+        }
+    }
+
     private async Task<float[]> GenerateAsync(VectorIndexKind kind, string path, CancellationToken ct)
     {
         return kind switch
         {
-            VectorIndexKind.Semantic => await _chineseClip.GetImageEmbeddingAsync(path, ct),
+            VectorIndexKind.Semantic => await _semanticEmbedding.GetImageEmbeddingAsync(path, ct),
             VectorIndexKind.Atmosphere => await Task.Run(() => ImageSignatureService.ComputeAtmosphere(path), ct),
             VectorIndexKind.Color => await Task.Run(() => ImageSignatureService.ComputeColor(path), ct),
             _ => []
@@ -509,10 +615,16 @@ public sealed class VectorIndexService : IVectorIndexService
             currentFile, _paused, error));
     }
 
+    private (string ModelKey, string ModelVersion) ResolveModel(VectorIndexKind kind) => kind switch
+    {
+        VectorIndexKind.Semantic => (_semanticEmbedding.ModelKey, _semanticEmbedding.ModelVersion),
+        _ => GetModel(kind)
+    };
+
     public static (string ModelKey, string ModelVersion) GetModel(VectorIndexKind kind) => kind switch
     {
         VectorIndexKind.Sscd => (SscdEmbeddingService.ModelKey, SscdEmbeddingService.ModelVersion),
-        VectorIndexKind.Semantic => (ChineseClipService.ModelKey, ChineseClipService.ModelVersion),
+        VectorIndexKind.Semantic => (Qwen3VlEmbeddingService.DefaultModelKey, Qwen3VlEmbeddingService.DefaultModelVersion),
         VectorIndexKind.Atmosphere => (ImageSignatureService.AtmosphereModelKey, ImageSignatureService.ModelVersion),
         VectorIndexKind.Color => (ImageSignatureService.ColorModelKey, ImageSignatureService.ModelVersion),
         _ => throw new ArgumentOutOfRangeException(nameof(kind))

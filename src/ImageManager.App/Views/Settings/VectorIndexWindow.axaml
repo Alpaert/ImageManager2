@@ -9,7 +9,7 @@
     <ScrollViewer>
         <StackPanel Margin="20" Spacing="14">
             <TextBlock Text="相似搜索向量索引" FontSize="22" FontWeight="SemiBold"/>
-            <TextBlock Text="自然语言搜索与语义图搜图共享 Chinese-CLIP 图片向量。氛围和颜色索引不需要 AI 模型。"
+            <TextBlock Text="自然语言搜索与语义图搜图共享 Qwen3-VL-Embedding-2B（MRL 768 维）图片向量。氛围和颜色索引不需要 AI 模型。"
                        TextWrapping="Wrap" Opacity="0.8"/>
             <Border Padding="12" BorderThickness="1" CornerRadius="6">
                 <StackPanel Spacing="8">
@@ -28,16 +28,18 @@
             </Border>
             <Border Padding="12" BorderThickness="1" CornerRadius="6">
                 <StackPanel Spacing="5">
-                    <TextBlock Text="Chinese-CLIP 模型目录" FontWeight="SemiBold"/>
+                    <TextBlock Text="Qwen3-VL-Embedding-2B 模型目录" FontWeight="SemiBold"/>
                     <TextBlock Text="{Binding ModelDirectory}" TextWrapping="Wrap" FontFamily="Consolas"/>
-                    <TextBlock Text="需要 onnx/chinese_clip_image_encoder.onnx、onnx/chinese_clip_text_encoder.onnx、vocab.txt 和 preprocessor_config.json。"
+                    <TextBlock Text="Python 推理环境目录" FontWeight="SemiBold" Margin="0,4,0,0"/>
+                    <TextBlock Text="{Binding RuntimeDirectory}" TextWrapping="Wrap" FontFamily="Consolas"/>
+                    <TextBlock Text="需要模型目录下的 model.safetensors、config.json 及精简 Python CUDA 环境（Scripts\python.exe）。点击“完全重建”会自动清理旧 Chinese-CLIP 向量并覆盖写入。"
                                TextWrapping="Wrap" Opacity="0.75"/>
                 </StackPanel>
             </Border>
 
             <Border Padding="12" BorderThickness="1" CornerRadius="6">
-                <Grid ColumnDefinitions="170,*,Auto,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="10" ColumnSpacing="8">
-                    <TextBlock Grid.Row="0" Text="Chinese-CLIP 语义" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                <Grid ColumnDefinitions="190,*,Auto,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="10" ColumnSpacing="8">
+                    <TextBlock Grid.Row="0" Text="Qwen3-VL 语义 (768维)" FontWeight="SemiBold" VerticalAlignment="Center"/>
                     <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding SemanticStatus}" VerticalAlignment="Center"/>
                     <Button Grid.Row="0" Grid.Column="2" Content="增量生成" Command="{Binding BuildSemanticCommand}" IsEnabled="{Binding !IsRunning}"/>
                     <Button Grid.Row="0" Grid.Column="3" Content="完全重建" Command="{Binding RebuildSemanticCommand}" IsEnabled="{Binding !IsRunning}"/>

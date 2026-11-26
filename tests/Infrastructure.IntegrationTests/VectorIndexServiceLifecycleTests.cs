@@ -1,8 +1,10 @@
 using ImageManager.Core.Models;
+using ImageManager.Core.Search;
 using ImageManager.Core.Services;
 using ImageManager.Infrastructure.Data;
 using ImageManager.Infrastructure.Data.Repositories;
 using ImageManager.Infrastructure.Hashing;
+using ImageManager.Infrastructure.Search;
 using ImageManager.Infrastructure.Services;
 using Microsoft.Data.Sqlite;
 using Xunit;
@@ -16,7 +18,7 @@ public sealed class VectorIndexServiceLifecycleTests : IAsyncLifetime
     private readonly HashDataVersionTracker _versionTracker;
     private readonly ImageMetaRepository _metaRepo;
     private readonly ImageEmbeddingRepository _embeddingRepo;
-    private readonly ChineseClipService _chineseClip;
+    private readonly Qwen3VlEmbeddingService _semanticEmbedding;
     private readonly SimilarImageService _similarService;
     private readonly VectorIndexService _indexService;
 
@@ -60,9 +62,9 @@ public sealed class VectorIndexServiceLifecycleTests : IAsyncLifetime
         _metaRepo = new ImageMetaRepository(_dbFactory, _versionTracker);
         var suppressionRepo = new CharacterTagSuppressionRepository(_dbFactory);
         _embeddingRepo = new ImageEmbeddingRepository(_dbFactory, suppressionRepo);
-        _chineseClip = new ChineseClipService(Path.Combine(_testRoot, "clip"));
-        _similarService = new SimilarImageService(_metaRepo, _embeddingRepo, _chineseClip, _versionTracker);
-        _indexService = new VectorIndexService(_embeddingRepo, _metaRepo, _chineseClip, _similarService);
+        _semanticEmbedding = new Qwen3VlEmbeddingService(Path.Combine(_testRoot, "cache"));
+        _similarService = new SimilarImageService(_metaRepo, _embeddingRepo, _semanticEmbedding, _versionTracker);
+        _indexService = new VectorIndexService(_embeddingRepo, _metaRepo, _semanticEmbedding, _similarService);
     }
 
     public Task InitializeAsync() => Task.CompletedTask;
@@ -330,7 +332,7 @@ public sealed class VectorIndexServiceLifecycleTests : IAsyncLifetime
         });
 
         var throwingSimilar = new ThrowingSimilarImageService { ShouldThrow = true };
-        var serviceWithFault = new VectorIndexService(_embeddingRepo, _metaRepo, _chineseClip, throwingSimilar);
+        var serviceWithFault = new VectorIndexService(_embeddingRepo, _metaRepo, _semanticEmbedding, throwingSimilar);
 
         // Build runs, InvalidateVectorSnapshots throws inside finally, but service catches and resets _running
         await serviceWithFault.BuildAsync(VectorIndexKind.Color, rebuild: true, VectorIndexScope.All);

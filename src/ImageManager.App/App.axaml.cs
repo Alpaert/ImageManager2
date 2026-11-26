@@ -16,6 +16,7 @@ using ImageManager.App.ViewModels;
 using ImageManager.App.Views;
 using ImageManager.Common.Helpers;
 using ImageManager.Core.Models;
+using ImageManager.Core.Search;
 using ImageManager.Core.Services;
 using ImageManager.Infrastructure.Caching;
 using ImageManager.Infrastructure.Catalog;
@@ -23,6 +24,7 @@ using ImageManager.Infrastructure.Data;
 using ImageManager.Infrastructure.Data.Repositories;
 using ImageManager.Infrastructure.Hashing;
 using ImageManager.Infrastructure.Media;
+using ImageManager.Infrastructure.Search;
 using ImageManager.Infrastructure.Services;
 using ImageManager.Infrastructure.Video;
 using Microsoft.Data.Sqlite;
@@ -43,8 +45,8 @@ public partial class App : Application
         if (Services == null)
             return;
 
-        try { Services.GetService<ChineseClipService>()?.ReleaseAllSessions(); }
-        catch (Exception ex) { AppLogger.Warn($"Release Chinese-CLIP session failed: {ex.Message}"); }
+        try { Services.GetService<ISemanticEmbeddingService>()?.ReleaseModel(); }
+        catch (Exception ex) { AppLogger.Warn($"Release Qwen3-VL worker failed: {ex.Message}"); }
         try { Services.GetService<OnnxTagService>()?.ReleaseSession(); }
         catch (Exception ex) { AppLogger.Warn($"Release WD session failed: {ex.Message}"); }
         try { Services.GetService<PixaiTagService>()?.ReleaseSession(); }
@@ -147,8 +149,8 @@ public partial class App : Application
         services.AddSingleton<IRecognitionLibraryRepository, RecognitionLibraryRepository>();
 
         services.AddSingleton<IHashService, HashService>();
-        services.AddSingleton(new ChineseClipService(cacheDir));
-        services.AddSingleton<IChineseClipService>(sp => sp.GetRequiredService<ChineseClipService>());
+        services.AddSingleton(new Qwen3VlEmbeddingService(cacheDir));
+        services.AddSingleton<ISemanticEmbeddingService>(sp => sp.GetRequiredService<Qwen3VlEmbeddingService>());
         services.AddSingleton<ISimilarImageService, SimilarImageService>();
         var modelsRoot = System.IO.Path.Combine(cacheDir, "models");
         services.AddSingleton(new SscdEmbeddingService(modelsRoot));

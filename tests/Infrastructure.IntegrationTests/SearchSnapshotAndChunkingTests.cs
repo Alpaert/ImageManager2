@@ -7,6 +7,7 @@ using ImageManager.Infrastructure.Catalog;
 using ImageManager.Infrastructure.Data;
 using ImageManager.Infrastructure.Data.Repositories;
 using ImageManager.Infrastructure.Hashing;
+using ImageManager.Infrastructure.Search;
 using ImageManager.Infrastructure.Services;
 using Microsoft.Data.Sqlite;
 using Xunit;
@@ -20,7 +21,7 @@ public sealed class SearchSnapshotAndChunkingTests : IAsyncLifetime
     private readonly HashDataVersionTracker _versionTracker;
     private readonly ImageMetaRepository _metaRepo;
     private readonly ImageEmbeddingRepository _embeddingRepo;
-    private readonly ChineseClipService _chineseClip;
+    private readonly Qwen3VlEmbeddingService _semanticEmbedding;
     private readonly SimilarImageService _similarService;
 
     public SearchSnapshotAndChunkingTests()
@@ -37,8 +38,8 @@ public sealed class SearchSnapshotAndChunkingTests : IAsyncLifetime
         _metaRepo = new ImageMetaRepository(_dbFactory, _versionTracker);
         var suppressionRepo = new CharacterTagSuppressionRepository(_dbFactory);
         _embeddingRepo = new ImageEmbeddingRepository(_dbFactory, suppressionRepo);
-        _chineseClip = new ChineseClipService(Path.Combine(_testRoot, "clip"));
-        _similarService = new SimilarImageService(_metaRepo, _embeddingRepo, _chineseClip, _versionTracker);
+        _semanticEmbedding = new Qwen3VlEmbeddingService(Path.Combine(_testRoot, "cache"));
+        _similarService = new SimilarImageService(_metaRepo, _embeddingRepo, _semanticEmbedding, _versionTracker);
     }
 
     public Task InitializeAsync() => Task.CompletedTask;

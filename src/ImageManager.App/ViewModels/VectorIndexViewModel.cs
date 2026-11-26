@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ImageManager.Core.Models;
+using ImageManager.Core.Search;
 using ImageManager.Core.Services;
 
 namespace ImageManager.App.ViewModels;
@@ -22,13 +23,15 @@ public partial class VectorIndexViewModel : ViewModelBase
     [ObservableProperty] private string? _selectedFolderPath;
     [ObservableProperty] private bool _includeSubfolders = true;
 
-    public VectorIndexViewModel(IVectorIndexService indexService, IChineseClipService chineseClip)
+    public VectorIndexViewModel(IVectorIndexService indexService, ISemanticEmbeddingService semanticEmbedding)
     {
         _indexService = indexService;
-        ModelDirectory = chineseClip.ModelDirectory;
+        ModelDirectory = semanticEmbedding.ModelDirectory;
+        RuntimeDirectory = semanticEmbedding.RuntimeDirectory;
     }
 
     public string ModelDirectory { get; }
+    public string RuntimeDirectory { get; }
     public string SelectedFolderDisplay => string.IsNullOrWhiteSpace(SelectedFolderPath)
         ? "全部图库"
         : SelectedFolderPath;

@@ -4,6 +4,7 @@ using ImageManager.Core.Models;
 using ImageManager.Core.Services;
 using ImageManager.Infrastructure.Data;
 using ImageManager.Infrastructure.Data.Repositories;
+using ImageManager.Infrastructure.Search;
 using ImageManager.Infrastructure.Services;
 using Microsoft.Data.Sqlite;
 using Xunit;
@@ -36,7 +37,7 @@ public sealed class VectorSnapshotInvalidationRaceTests : IDisposable
         var proxyRepository = DispatchProxy.Create<IImageEmbeddingRepository, GatedEmbeddingReadProxy>();
         var gate = (GatedEmbeddingReadProxy)proxyRepository;
         gate.Inner = embeddings;
-        using var clip = new ChineseClipService(Path.Combine(_root, "models"));
+        using var clip = new Qwen3VlEmbeddingService(Path.Combine(_root, "models"));
         using var similarity = new SimilarImageService(metadata, proxyRepository, clip);
         var manager = typeof(SimilarImageService).GetField("_snapshotManager", BindingFlags.Instance | BindingFlags.NonPublic)!
             .GetValue(similarity)!;

@@ -1,6 +1,7 @@
 using System.Threading.Channels;
 using ImageManager.App.ViewModels;
 using ImageManager.Core.Models;
+using ImageManager.Core.Search;
 using ImageManager.Core.Services;
 using Xunit;
 
@@ -453,15 +454,21 @@ public sealed class VectorIndexViewModelTests
         }
     }
 
-    private sealed class FakeClipService : IChineseClipService
+    private sealed class FakeClipService : ISemanticEmbeddingService
     {
+        public string ModelKey => "qwen3-vl-embedding-2b";
+        public string ModelVersion => "mrl768-v1";
+        public int EmbeddingDimension => 768;
         public string ModelDirectory => "test-models";
-        public void ValidateImageModelFiles() { }
-        public void ValidateTextModelFiles() { }
+        public string RuntimeDirectory => "test-runtime";
+        public void ValidateModelFiles() { }
         public Task<float[]> GetImageEmbeddingAsync(string imagePath, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+        public Task<IReadOnlyList<float[]?>> GetImageEmbeddingsBatchAsync(IReadOnlyList<string> imagePaths, CancellationToken ct = default) =>
             throw new NotSupportedException();
         public Task<float[]> GetTextEmbeddingAsync(string text, CancellationToken ct = default) =>
             throw new NotSupportedException();
+        public void ReleaseModel() { }
         public void Dispose() { }
     }
 }

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using ImageManager.Common.Helpers;
 using ImageManager.Core.Models;
+using ImageManager.Core.Search;
 using ImageManager.Core.Services;
 using ImageManager.Infrastructure.Hashing;
 
@@ -11,7 +12,7 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
 {
     private const int VectorQueryBatchSize = 500;
 
-    private readonly ChineseClipService _chineseClip;
+    private readonly ISemanticEmbeddingService _semanticEmbedding;
     private readonly SimilaritySnapshotManager _snapshotManager;
 
     internal int PerceptualSnapshotBuildCount => _snapshotManager.PerceptualSnapshotBuildCount;
@@ -29,18 +30,18 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
     public SimilarImageService(
         IImageMetaRepository metaRepository,
         IImageEmbeddingRepository embeddingRepository,
-        ChineseClipService chineseClip,
+        ISemanticEmbeddingService semanticEmbedding,
         IHashDataVersionTracker? versionTracker = null)
-        : this(new SimilaritySnapshotManager(metaRepository, embeddingRepository, versionTracker), chineseClip)
+        : this(new SimilaritySnapshotManager(metaRepository, embeddingRepository, versionTracker), semanticEmbedding)
     {
     }
 
     internal SimilarImageService(
         SimilaritySnapshotManager snapshotManager,
-        ChineseClipService chineseClip)
+        ISemanticEmbeddingService semanticEmbedding)
     {
         _snapshotManager = snapshotManager ?? throw new ArgumentNullException(nameof(snapshotManager));
-        _chineseClip = chineseClip ?? throw new ArgumentNullException(nameof(chineseClip));
+        _semanticEmbedding = semanticEmbedding ?? throw new ArgumentNullException(nameof(semanticEmbedding));
         AppLogger.MemAlways("SimilarSearch.");
         AppLogger.MemAlways("VectorSearch.");
     }
@@ -85,7 +86,7 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
             float[] queryVector;
             try
             {
-                queryVector = await _chineseClip.GetTextEmbeddingAsync(query, ct);
+                queryVector = await _semanticEmbedding.GetTextEmbeddingAsync(query, ct);
             }
             finally
             {
@@ -124,7 +125,7 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
     {
         var queryVector = mode switch
         {
-            SimilaritySearchMode.Semantic => await _chineseClip.GetImageEmbeddingAsync(baseFilePath, ct),
+            SimilaritySearchMode.Semantic => await _semanticEmbedding.GetImageEmbeddingAsync(baseFilePath, ct),
             SimilaritySearchMode.Atmosphere => await Task.Run(() => ImageSignatureService.ComputeAtmosphere(baseFilePath), ct),
             SimilaritySearchMode.Color => await Task.Run(() => ImageSignatureService.ComputeColor(baseFilePath), ct),
             _ => []
@@ -287,9 +288,9 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
         _snapshotManager.Dispose();
     }
 
-    private static (string ModelKey, string ModelVersion) GetModel(SimilaritySearchMode mode) => mode switch
+    private (string ModelKey, string ModelVersion) GetModel(SimilaritySearchMode mode) => mode switch
     {
-        SimilaritySearchMode.Semantic => (ChineseClipService.ModelKey, ChineseClipService.ModelVersion),
+        SimilaritySearchMode.Semantic => (_semanticEmbedding.ModelKey, _semanticEmbedding.ModelVersion),
         SimilaritySearchMode.Atmosphere => (ImageSignatureService.AtmosphereModelKey, ImageSignatureService.ModelVersion),
         SimilaritySearchMode.Color => (ImageSignatureService.ColorModelKey, ImageSignatureService.ModelVersion),
         _ => throw new ArgumentOutOfRangeException(nameof(mode))
