@@ -26,6 +26,7 @@ using ImageManager.Infrastructure.Hashing;
 using ImageManager.Infrastructure.Media;
 using ImageManager.Infrastructure.Search;
 using ImageManager.Infrastructure.Services;
+using ImageManager.Infrastructure.Services.Inference;
 using ImageManager.Infrastructure.Video;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
@@ -40,6 +41,9 @@ public partial class App : Application
     public static string CacheDirectoryPath { get; private set; } = StartupCacheConfig.DefaultCacheDirectory;
     private static StartupCacheConfig _startupCacheConfig = new();
 
+    internal static bool TryRunWorkerMode(string[] args)
+        => OnnxInferenceWorkerHost.TryRun(args);
+
     public static void ReleaseInferenceSessions()
     {
         if (Services == null)
@@ -47,6 +51,8 @@ public partial class App : Application
 
         try { Services.GetService<ISemanticEmbeddingService>()?.ReleaseModel(); }
         catch (Exception ex) { AppLogger.Warn($"Release Qwen3-VL worker failed: {ex.Message}"); }
+        try { Services.GetService<OnnxWorkerClient>()?.ShutdownWorker("App.ReleaseInferenceSessions"); }
+        catch (Exception ex) { AppLogger.Warn($"Shutdown ONNX worker failed: {ex.Message}"); }
         try { Services.GetService<OnnxTagService>()?.ReleaseSession(); }
         catch (Exception ex) { AppLogger.Warn($"Release WD session failed: {ex.Message}"); }
         try { Services.GetService<PixaiTagService>()?.ReleaseSession(); }
@@ -153,7 +159,9 @@ public partial class App : Application
         services.AddSingleton<ISemanticEmbeddingService>(sp => sp.GetRequiredService<Qwen3VlEmbeddingService>());
         services.AddSingleton<ISimilarImageService, SimilarImageService>();
         var modelsRoot = System.IO.Path.Combine(cacheDir, "models");
-        services.AddSingleton(new SscdEmbeddingService(modelsRoot));
+        var onnxWorker = new OnnxWorkerClient(modelsRoot);
+        services.AddSingleton(onnxWorker);
+        services.AddSingleton(new SscdEmbeddingService(modelsRoot, onnxWorker));
         services.AddSingleton<SscdIndexWriter>();
         services.AddSingleton(_ => new RegionCandidateSnapshotCache(dbPath));
         services.AddSingleton<IRegionSearchService>(sp => new RegionSearchService(
@@ -188,7 +196,7 @@ public partial class App : Application
         services.AddSingleton<IMediaThumbnailPrewarmService, MediaThumbnailPrewarmService>();
 
         // Existing WD service
-        services.AddSingleton<OnnxTagService>();
+        services.AddSingleton(new OnnxTagService(onnxWorker));
         services.AddSingleton<IAutoTagService>(sp => sp.GetRequiredService<OnnxTagService>());
 
         // ==================== Ensemble Tag Services ====================
@@ -203,10 +211,10 @@ public partial class App : Application
         LoadCharacterStoreBestEffort(characterStore, modelsRoot);
         services.AddSingleton(characterStore);
         services.AddSingleton<ICharacterEmbeddingStore>(sp => sp.GetRequiredService<CharacterEmbeddingStore>());
-        services.AddSingleton(new KaloscopeArtistService(modelsRoot, AppContext.BaseDirectory));
+        services.AddSingleton(new KaloscopeArtistService(modelsRoot, AppContext.BaseDirectory, onnxWorker));
         services.AddSingleton<IKaloscopeArtistService>(sp => sp.GetRequiredService<KaloscopeArtistService>());
         services.AddSingleton<IArtistMatchingService, ArtistMatchingService>();
-        services.AddSingleton<PixaiTagService>();
+        services.AddSingleton(new PixaiTagService(onnxWorker));
         services.AddSingleton<IImageEmbeddingExtractor>(sp => sp.GetRequiredService<PixaiTagService>());
         services.AddSingleton<ICharacterMatchingService, CharacterMatchingService>();
         services.AddSingleton<ILibraryBuilderService, LibraryBuilderService>();
@@ -330,34 +338,7 @@ public partial class App : Application
 
         UI = Services.GetRequiredService<IDispatcher>();
 
-        // 显式加载 onnxruntime.dll，绕过 LoadLibrary → System32 优先级问题
-        var exeDir = AppContext.BaseDirectory;
-        var runtimesPath = System.IO.Path.Combine(exeDir, "runtimes", "win-x64", "native", "onnxruntime.dll");
-        var rootPath = System.IO.Path.Combine(exeDir, "onnxruntime.dll");
-        var targetPath = System.IO.File.Exists(rootPath) ? rootPath
-                       : System.IO.File.Exists(runtimesPath) ? runtimesPath
-                       : null;
-        if (targetPath != null)
-        {
-            try
-            {
-                var fi = new System.IO.FileInfo(targetPath);
-                System.Runtime.InteropServices.NativeLibrary.Load(targetPath);
-                Common.Helpers.AppLogger.Info($"NativeLibrary.Load OK: {targetPath} size={fi.Length}");
-            }
-            catch (Exception ex)
-            {
-                var inner = ex;
-                var chain = new System.Text.StringBuilder();
-                while (inner != null)
-                {
-                    chain.AppendLine($"[{inner.GetType().Name}] {inner.Message}");
-                    inner = inner.InnerException;
-                }
-                Common.Helpers.AppLogger.Error($"NativeLibrary.Load FAIL: path={targetPath} hResult=0x{ex.HResult:X8}\nException chain:\n{chain}\nFull:\n{ex}");
-            }
-        }
-        else { Common.Helpers.AppLogger.Error($"onnxruntime.dll NOT FOUND in exeDir={exeDir}"); }
+        // ONNX Runtime 与 CUDA 驱动仅在独立推理子进程 (--onnx-worker) 中按需加载，主 UI 进程不预加载 onnxruntime.dll。
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {

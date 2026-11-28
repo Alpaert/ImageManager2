@@ -38,6 +38,7 @@ public partial class MainWindow : Window
     private readonly GallerySelectionAndDragController _selectionController;
     private readonly MainWindowKeyboardAndTreeNavController _keyboardAndTreeNavController;
     private readonly SearchBarInteractionController _searchBarController;
+    private readonly ThumbnailAppearanceResourceSync _appearanceSync;
 
     // 下列私有字段与内部格式供控制协调器共享及原生集成测试通过反射读取/设置。
     private readonly SmoothScrollMotion _wheelMotion = new();
@@ -54,6 +55,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        _appearanceSync = new ThumbnailAppearanceResourceSync(this);
         _tagEditDialogs = new TagEditDialogCoordinator(this, () => Vm);
         _settingsDialogs = new SettingsDialogCoordinator(this, () => Vm);
         _virtualAndCards = new VirtualFolderAndCardController(
@@ -145,7 +147,11 @@ public partial class MainWindow : Window
         LstFolders.AddHandler(InputElement.KeyDownEvent, OnFolderTreeKeyDown, RoutingStrategies.Tunnel);
         LstVirtualFolders.AddHandler(InputElement.KeyDownEvent, OnVirtualFolderTreeKeyDown, RoutingStrategies.Tunnel);
         LstVirtualFolders.AddHandler(DragDrop.DragLeaveEvent, (_, _) => _virtualAndCards.SetVirtualDropTarget(null));
-        Closed += (_, _) => Vm.CancelActiveBackgroundTasks();
+        Closed += (_, _) =>
+        {
+            _appearanceSync.Dispose();
+            Vm.CancelActiveBackgroundTasks();
+        };
     }
 
     protected override async void OnLoaded(RoutedEventArgs e)
@@ -354,11 +360,33 @@ public partial class MainWindow : Window
 
     // ==================== Context Menu & Search Actions ====================
 
+    private void Thumbnail_ContextRequested(object? sender, ContextRequestedEventArgs e)
+    {
+        if (sender is Border border && border.DataContext is ImageViewItem item &&
+            Resources.TryGetResource("SharedThumbnailContextMenu", ActualThemeVariant, out var res) &&
+            res is ContextMenu menu)
+        {
+            e.Handled = true;
+            menu.DataContext = item;
+            menu.Open(border);
+        }
+    }
+
     private void ThumbnailContextMenu_Opened(object? sender, RoutedEventArgs e)
     {
         CloseHoverPreview();
         if (sender is ContextMenu menu && (menu.PlacementTarget as Control)?.DataContext is ImageViewItem clicked)
             _mediaActions.UpdateThumbnailContextMenu(menu, clicked);
+    }
+
+    private void ThumbnailContextMenu_Closed(object? sender, RoutedEventArgs e)
+    {
+        if (sender is ContextMenu menu)
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!menu.IsOpen)
+                    menu.DataContext = null;
+            }, DispatcherPriority.Background);
     }
 
     /// <summary>Get ImageViewItem from MenuItem.DataContext (Avalonia inherits from PlacementTarget)</summary>

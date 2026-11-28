@@ -6,24 +6,30 @@ namespace ImageManager.Infrastructure.Imaging;
 
 
 /// <summary>Decoded GIF frame with JPEG data and display duration.</summary>
-public sealed class GifFrame
+public sealed class GifFrame(byte[] jpegData, int durationMs)
 {
-    public byte[] JpegData { get; }
-    public int DurationMs { get; }
-
-    public GifFrame(byte[] jpegData, int durationMs)
-    {
-        JpegData = jpegData;
-        DurationMs = durationMs;
-    }
+    public byte[] JpegData { get; } = jpegData;
+    public int DurationMs { get; } = durationMs;
 }
 public static class ThumbnailGenerator
 {
-    /// <summary>
-    /// Re-encodes in-memory artwork as a JPEG constrained by its longest edge.
-    /// This is used for embedded media artwork so raw tag payloads are never
-    /// persisted in the thumbnail cache.
-    /// </summary>
+    internal const long MaxThumbnailPixels = 1_500_000;
+
+    internal static (int Width, int Height) ComputeTargetSize(int origW, int origH, int decodeWidth)
+    {
+        int targetWidth = Math.Max(1, Math.Min(Math.Max(1, decodeWidth), origW));
+        int targetHeight = Math.Max(1, (int)Math.Round(origH * ((double)targetWidth / origW)));
+        long pixels = (long)targetWidth * targetHeight;
+        if (pixels > MaxThumbnailPixels)
+        {
+            double shrink = Math.Sqrt((double)MaxThumbnailPixels / pixels);
+            targetWidth = Math.Max(1, (int)Math.Round(targetWidth * shrink));
+            targetHeight = Math.Max(1, (int)Math.Round(targetHeight * shrink));
+        }
+        return (targetWidth, targetHeight);
+    }
+
+    /// <summary>Re-encodes in-memory artwork as a JPEG constrained by its longest edge.</summary>
     public static byte[]? NormalizeJpeg(byte[] imageData, int maxLongestEdge)
     {
         try
@@ -79,8 +85,7 @@ public static class ThumbnailGenerator
             if (codec == null || codec.Info.Width <= 0 || codec.Info.Height <= 0)
                 return null;
 
-            var targetWidth = Math.Min(Math.Max(1, decodeWidth), codec.Info.Width);
-            var targetHeight = Math.Max(1, (int)Math.Round(codec.Info.Height * ((float)targetWidth / codec.Info.Width)));
+            var (targetWidth, targetHeight) = ComputeTargetSize(codec.Info.Width, codec.Info.Height, decodeWidth);
             var colorType = codec.Info.ColorType == SKColorType.Unknown ? SKColorType.Rgba8888 : codec.Info.ColorType;
             var alphaType = codec.Info.AlphaType == SKAlphaType.Unknown ? SKAlphaType.Premul : codec.Info.AlphaType;
             using var decoded = new SKBitmap(new SKImageInfo(codec.Info.Width, codec.Info.Height, colorType, alphaType));
@@ -127,9 +132,8 @@ public static class ThumbnailGenerator
 
             int origW = codec.Info.Width;
             int origH = codec.Info.Height;
-
-            int targetWidth = decodeWidth;
-            int targetHeight = Math.Max(1, (int)(origH * ((float)decodeWidth / origW)));
+            if (origW <= 0 || origH <= 0) return null;
+            var (targetWidth, targetHeight) = ComputeTargetSize(origW, origH, decodeWidth);
 
             // JPEG supports 1/1, 1/2, 1/4, 1/8. Pick the smallest scale >= desiredScale
             // so the decode is never smaller than target (avoids upscale blur).
@@ -215,21 +219,19 @@ public static class ThumbnailGenerator
             if (codec.GetPixels(decodeInfo, decoded.GetPixels()) != SKCodecResult.Success)
                 return null;
 
-            SKBitmap final;
-            if (decodeW == targetWidth && decodeH == targetHeight)
+            SKBitmap? resized = null;
+            try
             {
-                final = decoded;
-            }
-            else
-            {
-                var sampling = new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear);
-                final = decoded.Resize(new SKSizeI(targetWidth, targetHeight), sampling);
+                var final = decodeW == targetWidth && decodeH == targetHeight
+                    ? decoded
+                    : resized = decoded.Resize(new SKSizeI(targetWidth, targetHeight),
+                        new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
                 if (final == null) return null;
+                using var skImage = SKImage.FromBitmap(final);
+                using var jpeg = skImage.Encode(SKEncodedImageFormat.Jpeg, 85);
+                return jpeg?.ToArray();
             }
-
-            using var skImage = SKImage.FromBitmap(final);
-            using var jpeg = skImage.Encode(SKEncodedImageFormat.Jpeg, 85);
-            return jpeg?.ToArray();
+            finally { resized?.Dispose(); }
         }
         catch
         {
@@ -656,11 +658,6 @@ public static class ThumbnailGenerator
         }
     }
 
-    /// <summary>
-    /// Decode all frames of an animated GIF, resize each to fit within maxSize
-    /// (longest edge), and encode as JPEG. Returns null on failure or if not animated.
-    /// </summary>
-    
     /// <summary>
     /// Decode only the first frame of a GIF. Fast path for showing initial preview
     /// before background decoding of remaining frames.

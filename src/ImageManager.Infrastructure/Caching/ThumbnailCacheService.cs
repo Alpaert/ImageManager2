@@ -53,7 +53,7 @@ public partial class ThumbnailCacheService : IThumbnailCacheService
     private readonly IMediaProcessorFactory _factory;
     private long _totalBytes;
     private const int MaxCachedItems = 500;
-    private const long MaxMemoryBytes = 80 * 1024 * 1024;
+    private const long MaxMemoryBytes = 48 * 1024 * 1024;
 
     /// <summary>Read-only cache root retained from before a startup fallback.</summary>
     public string? ReadOnlyFallbackCacheDirectory

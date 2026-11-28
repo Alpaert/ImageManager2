@@ -10,6 +10,9 @@ public class AvaloniaDispatcher : IDispatcher
     public void Post(Action action)
         => Avalonia.Threading.Dispatcher.UIThread.Post(action);
 
+    public void PostBackground(Action action)
+        => Avalonia.Threading.Dispatcher.UIThread.Post(action, Avalonia.Threading.DispatcherPriority.Background);
+
     public Task InvokeAsync(Action action)
         => Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(action).GetTask();
 

@@ -10,6 +10,7 @@ namespace ImageManager.App;
 sealed class Program
 {
     private const string SingleInstanceMutexName = @"Local\ImageManager2.SingleInstance";
+    internal const long SkiaGpuResourceCacheBytes = 512L * 1024 * 1024;
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int MessageBox(IntPtr window, string text, string caption, uint type);
@@ -17,6 +18,9 @@ sealed class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        if (App.TryRunWorkerMode(args))
+            return;
+
         using var singleInstanceMutex = new Mutex(
             initiallyOwned: true,
             SingleInstanceMutexName,
@@ -77,6 +81,12 @@ sealed class Program
     public static AppBuilder BuildAvaloniaApp()
         => AppBuilder.Configure<App>()
             .UsePlatformDetect()
+            .With(new SkiaOptions
+            {
+                // Default Avalonia Skia GPU cache (~28 MB) thrashes every frame when 50-100+
+                // small thumbnails are visible simultaneously; 512 MB is an on-demand ceiling.
+                MaxGpuResourceSizeBytes = SkiaGpuResourceCacheBytes
+            })
             .WithInterFont()
             .LogToTrace();
 }

@@ -226,7 +226,7 @@ internal sealed class ThumbnailBatchMetrics
 internal sealed class ThumbnailScheduler : IDisposable
 {
     public const int MaxConcurrentThumbnailLoads = 6;
-    public const int MaxNonViewportThumbnailLoads = MaxConcurrentThumbnailLoads - 1;
+    public const int MaxNonViewportThumbnailLoads = 2;
 
     private readonly SemaphoreSlim _thumbnailLoadSemaphore = new(MaxConcurrentThumbnailLoads);
     private readonly SemaphoreSlim _nonViewportThumbnailLoadSemaphore = new(MaxNonViewportThumbnailLoads);

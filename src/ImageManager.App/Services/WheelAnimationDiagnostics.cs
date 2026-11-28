@@ -1,11 +1,14 @@
 using System.Diagnostics;
 using ImageManager.App.Controls;
+using ImageManager.Common.Helpers;
 
 namespace ImageManager.App.Services;
 
 /// <summary>Collects fixed-size callback statistics and logs a single line when motion ends.</summary>
 internal sealed class WheelAnimationDiagnostics
 {
+    private const double HitchLogThresholdMs = 25.0;
+    private readonly bool _verboseEnabled;
     private long _start;
     private long _lastFrame;
     private double _firstFrameDelay;
@@ -22,8 +25,13 @@ internal sealed class WheelAnimationDiagnostics
     private int _directionChanges;
     private int _lastDirection;
 
-    public static WheelAnimationDiagnostics? CreateIfEnabled() =>
-        Environment.GetEnvironmentVariable("IM_SCROLL_FRAME_DIAGNOSTICS") == "1" ? new() : null;
+    public WheelAnimationDiagnostics(bool verboseEnabled)
+    {
+        _verboseEnabled = verboseEnabled;
+    }
+
+    public static WheelAnimationDiagnostics Create() =>
+        new(Environment.GetEnvironmentVariable("IM_SCROLL_FRAME_DIAGNOSTICS") == "1");
 
     public void RecordInput(long timestamp, double distance)
     {
@@ -62,19 +70,29 @@ internal sealed class WheelAnimationDiagnostics
         _totalDistance += Math.Abs(displacement);
     }
 
-    public void Complete(string reason, double offset)
+    public void Complete(string reason, double offset, int realizedCount = -1)
     {
         if (_inputs == 0)
             return;
 
         var meanInterval = _callbacks > 1 ? _totalFrameIntervals / (_callbacks - 1) : 0;
-        ScrollDiagnosticsLogger.Log(
-            $"WheelMotion.End reason={reason} elapsedMs={Stopwatch.GetElapsedTime(_start).TotalMilliseconds:F1} " +
-            $"inputs={_inputs} reversals={_directionChanges} requestedDip={_inputDistance:F1} " +
-            $"callbacks={_callbacks} offsetUpdates={_offsetUpdates} firstCallbackMs={_firstFrameDelay:F1} " +
-            $"meanCallbackGapMs={meanInterval:F1} maxCallbackGapMs={_maxFrameInterval:F1} " +
-            $"gapsOver20ms={_intervalsOver20} gapsOver33ms={_intervalsOver33} " +
-            $"maxStepDip={_maxStep:F1} traveledDip={_totalDistance:F1} offsetDip={offset:F1}");
+        var hasHitch = _callbacks > 1 && (_intervalsOver20 > 0 || _maxFrameInterval >= HitchLogThresholdMs);
+        if (_verboseEnabled || hasHitch)
+        {
+            var summary =
+                $"WheelMotion.{(hasHitch && !_verboseEnabled ? "Hitch" : "End")} reason={reason} " +
+                $"elapsedMs={Stopwatch.GetElapsedTime(_start).TotalMilliseconds:F1} " +
+                $"inputs={_inputs} reversals={_directionChanges} requestedDip={_inputDistance:F1} " +
+                $"callbacks={_callbacks} offsetUpdates={_offsetUpdates} firstCallbackMs={_firstFrameDelay:F1} " +
+                $"meanCallbackGapMs={meanInterval:F1} maxCallbackGapMs={_maxFrameInterval:F1} " +
+                $"gapsOver20ms={_intervalsOver20} gapsOver33ms={_intervalsOver33} " +
+                $"maxStepDip={_maxStep:F1} traveledDip={_totalDistance:F1} offsetDip={offset:F1}" +
+                (realizedCount >= 0 ? $" realized={realizedCount}" : string.Empty);
+            if (_verboseEnabled)
+                ScrollDiagnosticsLogger.Log(summary);
+            else
+                AppLogger.Info(summary);
+        }
         _inputs = _callbacks = _offsetUpdates = _intervalsOver20 = _intervalsOver33 = _directionChanges = _lastDirection = 0;
         _firstFrameDelay = _maxFrameInterval = _totalFrameIntervals = _maxStep = _totalDistance = _inputDistance = 0;
     }

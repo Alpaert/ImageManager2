@@ -7,6 +7,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using ImageManager.App.Gallery;
 using ImageManager.App.Models;
 using ImageManager.App.Services;
 using ImageManager.App.ViewModels;
@@ -36,8 +37,9 @@ public sealed class VirtualizingWaterfallPanel : VirtualizingPanel
     public static readonly StyledProperty<bool> KeepPaddingProperty =
         AvaloniaProperty.Register<VirtualizingWaterfallPanel, bool>(nameof(KeepPadding));
 
-    private readonly Dictionary<int, RealizedContainer> _realized = new();
+    private readonly Dictionary<int, RealizedWaterfallContainer> _realized = new();
     private readonly Dictionary<object, Stack<Control>> _recycled = new();
+    private readonly WaterfallRealizationTracker _realizationTracker = new();
     private readonly DispatcherTimer _effectiveViewportTimer;
     private Rect _effectiveViewport;
     private Rect? _pendingEffectiveViewport;
@@ -47,6 +49,7 @@ public sealed class VirtualizingWaterfallPanel : VirtualizingPanel
     private ImageDisplayGeometryIndex? _pagedGeometry;
     private bool _pagedGeometryDirty = true;
     private bool _rangesDirty = true;
+    private bool _suppressPrefetch;
     private (double Width, double Scaling, bool RoundLayout) _pagedGeometryMeasureKey;
     private readonly HashSet<ImageViewItem> _pagedSizeItems = new();
     private int[] _pagedVisibleIndexes = [];
@@ -60,8 +63,6 @@ public sealed class VirtualizingWaterfallPanel : VirtualizingPanel
 
     private static readonly TimeSpan ViewportUpdateInterval = TimeSpan.FromMilliseconds(16);
     private static readonly TimeSpan HighFrequencyViewportInterval = TimeSpan.FromMilliseconds(50);
-
-    private readonly record struct RealizedContainer(Control Control, object? Item, object? RecycleKey, bool NeedsContainer);
 
     public VirtualizingWaterfallPanel()
     {
@@ -85,6 +86,7 @@ public sealed class VirtualizingWaterfallPanel : VirtualizingPanel
                 panel.ClearRealizedContainers();
             }
             panel._publishedGeometryItemCount = count;
+            panel._realizationTracker.Clear();
             panel._rangesDirty = true;
             panel.InvalidateMeasure();
         });
@@ -116,6 +118,18 @@ public sealed class VirtualizingWaterfallPanel : VirtualizingPanel
     public IReadOnlyList<ImageViewItem> PagedPrefetchItems { get; private set; } = [];
     public event EventHandler? PagedViewportChanged;
     public bool IsPagedViewportCurrent => IsEffectivelyVisible && !_pagedGeometryDirty && !_rangesDirty;
+
+    internal void SetSuppressPrefetch(bool suppress)
+    {
+        if (_suppressPrefetch == suppress)
+            return;
+        _suppressPrefetch = suppress;
+        if (!suppress && IsPaged && IsEffectivelyVisible && !_pagedGeometryDirty && _effectiveViewport.Height > 0)
+        {
+            _rangesDirty = true;
+            EnsurePagedViewport(_effectiveViewport, ActiveGeometry);
+        }
+    }
 
     public IEnumerable<Control> RealizedControls => _realized.Values.Select(container => container.Control);
 
@@ -238,7 +252,8 @@ public sealed class VirtualizingWaterfallPanel : VirtualizingPanel
         {
             foreach (var (index, container) in _realized)
             {
-                if (geometry.TryGetItemRect(index, out var rect))
+                if (geometry.TryGetItemRect(index, out var rect) &&
+                    _realizationTracker.NeedsMeasure(container.Control, rect))
                     MeasureContainer(container.Control, rect);
             }
         }
@@ -256,12 +271,15 @@ public sealed class VirtualizingWaterfallPanel : VirtualizingPanel
         {
             foreach (var (index, container) in _realized)
             {
-                if (geometry.TryGetItemRect(index, out var rect))
-                {
-                    if (!container.Control.IsMeasureValid)
-                        MeasureContainer(container.Control, rect);
-                    container.Control.Arrange(new Rect(rect.X, rect.Y, rect.Width, rect.Height));
-                }
+                if (!geometry.TryGetItemRect(index, out var rect))
+                    continue;
+                var targetRect = new Rect(rect.X, rect.Y, rect.Width, rect.Height);
+                if (_realizationTracker.IsArrangedAt(container.Control, targetRect))
+                    continue;
+                if (!container.Control.IsMeasureValid)
+                    MeasureContainer(container.Control, rect);
+                container.Control.Arrange(targetRect);
+                _realizationTracker.RecordArranged(container.Control, targetRect);
             }
         }
 
@@ -357,6 +375,7 @@ public sealed class VirtualizingWaterfallPanel : VirtualizingPanel
             CapturePagedAnchor();
         }
         _pagedGeometryDirty = true;
+        _realizationTracker.Clear();
         _rangesDirty = true;
         InvalidateMeasure();
     }
@@ -455,6 +474,7 @@ public sealed class VirtualizingWaterfallPanel : VirtualizingPanel
             new ImageDisplayGeometryOptions(mode, width, baseWidth, 1), GridThumbnailHeight, KeepPadding, gridCellHeight);
         _pagedGeometryMeasureKey = measureKey;
         _pagedGeometryDirty = false;
+        _realizationTracker.Clear();
         _rangesDirty = true;
         var anchorVersion = ++_pagedAnchorVersion;
         if (_pagedAnchor is { } anchor && _pagedGeometry.TryGetItemRect(anchorIndex, out var rect) &&
@@ -520,8 +540,9 @@ public sealed class VirtualizingWaterfallPanel : VirtualizingPanel
         return true;
     }
 
-    private void RemoveRealizedContainer(RealizedContainer realized)
+    private void RemoveRealizedContainer(RealizedWaterfallContainer realized)
     {
+        _realizationTracker.Invalidate(realized.Control);
         RemoveInternalChild(realized.Control);
         if (!realized.NeedsContainer)
             return;
@@ -733,21 +754,11 @@ public sealed class VirtualizingWaterfallPanel : VirtualizingPanel
             previousDirection == CurrentScrollDirection)
             return false;
 
-        var changed = false;
-        foreach (var index in _realized.Keys.Where(index => index < retained.StartIndex || index >= retained.EndExclusive).ToArray())
-        {
-            Unrealize(index);
-            changed = true;
-        }
-
+        var leaving = _realized.Keys.Where(index => index < retained.StartIndex || index >= retained.EndExclusive).ToArray();
+        var entering = new List<int>();
         for (var index = retained.StartIndex; index < retained.EndExclusive; index++)
-        {
-            if (!_realized.ContainsKey(index))
-            {
-                Realize(index);
-                changed = true;
-            }
-        }
+            if (!_realized.ContainsKey(index)) entering.Add(index);
+        var changed = _realizationTracker.Reconcile(_realized, leaving, entering, Items, ItemContainerGenerator, Realize, RemoveRealizedContainer);
 
         _rangesDirty = false;
         PublishRanges(visible, retained);
@@ -767,29 +778,20 @@ public sealed class VirtualizingWaterfallPanel : VirtualizingPanel
         UpdateScrollDirection(viewport.Y);
         var visible = geometry?.QueryPagedViewport(viewport.Y, viewport.Height) ?? [];
         var retained = geometry?.QueryPagedViewport(viewport.Y - buffer, viewport.Height + buffer * 2) ?? [];
-        var prefetch = geometry is not null && retained.Length > 0
+        var prefetch = !_suppressPrefetch && geometry is not null && retained.Length > 0
             ? GetPagedPrefetchIndexes(geometry, viewport, buffer, retained, CurrentScrollDirection)
             : [];
         if (!_rangesDirty && visible.AsSpan().SequenceEqual(_pagedVisibleIndexes) &&
             retained.AsSpan().SequenceEqual(_pagedRetainedIndexes) &&
-            prefetch.AsSpan().SequenceEqual(_pagedPrefetchIndexes))
+            (_suppressPrefetch || prefetch.AsSpan().SequenceEqual(_pagedPrefetchIndexes)))
             return false;
 
-        var changed = false;
         var wanted = retained.ToHashSet();
-        foreach (var index in _realized.Keys.Where(index => !wanted.Contains(index)).ToArray())
-        {
-            Unrealize(index);
-            changed = true;
-        }
+        var leaving = _realized.Keys.Where(index => !wanted.Contains(index)).ToArray();
+        var entering = new List<int>();
         foreach (var index in retained)
-        {
-            if (!_realized.ContainsKey(index))
-            {
-                Realize(index);
-                changed = true;
-            }
-        }
+            if (!_realized.ContainsKey(index)) entering.Add(index);
+        var changed = _realizationTracker.Reconcile(_realized, leaving, entering, Items, ItemContainerGenerator, Realize, RemoveRealizedContainer);
 
         _pagedVisibleIndexes = visible;
         _pagedRetainedIndexes = retained;
@@ -878,34 +880,21 @@ public sealed class VirtualizingWaterfallPanel : VirtualizingPanel
             generator.PrepareItemContainer(container, item, index);
 
         AddInternalChild(container);
-        _realized.Add(index, new RealizedContainer(container, item, recycleKey, needsContainer));
+        _realized.Add(index, new RealizedWaterfallContainer(container, item, recycleKey, needsContainer));
         generator.ItemContainerPrepared(container, item, index);
     }
 
     private void Unrealize(int index)
     {
-        if (!_realized.Remove(index, out var realized))
-            return;
-
-        RemoveInternalChild(realized.Control);
-        if (!realized.NeedsContainer)
-            return;
-
-        var generator = ItemContainerGenerator
-            ?? throw new InvalidOperationException("The virtualizing panel has no item container generator.");
-        generator.ClearItemContainer(realized.Control);
-        if (realized.RecycleKey is null)
-            return;
-
-        if (!_recycled.TryGetValue(realized.RecycleKey, out var pool))
-            _recycled.Add(realized.RecycleKey, pool = new Stack<Control>());
-        pool.Push(realized.Control);
+        if (_realized.Remove(index, out var realized))
+            RemoveRealizedContainer(realized);
     }
 
     private void ClearRealizedContainers()
     {
         foreach (var index in _realized.Keys.ToArray())
             Unrealize(index);
+        _realizationTracker.Clear();
 
         // An ItemsControl source reset can leave a child that is no longer
         // represented in our index map. In particular, deleting the final item

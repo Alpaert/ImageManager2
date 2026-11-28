@@ -6,6 +6,7 @@ public interface ISimilarImageService
 {
     void InvalidateVectorSnapshots();
     void InvalidatePerceptualSnapshot();
+    void TrimSnapshotsForMemoryPressure() { }
 
     Task<List<SimilaritySearchResult>> SearchByImageAsync(
         string baseFilePath,

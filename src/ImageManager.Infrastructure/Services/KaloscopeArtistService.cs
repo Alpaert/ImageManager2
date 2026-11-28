@@ -27,11 +27,14 @@ public sealed class KaloscopeArtistService : IKaloscopeArtistService, IDisposabl
     private readonly string _modelsRoot;
     private readonly string _appBaseDir;
     private readonly string _modelPath;
+    private readonly OnnxWorkerClient? _workerClient;
     private readonly object _sessionLock = new();
 
     private volatile IReadOnlyDictionary<int, string> _classNames = new Dictionary<int, string>();
     private InferenceSession? _session;
     private long _gpuMemLimitBytes = DefaultGpuMemLimitMb * 1024L * 1024L;
+    private int _gpuMemLimitMb = DefaultGpuMemLimitMb;
+    private long _workerLoadedGeneration;
     private bool _disposed;
 
     /// <summary>
@@ -46,7 +49,7 @@ public sealed class KaloscopeArtistService : IKaloscopeArtistService, IDisposabl
     /// When an optional third CSV column (<c>zh_name</c>) is present and non-empty, it is preferred
     /// over the second column (<c>class_name</c>).
     /// </remarks>
-    public KaloscopeArtistService(string modelsRoot, string? appBaseDir = null)
+    public KaloscopeArtistService(string modelsRoot, string? appBaseDir = null, OnnxWorkerClient? workerClient = null)
     {
         if (string.IsNullOrWhiteSpace(modelsRoot))
             throw new ArgumentException("Models root path must not be empty.", nameof(modelsRoot));
@@ -54,6 +57,7 @@ public sealed class KaloscopeArtistService : IKaloscopeArtistService, IDisposabl
         _modelsRoot = modelsRoot;
         _appBaseDir = string.IsNullOrWhiteSpace(appBaseDir) ? AppContext.BaseDirectory : appBaseDir;
         _modelPath = Path.Combine(_modelsRoot, KaloscopeArtistConstants.ModelKey, KaloscopeArtistConstants.ModelFileName);
+        _workerClient = workerClient;
 
         TryLoadClassMapping();
     }
@@ -66,6 +70,9 @@ public sealed class KaloscopeArtistService : IKaloscopeArtistService, IDisposabl
     {
         get
         {
+            if (_workerClient != null)
+                return !_disposed && _workerClient.IsRunningGeneration(Volatile.Read(ref _workerLoadedGeneration));
+
             lock (_sessionLock)
             {
                 return !_disposed && _session != null;
@@ -82,6 +89,7 @@ public sealed class KaloscopeArtistService : IKaloscopeArtistService, IDisposabl
         int clampedMb = Math.Clamp(gpuMemLimitMb, MinGpuMemLimitMb, MaxGpuMemLimitMb);
         long newLimitBytes = clampedMb * 1024L * 1024L;
 
+        bool changed = false;
         lock (_sessionLock)
         {
             if (_disposed)
@@ -91,12 +99,21 @@ public sealed class KaloscopeArtistService : IKaloscopeArtistService, IDisposabl
                 return;
 
             _gpuMemLimitBytes = newLimitBytes;
+            _gpuMemLimitMb = clampedMb;
+            changed = true;
             if (_session != null)
             {
                 _session.Dispose();
                 _session = null;
                 AppLogger.Info($"[kaloscope3] GPU memory limit updated to {clampedMb}MB; session will reload on next inference.");
             }
+        }
+
+        if (changed && _workerClient != null)
+        {
+            Volatile.Write(ref _workerLoadedGeneration, 0);
+            _workerClient.TrySendReleaseIfRunning(OnnxWorkerCommands.KaloscopeRelease);
+            AppLogger.Info($"[kaloscope3] GPU memory limit updated to {clampedMb}MB (worker session will reload on next inference).");
         }
     }
 
@@ -120,6 +137,9 @@ public sealed class KaloscopeArtistService : IKaloscopeArtistService, IDisposabl
 
         if (IsModelLoaded)
             return Task.CompletedTask;
+
+        if (_workerClient != null)
+            return EnsureLoadedViaWorkerAsync(ct);
 
         return Task.Run(() => EnsureLoadedSync(ct), ct);
     }
@@ -145,12 +165,21 @@ public sealed class KaloscopeArtistService : IKaloscopeArtistService, IDisposabl
         if (imagePaths.Count == 0)
             return Task.FromResult<IReadOnlyList<KaloscopeInferenceResult?>>(Array.Empty<KaloscopeInferenceResult?>());
 
+        if (_workerClient != null)
+            return InferBatchViaWorkerAsync(imagePaths, ct);
+
         return Task.Run<IReadOnlyList<KaloscopeInferenceResult?>>(() => InferBatchSync(imagePaths, ct), ct);
     }
 
     /// <inheritdoc />
     public void ReleaseSession()
     {
+        if (_workerClient != null)
+        {
+            Volatile.Write(ref _workerLoadedGeneration, 0);
+            _workerClient.TrySendReleaseIfRunning(OnnxWorkerCommands.KaloscopeRelease);
+        }
+
         lock (_sessionLock)
         {
             if (_session != null)
@@ -160,6 +189,69 @@ public sealed class KaloscopeArtistService : IKaloscopeArtistService, IDisposabl
                 AppLogger.Info("[kaloscope3] ONNX session released.");
             }
         }
+    }
+
+    private async Task EnsureLoadedViaWorkerAsync(CancellationToken ct)
+    {
+        if (_classNames.Count == 0)
+            TryLoadClassMapping();
+
+        if (!File.Exists(_modelPath))
+            throw new FileNotFoundException($"Kaloscope 3.0 model not found: {_modelPath}", _modelPath);
+
+        var (_, _, gen) = await _workerClient!.SendAsync(new OnnxWorkerRequest
+        {
+            Cmd = OnnxWorkerCommands.KaloscopeLoad,
+            ModelsRoot = _modelsRoot,
+            AppBaseDir = _appBaseDir,
+            GpuMemLimitMb = Volatile.Read(ref _gpuMemLimitMb)
+        }, default, ct).ConfigureAwait(false);
+
+        Volatile.Write(ref _workerLoadedGeneration, gen);
+    }
+
+    private async Task<IReadOnlyList<KaloscopeInferenceResult?>> InferBatchViaWorkerAsync(
+        IReadOnlyList<string> imagePaths,
+        CancellationToken ct)
+    {
+        if (_classNames.Count == 0)
+            TryLoadClassMapping();
+
+        if (!File.Exists(_modelPath))
+            throw new FileNotFoundException($"Kaloscope 3.0 model not found: {_modelPath}", _modelPath);
+
+        var (resp, payload, gen) = await _workerClient!.SendAsync(new OnnxWorkerRequest
+        {
+            Cmd = OnnxWorkerCommands.KaloscopeInferBatch,
+            ModelsRoot = _modelsRoot,
+            AppBaseDir = _appBaseDir,
+            GpuMemLimitMb = Volatile.Read(ref _gpuMemLimitMb),
+            ImagePaths = imagePaths.ToList()
+        }, default, ct).ConfigureAwait(false);
+
+        Volatile.Write(ref _workerLoadedGeneration, gen);
+
+        var items = resp.KaloscopeItems;
+        var results = new KaloscopeInferenceResult?[imagePaths.Count];
+        if (items == null || items.Count == 0)
+            return results;
+
+        int embDim = resp.EmbeddingDim > 0 ? resp.EmbeddingDim : KaloscopeArtistConstants.EmbeddingDim;
+        var flatFloats = OnnxWorkerProtocol.UnpackFloats(payload);
+
+        for (int i = 0; i < items.Count && i < results.Length; i++)
+        {
+            var item = items[i];
+            if (!item.Valid || item.EmbeddingOffsetFloats + embDim > flatFloats.Length)
+                continue;
+
+            var style = new float[embDim];
+            Array.Copy(flatFloats, item.EmbeddingOffsetFloats, style, 0, embDim);
+            var artistName = GetBuiltInClassName(item.Top1ClassId) ?? item.Top1ArtistName;
+            results[i] = new KaloscopeInferenceResult(style, item.Top1ClassId, item.Top1Probability, artistName);
+        }
+
+        return results;
     }
 
     /// <inheritdoc />

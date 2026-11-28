@@ -14,7 +14,19 @@ public static class AppLogger
     private static string? _logPath;
     private static readonly object _lock = new();
     private static StreamWriter? _writer;
+    private static Action<string>? _externalSink;
     private const long MaxLogDirectoryBytes = 25L * 1024 * 1024;
+
+    /// <summary>
+    /// 供无独立日志文件的子进程将日志转发到外部通道（例如 stderr）。
+    /// </summary>
+    public static void SetExternalSink(Action<string>? sink)
+    {
+        lock (_lock)
+        {
+            _externalSink = sink;
+        }
+    }
 
     // ==================== 内存日志频率控制 ====================
     // 相同 (caller, phase) 每 ThrottleInterval 次调用只输出一次，避免日志爆炸
@@ -160,22 +172,31 @@ public static class AppLogger
 
     private static void Write(string level, string message, string caller)
     {
-        if (_logDir == null) return;
-        if (_logPath == null)
+        var sink = _externalSink;
+        if (_logDir == null && sink == null) return;
+        if (_logDir != null && _logPath == null)
             _logPath = System.IO.Path.Combine(_logDir, $"ensemble_{DateTime.Now:yyyyMMdd_HHmmss}.log");
         var now = DateTime.Now;
+        var line = $"[{now:HH:mm:ss.fff}] [{level}] [{caller}] {message}";
 
         lock (_lock)
         {
-            try
+            if (_logPath != null)
             {
-                _writer ??= new StreamWriter(_logPath, append: true);
-
-                var ts = now.ToString("HH:mm:ss.fff");
-                _writer?.WriteLine($"[{ts}] [{level}] [{caller}] {message}");
-                _writer?.Flush();
+                try
+                {
+                    _writer ??= new StreamWriter(_logPath, append: true);
+                    _writer?.WriteLine(line);
+                    _writer?.Flush();
+                }
+                catch { /* 日志失败不应影响主流程 */ }
             }
-            catch { /* 日志失败不应影响主流程 */ }
+
+            if (_externalSink != null)
+            {
+                try { _externalSink(line); }
+                catch { /* 外部日志通道异常不应影响主流程 */ }
+            }
         }
     }
 

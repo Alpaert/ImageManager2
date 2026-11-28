@@ -46,6 +46,8 @@ public sealed class SimilarityAndTextSearchCoordinator
     private readonly Dictionary<string, float> _similarityScores = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, SimilarityMatchKind> _similarityMatchKinds = new(StringComparer.OrdinalIgnoreCase);
 
+    public void TrimSnapshotsForMemoryPressure() => _similarService.TrimSnapshotsForMemoryPressure();
+
     public SimilarityAndTextSearchCoordinator(
         ISimilarImageService similarService,
         IRegionSearchService? regionSearchService,

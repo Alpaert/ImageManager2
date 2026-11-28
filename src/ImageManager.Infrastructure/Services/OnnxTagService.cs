@@ -2,6 +2,7 @@
 using ImageManager.Common.Helpers;
 using ImageManager.Core.Services;
 using ImageManager.Infrastructure.Imaging;
+using ImageManager.Infrastructure.Services.Inference;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using SkiaSharp;
@@ -19,6 +20,9 @@ public class OnnxTagService : IAutoTagService, IDisposable
     private static readonly TimeSpan IdleCheckInterval = TimeSpan.FromSeconds(15);
     private static readonly string[] ExpectedRatingTags = ["general", "sensitive", "questionable", "explicit"];
 
+    private readonly OnnxWorkerClient? _workerClient;
+    private readonly bool _enableInternalIdleUnload;
+    private long _workerLoadedGeneration;
     private InferenceSession? _session;
     private string _inputName = string.Empty;
     private string _outputName = string.Empty;
@@ -37,6 +41,12 @@ public class OnnxTagService : IAutoTagService, IDisposable
     private long _lastUsedTimestamp = Stopwatch.GetTimestamp();
     private bool _disposed;
 
+    public OnnxTagService(OnnxWorkerClient? workerClient = null, bool enableInternalIdleUnload = true)
+    {
+        _workerClient = workerClient;
+        _enableInternalIdleUnload = enableInternalIdleUnload;
+    }
+
     internal bool CanUseRatingFastPath => _canUseRatingFastPath;
 
     // === 鍐呭瓨璇婃柇閲囨牱璁℃暟鍣?===
@@ -44,7 +54,9 @@ public class OnnxTagService : IAutoTagService, IDisposable
     private const int MemSampleInterval = 100;
 
     public event Action<AutoTagProgress>? ProgressChanged;
-    public bool IsModelLoaded => _session != null;
+    public bool IsModelLoaded => _workerClient != null
+        ? _workerClient.IsRunningGeneration(Volatile.Read(ref _workerLoadedGeneration)) && _tagNames.Length > 0
+        : _session != null;
 
     public async Task LoadModelAsync(string modelPath, CancellationToken ct = default)
     {
@@ -52,6 +64,36 @@ public class OnnxTagService : IAutoTagService, IDisposable
         try
         {
             StopIdleTimer();
+
+            if (_workerClient != null)
+            {
+                if (IsModelLoaded && string.Equals(_modelDir, modelPath, StringComparison.OrdinalIgnoreCase))
+                    return;
+
+                _modelDir = modelPath;
+                Directory.CreateDirectory(_modelDir);
+
+                var workerOnnxPath = Path.Combine(_modelDir, ModelFile);
+                var workerTagsPath = Path.Combine(_modelDir, TagsFile);
+                if (!File.Exists(workerOnnxPath))
+                    await DownloadFileAsync($"{ModelRepo}/resolve/main/{ModelFile}", workerOnnxPath, "\u6a21\u578b");
+                if (!File.Exists(workerTagsPath))
+                    await DownloadFileAsync($"{ModelRepo}/resolve/main/{TagsFile}", workerTagsPath, "\u6807\u7b7e");
+
+                _tagNames = await Task.Run(() => ParseTagsCsv(workerTagsPath), ct);
+                UpdateRatingFastPathFlag();
+
+                var (_, _, gen) = await _workerClient.SendAsync(new OnnxWorkerRequest
+                {
+                    Cmd = OnnxWorkerCommands.WdLoad,
+                    ModelDir = _modelDir
+                }, default, ct).ConfigureAwait(false);
+
+                Volatile.Write(ref _workerLoadedGeneration, gen);
+                ProgressChanged?.Invoke(new AutoTagProgress(0, 0,
+                    $"\u6a21\u578b\u5df2\u52a0\u8f7d (\u72ec\u7acb\u8fdb\u7a0b) \u6807\u7b7e:{_tagNames.Length}\u4e2a"));
+                return;
+            }
 
             if (_session != null)
             {
@@ -80,20 +122,7 @@ public class OnnxTagService : IAutoTagService, IDisposable
             var inMeta = _session.InputMetadata[_inputName];
             _modelShapeInfo = $"[{string.Join(",", inMeta.Dimensions)}]";
             _tagNames = await Task.Run(() => ParseTagsCsv(tagsPath));
-
-            if (_tagNames.Length >= 4 &&
-                string.Equals(_tagNames[0], ExpectedRatingTags[0], StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(_tagNames[1], ExpectedRatingTags[1], StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(_tagNames[2], ExpectedRatingTags[2], StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(_tagNames[3], ExpectedRatingTags[3], StringComparison.OrdinalIgnoreCase))
-            {
-                _canUseRatingFastPath = true;
-            }
-            else
-            {
-                _canUseRatingFastPath = false;
-                AppLogger.Warn($"[wd] WD 模型前 4 个标签不符合预期评级格式 ({string.Join(", ", _tagNames.Take(4))})，禁用 Rating 快速路径");
-            }
+            UpdateRatingFastPathFlag();
 
             Volatile.Write(ref _lastUsedTimestamp, Stopwatch.GetTimestamp());
             EnsureIdleTimerStarted();
@@ -104,8 +133,40 @@ public class OnnxTagService : IAutoTagService, IDisposable
         finally { _initLock.Release(); }
     }
 
+    private void UpdateRatingFastPathFlag()
+    {
+        if (_tagNames.Length >= 4 &&
+            string.Equals(_tagNames[0], ExpectedRatingTags[0], StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(_tagNames[1], ExpectedRatingTags[1], StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(_tagNames[2], ExpectedRatingTags[2], StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(_tagNames[3], ExpectedRatingTags[3], StringComparison.OrdinalIgnoreCase))
+        {
+            _canUseRatingFastPath = true;
+        }
+        else
+        {
+            _canUseRatingFastPath = false;
+            AppLogger.Warn($"[wd] WD 模型前 4 个标签不符合预期评级格式 ({string.Join(", ", _tagNames.Take(4))})，禁用 Rating 快速路径");
+        }
+    }
+
     public async Task<List<TagPrediction>> PredictAsync(string imagePath, CancellationToken ct = default)
     {
+        if (_workerClient != null)
+        {
+            if (!IsModelLoaded)
+                throw new InvalidOperationException("Model not loaded");
+
+            var (resp, _, gen) = await _workerClient.SendAsync(new OnnxWorkerRequest
+            {
+                Cmd = OnnxWorkerCommands.WdPredictPath,
+                ModelDir = _modelDir,
+                ImagePath = imagePath
+            }, default, ct).ConfigureAwait(false);
+            Volatile.Write(ref _workerLoadedGeneration, gen);
+            return MapTagPredictions(resp.Tags);
+        }
+
         using var original = InferenceImageLoader.DecodeForInference(imagePath, InputSize * 2);
         if (original == null)
         {
@@ -118,6 +179,23 @@ public class OnnxTagService : IAutoTagService, IDisposable
 
     public async Task<List<TagPrediction>> PredictAsync(SKBitmap original, CancellationToken ct = default)
     {
+        if (_workerClient != null)
+        {
+            if (!IsModelLoaded)
+                throw new InvalidOperationException("Model not loaded");
+
+            var (pixels, width, height) = OnnxWorkerProtocol.PackBitmapRgba(original);
+            var (resp, _, gen) = await _workerClient.SendAsync(new OnnxWorkerRequest
+            {
+                Cmd = OnnxWorkerCommands.WdPredictRgba,
+                ModelDir = _modelDir,
+                Width = width,
+                Height = height
+            }, pixels, ct).ConfigureAwait(false);
+            Volatile.Write(ref _workerLoadedGeneration, gen);
+            return MapTagPredictions(resp.Tags);
+        }
+
         await _inferenceLock.WaitAsync(ct);
         try
         {
@@ -178,6 +256,21 @@ public class OnnxTagService : IAutoTagService, IDisposable
 
     public async Task<SystemRating> PredictRatingOnlyAsync(string imagePath, CancellationToken ct = default)
     {
+        if (_workerClient != null)
+        {
+            if (!IsModelLoaded)
+                throw new InvalidOperationException("Model not loaded");
+
+            var (resp, _, gen) = await _workerClient.SendAsync(new OnnxWorkerRequest
+            {
+                Cmd = OnnxWorkerCommands.WdRatingPath,
+                ModelDir = _modelDir,
+                ImagePath = imagePath
+            }, default, ct).ConfigureAwait(false);
+            Volatile.Write(ref _workerLoadedGeneration, gen);
+            return (SystemRating)resp.Rating;
+        }
+
         using var original = InferenceImageLoader.DecodeForInference(imagePath, InputSize * 2);
         if (original == null)
         {
@@ -188,6 +281,23 @@ public class OnnxTagService : IAutoTagService, IDisposable
 
     public async Task<SystemRating> PredictRatingOnlyAsync(SKBitmap original, CancellationToken ct = default)
     {
+        if (_workerClient != null)
+        {
+            if (!IsModelLoaded)
+                throw new InvalidOperationException("Model not loaded");
+
+            var (pixels, width, height) = OnnxWorkerProtocol.PackBitmapRgba(original);
+            var (resp, _, gen) = await _workerClient.SendAsync(new OnnxWorkerRequest
+            {
+                Cmd = OnnxWorkerCommands.WdRatingRgba,
+                ModelDir = _modelDir,
+                Width = width,
+                Height = height
+            }, pixels, ct).ConfigureAwait(false);
+            Volatile.Write(ref _workerLoadedGeneration, gen);
+            return (SystemRating)resp.Rating;
+        }
+
         await _inferenceLock.WaitAsync(ct);
         try
         {
@@ -286,6 +396,9 @@ public class OnnxTagService : IAutoTagService, IDisposable
 
     private void EnsureIdleTimerStarted()
     {
+        if (!_enableInternalIdleUnload)
+            return;
+
         var cts = Volatile.Read(ref _idleTimerCts);
         if (cts != null && !cts.IsCancellationRequested)
             return;
@@ -350,8 +463,25 @@ public class OnnxTagService : IAutoTagService, IDisposable
 
     public void ReleaseSession()
     {
+        if (_workerClient != null)
+        {
+            Volatile.Write(ref _workerLoadedGeneration, 0);
+            _workerClient.TrySendReleaseIfRunning(OnnxWorkerCommands.WdRelease);
+            return;
+        }
+
         StopIdleTimer();
         DisposeSession(force: true);
+    }
+
+    private static List<TagPrediction> MapTagPredictions(List<OnnxWorkerTagDto>? dtos)
+    {
+        if (dtos == null || dtos.Count == 0)
+            return new List<TagPrediction>();
+        var list = new List<TagPrediction>(dtos.Count);
+        foreach (var dto in dtos)
+            list.Add(new TagPrediction(dto.Name, dto.Confidence));
+        return list;
     }
 
     private void DisposeSession(bool force = false)

@@ -90,16 +90,28 @@ public sealed class ResponsiveFolderGridPanel : VirtualizingPanel
         return next >= 0 && next < Items.Count ? ScrollIntoView(next) : null;
     }
 
-    private void OnEffectiveViewportChanged(object? sender, EffectiveViewportChangedEventArgs e) { _viewport = e.EffectiveViewport; EnsureRealized(_viewport); InvalidateMeasure(); }
+    private void OnEffectiveViewportChanged(object? sender, EffectiveViewportChangedEventArgs e)
+    {
+        _viewport = e.EffectiveViewport;
+        if (!IsEffectivelyVisible || (Items.Count == 0 && _realized.Count == 0))
+            return;
+        if (EnsureRealized(_viewport))
+            InvalidateMeasure();
+    }
     private Rect GetViewport(Size availableSize)
     {
         if (_viewport.Width > 0 && _viewport.Height > 0) return _viewport;
         var viewer = this.FindAncestorOfType<ScrollViewer>();
         return viewer is { Viewport.Height: > 0 } ? new Rect(0, Math.Max(0, viewer.Offset.Y - GetContentOffsetY(viewer)), viewer.Viewport.Width, viewer.Viewport.Height) : new Rect(0, 0, Math.Max(0, availableSize.Width), 900);
     }
-    private void EnsureRealized(Rect viewport)
+    private bool EnsureRealized(Rect viewport)
     {
-        if (Items.Count == 0 || _layout.ItemHeight <= 0 || viewport.Height <= 0) { ClearRealized(); return; }
+        if (Items.Count == 0 || _layout.ItemHeight <= 0 || viewport.Height <= 0)
+        {
+            var hadRealized = _realized.Count > 0;
+            ClearRealized();
+            return hadRealized;
+        }
         var stride = _layout.ItemHeight + _layout.Spacing;
         var rows = (Items.Count + _layout.Columns - 1) / _layout.Columns;
         var buffer = Math.Max(0, ViewportBuffer);
@@ -107,9 +119,22 @@ public sealed class ResponsiveFolderGridPanel : VirtualizingPanel
         var retainedRange = CalculateRangeForBounds(viewport.Y - buffer, viewport.Bottom + buffer, stride, rows);
         var first = retainedRange.StartIndex;
         var end = retainedRange.EndExclusive;
-        foreach (var index in _realized.Keys.Where(index => index < first || index >= end).ToArray()) Unrealize(index);
-        for (var index = first; index < end; index++) if (!_realized.ContainsKey(index)) Realize(index);
+        var changed = false;
+        foreach (var index in _realized.Keys.Where(index => index < first || index >= end).ToArray())
+        {
+            Unrealize(index);
+            changed = true;
+        }
+        for (var index = first; index < end; index++)
+        {
+            if (!_realized.ContainsKey(index))
+            {
+                Realize(index);
+                changed = true;
+            }
+        }
         UpdateViewportRanges(visibleRange, retainedRange);
+        return changed;
     }
     private ImageDisplayRange CalculateRangeForBounds(double top, double bottom, double stride, int rows)
     {

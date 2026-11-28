@@ -301,11 +301,31 @@ public partial class MainWindowViewModel
                                 var tagNames = match.Tags.Select(t => t.Name).ToList();
                                 if (!File.Exists(match.FilePath))
                                 {
-                                    await _metaRepo.UpdateFilePathAsync(match.Id, file, folderId);
+                                    if (capturedSource != null && capturedSource.Id > 0 && capturedSource.Id != match.Id)
+                                    {
+                                        // Destination path already exists in ImageMeta (e.g., FolderId was NULL/0);
+                                        // reattach existing row and merge missing tags instead of colliding with UNIQUE(FilePath).
+                                        if (!capturedSource.FolderId.HasValue || capturedSource.FolderId.Value <= 0)
+                                            await _metaRepo.SetFolderIdAsync(file, folderId);
+
+                                        var existingTags = capturedSource.Tags.Select(t => t.Name).ToList();
+                                        var merged = existingTags
+                                            .Concat(tagNames)
+                                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                                            .ToList();
+                                        if (merged.Count > existingTags.Count)
+                                            await _metaRepo.SetTagsAsync(capturedSource.Id, merged);
+                                        tagNames = merged;
+                                    }
+                                    else
+                                    {
+                                        await _metaRepo.UpdateFilePathAsync(match.Id, file, folderId);
+                                    }
                                 }
                                 else if (string.Equals(match.FilePath, file, StringComparison.OrdinalIgnoreCase))
                                 {
-                                    await _metaRepo.SetFolderIdAsync(file, folderId);
+                                    if (!match.FolderId.HasValue || match.FolderId.Value <= 0)
+                                        await _metaRepo.SetFolderIdAsync(file, folderId);
                                 }
                                 else
                                 {
@@ -425,6 +445,9 @@ public partial class MainWindowViewModel
             // Release cache ownership first. A large live managed heap by itself is
             // not a reason to force full GC every fifteen seconds.
             _pageManager.TrimForMemoryPressure();
+            TagCatalog.TrimForMemoryPressure();
+            if (pressure >= MemoryPressureMonitor.PressureLevel.High)
+                SearchCoordinator.TrimSnapshotsForMemoryPressure();
             AppLogger.Memory($"HashPrecompute deferred by memory pressure level={pressure}");
             MemoryPressureMonitor.CompactLoh();
             _deferMaintenanceUntilUtc = DateTime.UtcNow.AddSeconds(15);

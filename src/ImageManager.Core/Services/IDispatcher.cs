@@ -9,6 +9,12 @@ public interface IDispatcher
     /// <summary>Post an action to the UI thread (fire-and-forget).</summary>
     void Post(Action action);
 
+    /// <summary>
+    /// Post a lower-priority action to the UI thread so it yields to user input and rendering.
+    /// Defaults to <see cref="Post"/> for lightweight test doubles.
+    /// </summary>
+    void PostBackground(Action action) => Post(action);
+
     /// <summary>Invoke an action on the UI thread asynchronously.</summary>
     Task InvokeAsync(Action action);
 

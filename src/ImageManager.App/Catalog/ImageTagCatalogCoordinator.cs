@@ -27,11 +27,18 @@ public sealed class ImageTagCatalogCoordinator
     private readonly Func<Task> _refreshTypedSuggestionsIfFocusedAsync;
     private readonly Action _invalidateCoTagSuggestionCache;
 
+    public const int DefaultMaxCachedFiles = 2000;
+    private const int MaxTagPoolEntries = 32768;
+
     private List<TagCount>? _cachedTagCounts;
     private DateTime _tagCountsCacheTime = DateTime.MinValue;
     private readonly TimeSpan _tagCountsCacheDuration = TimeSpan.FromMinutes(5);
     private readonly object _tagCountsCacheLock = new();
+    private readonly int _maxCachedFiles;
     private readonly Dictionary<string, List<string>> _tagCacheByPath = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, LinkedListNode<string>> _tagCacheNodes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly LinkedList<string> _tagCacheLru = new();
+    private readonly Dictionary<string, string> _tagNamePool = new(StringComparer.Ordinal);
     private readonly object _tagCacheLock = new();
 
     public ImageTagCatalogCoordinator(
@@ -46,7 +53,8 @@ public sealed class ImageTagCatalogCoordinator
         Func<string?> getActiveDetailFilePath,
         Action<IEnumerable<string>?> refreshDetailsForFiles,
         Func<Task> refreshTypedSuggestionsIfFocusedAsync,
-        Action invalidateCoTagSuggestionCache)
+        Action invalidateCoTagSuggestionCache,
+        int maxCachedFiles = DefaultMaxCachedFiles)
     {
         _metaRepo = metaRepo;
         _tagRepo = tagRepo;
@@ -60,21 +68,45 @@ public sealed class ImageTagCatalogCoordinator
         _refreshDetailsForFiles = refreshDetailsForFiles;
         _refreshTypedSuggestionsIfFocusedAsync = refreshTypedSuggestionsIfFocusedAsync;
         _invalidateCoTagSuggestionCache = invalidateCoTagSuggestionCache;
+        _maxCachedFiles = Math.Max(16, maxCachedFiles);
+    }
+
+    public int CachedFileCount
+    {
+        get { lock (_tagCacheLock) return _tagCacheByPath.Count; }
     }
 
     public void ClearAllTagCache()
     {
-        lock (_tagCacheLock) _tagCacheByPath.Clear();
+        lock (_tagCacheLock)
+        {
+            _tagCacheByPath.Clear();
+            _tagCacheNodes.Clear();
+            _tagCacheLru.Clear();
+            if (_tagNamePool.Count > MaxTagPoolEntries)
+                _tagNamePool.Clear();
+        }
+    }
+
+    public void TrimForMemoryPressure(int maxEntries = 256)
+    {
+        var limit = Math.Max(0, maxEntries);
+        lock (_tagCacheLock)
+        {
+            EvictTagCacheUntilLocked(limit);
+            if (_tagNamePool.Count > MaxTagPoolEntries)
+                _tagNamePool.Clear();
+        }
     }
 
     public void ClearTagCacheForPath(string filePath)
     {
-        lock (_tagCacheLock) _tagCacheByPath[filePath] = new List<string>();
+        lock (_tagCacheLock) SetTagCacheLocked(filePath, new List<string>());
     }
 
     public void CacheTagsForFile(string filePath, List<string> tagNames)
     {
-        lock (_tagCacheLock) _tagCacheByPath[filePath] = tagNames;
+        lock (_tagCacheLock) SetTagCacheLocked(filePath, InternTagListLocked(tagNames));
     }
 
     public int SeedMissingTags(IReadOnlyDictionary<string, List<string>> tagMap)
@@ -86,7 +118,7 @@ public sealed class ImageTagCatalogCoordinator
             {
                 if (kv.Value.Count > 0 && !_tagCacheByPath.ContainsKey(kv.Key))
                 {
-                    _tagCacheByPath[kv.Key] = kv.Value;
+                    SetTagCacheLocked(kv.Key, InternTagListLocked(kv.Value));
                     loadedCount++;
                 }
             }
@@ -97,7 +129,64 @@ public sealed class ImageTagCatalogCoordinator
     public List<string> GetTagsForFile(string filePath)
     {
         lock (_tagCacheLock)
-            return _tagCacheByPath.TryGetValue(filePath, out var tags) ? new List<string>(tags) : new List<string>();
+        {
+            if (_tagCacheByPath.TryGetValue(filePath, out var tags))
+            {
+                TouchTagCacheLocked(filePath);
+                return new List<string>(tags);
+            }
+            return new List<string>();
+        }
+    }
+
+    private string InternTagNameLocked(string tagName)
+    {
+        if (_tagNamePool.TryGetValue(tagName, out var existing))
+            return existing;
+        if (_tagNamePool.Count >= MaxTagPoolEntries)
+            return tagName;
+        _tagNamePool[tagName] = tagName;
+        return tagName;
+    }
+
+    private List<string> InternTagListLocked(IEnumerable<string> tags)
+    {
+        var list = tags is ICollection<string> col ? new List<string>(col.Count) : new List<string>();
+        foreach (var tag in tags)
+            list.Add(InternTagNameLocked(tag));
+        return list;
+    }
+
+    private void SetTagCacheLocked(string filePath, List<string> tags)
+    {
+        _tagCacheByPath[filePath] = tags;
+        TouchTagCacheLocked(filePath);
+        EvictTagCacheUntilLocked(_maxCachedFiles);
+    }
+
+    private void TouchTagCacheLocked(string filePath)
+    {
+        if (_tagCacheNodes.TryGetValue(filePath, out var existing))
+        {
+            if (existing.List is not null)
+                _tagCacheLru.Remove(existing);
+            _tagCacheLru.AddFirst(existing);
+        }
+        else
+        {
+            var node = _tagCacheLru.AddFirst(filePath);
+            _tagCacheNodes[filePath] = node;
+        }
+    }
+
+    private void EvictTagCacheUntilLocked(int limit)
+    {
+        while (_tagCacheByPath.Count > limit && _tagCacheLru.Last is { } oldest)
+        {
+            _tagCacheLru.RemoveLast();
+            _tagCacheNodes.Remove(oldest.Value);
+            _tagCacheByPath.Remove(oldest.Value);
+        }
     }
 
     public async Task<List<string>> GetTagsForFileAsync(string filePath)
@@ -203,7 +292,7 @@ public sealed class ImageTagCatalogCoordinator
             lock (_tagCacheLock)
             {
                 foreach (var path in paths)
-                    _tagCacheByPath[path] = tagMap.TryGetValue(path, out var tags) ? new List<string>(tags) : new List<string>();
+                    SetTagCacheLocked(path, tagMap.TryGetValue(path, out var tags) ? InternTagListLocked(tags) : new List<string>());
             }
             await _dispatcher.InvokeAsync(() =>
             {
@@ -284,7 +373,7 @@ public sealed class ImageTagCatalogCoordinator
         if (meta == null) return;
 
         var tags = meta.Tags.Select(t => t.Name).ToList();
-        lock (_tagCacheLock) _tagCacheByPath[filePath] = tags;
+        lock (_tagCacheLock) SetTagCacheLocked(filePath, InternTagListLocked(tags));
         var imgItem = _getDisplayedImages().FirstOrDefault(i => string.Equals(i.FilePath, filePath, StringComparison.OrdinalIgnoreCase));
         if (imgItem != null)
         {
@@ -309,7 +398,7 @@ public sealed class ImageTagCatalogCoordinator
             }
         });
 
-        lock (_tagCacheLock) _tagCacheByPath[filePath] = normalizedTags;
+        lock (_tagCacheLock) SetTagCacheLocked(filePath, InternTagListLocked(normalizedTags));
         await _dispatcher.InvokeAsync(() =>
         {
             foreach (var item in _getDisplayedImages().Concat(_getContinuousCachedItems())
@@ -345,13 +434,18 @@ public sealed class ImageTagCatalogCoordinator
     {
         lock (_tagCacheLock)
         {
+            var internedTag = InternTagNameLocked(tag);
             foreach (var path in filePaths)
             {
-                var tags = _tagCacheByPath.GetValueOrDefault(path) ?? new List<string>();
-                if (!tags.Contains(tag, StringComparer.OrdinalIgnoreCase))
+                if (_tagCacheByPath.TryGetValue(path, out var tags))
                 {
-                    tags.Add(tag);
-                    _tagCacheByPath[path] = tags;
+                    if (!tags.Contains(internedTag, StringComparer.OrdinalIgnoreCase))
+                        tags.Add(internedTag);
+                    TouchTagCacheLocked(path);
+                }
+                else
+                {
+                    SetTagCacheLocked(path, new List<string> { internedTag });
                 }
             }
         }
@@ -394,7 +488,7 @@ public sealed class ImageTagCatalogCoordinator
     {
         lock (_tagCacheLock)
             foreach (var path in filePaths)
-                _tagCacheByPath[path] = new List<string>();
+                SetTagCacheLocked(path, new List<string>());
 
         var pathToId = await _metaRepo.GetIdsByPathsAsync(filePaths);
         if (pathToId.Count > 0)
@@ -409,25 +503,37 @@ public sealed class ImageTagCatalogCoordinator
         await RefreshTagCountsAsync(forceRefresh: true);
     }
 
-    public async Task PreloadTagsForFilesAsync(List<string> paths)
+    public async Task PreloadTagsForFilesAsync(List<string> paths, CancellationToken ct = default)
     {
+        if (paths.Count == 0 || ct.IsCancellationRequested) return;
         List<string> missing;
         lock (_tagCacheLock) missing = paths.Where(p => !_tagCacheByPath.ContainsKey(p)).ToList();
         if (missing.Count == 0) return;
 
         var loadedPaths = missing.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        await Task.Run(async () =>
+        try
         {
-            var tagMap = await _metaRepo.GetTagMapByPathsAsync(missing);
-            lock (_tagCacheLock)
-                foreach (var path in missing)
-                    if (!_tagCacheByPath.ContainsKey(path))
-                        _tagCacheByPath[path] = tagMap.TryGetValue(path, out var found) ? new List<string>(found) : new List<string>();
-        });
+            await Task.Run(async () =>
+            {
+                ct.ThrowIfCancellationRequested();
+                var tagMap = await _metaRepo.GetTagMapByPathsAsync(missing);
+                if (ct.IsCancellationRequested) return;
+                lock (_tagCacheLock)
+                    foreach (var path in missing)
+                        if (!_tagCacheByPath.ContainsKey(path))
+                            SetTagCacheLocked(path, tagMap.TryGetValue(path, out var found) ? InternTagListLocked(found) : new List<string>());
+            }, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return;
+        }
 
+        if (ct.IsCancellationRequested) return;
         await _dispatcher.InvokeAsync(() =>
         {
-            foreach (var item in _getDisplayedImages())
+            if (ct.IsCancellationRequested) return;
+            foreach (var item in _getDisplayedImages().Concat(_getContinuousCachedItems()))
             {
                 if (loadedPaths.Contains(item.FilePath))
                 {
@@ -451,7 +557,7 @@ public sealed class ImageTagCatalogCoordinator
                 lock (_tagCacheLock)
                     foreach (var path in missingPaths)
                         if (!_tagCacheByPath.ContainsKey(path))
-                            _tagCacheByPath[path] = tagMap.TryGetValue(path, out var found) ? new List<string>(found) : new List<string>();
+                            SetTagCacheLocked(path, tagMap.TryGetValue(path, out var found) ? InternTagListLocked(found) : new List<string>());
             }
             catch (Exception ex)
             {

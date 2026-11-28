@@ -15,8 +15,10 @@ public sealed class PageManagerViewportTests
         using var fixture = new Fixture();
         var items = Enumerable.Range(0, 7).Select(i => fixture.Item($"slot-{i}.png")).ToArray();
         fixture.Page.UpdatePagedViewport(items, items, items);
-        // Hold all UI handoffs. The seventh disk hit must still finish reading.
-        await fixture.Dispatcher.WaitForCountAsync(7);
+        // Hold all UI handoffs. The seventh disk hit must still finish reading,
+        // and all 7 publications coalesce onto a single scheduled UI drain slice.
+        await fixture.WaitForPendingPublishesAsync(7);
+        Assert.Equal(1, fixture.Dispatcher.PendingCount);
         fixture.Dispatcher.Drain();
         Assert.All(items, item => Assert.NotNull(item.ThumbnailData));
     }
@@ -29,7 +31,7 @@ public sealed class PageManagerViewportTests
         var ahead = fixture.Item("ahead.png");
         var far = fixture.Item("far.png");
         fixture.Page.UpdatePagedViewport([visible, ahead, far], [visible], [visible], prefetchItems: [ahead]);
-        await fixture.Dispatcher.WaitForCountAsync(2);
+        await fixture.WaitForPendingPublishesAsync(2);
         fixture.Dispatcher.Drain();
         var aheadBytes = ahead.ThumbnailData;
         Assert.NotNull(aheadBytes);
@@ -41,6 +43,30 @@ public sealed class PageManagerViewportTests
     }
 
     [Fact]
+    public async Task ActiveScrollSuppressesOffscreenLookaheadUntilIdle()
+    {
+        using var fixture = new Fixture();
+        var visible = fixture.Item("scroll-visible.png");
+        var ahead = fixture.Item("scroll-ahead.png");
+
+        fixture.Page.SetScrollActivity(true);
+        fixture.Page.UpdatePagedViewport([visible, ahead], [visible], [visible], prefetchItems: [ahead]);
+        await fixture.WaitForPendingPublishesAsync(1);
+        fixture.Dispatcher.Drain();
+
+        Assert.NotNull(visible.ThumbnailData);
+        Assert.Null(ahead.ThumbnailData);
+        Assert.False(fixture.Page.IsViewportThumbnailPending(ahead));
+
+        fixture.Page.SetScrollActivity(false);
+        fixture.Page.UpdatePagedViewport([visible, ahead], [visible], [visible], prefetchItems: [ahead]);
+        await fixture.WaitForPendingPublishesAsync(1);
+        fixture.Dispatcher.Drain();
+
+        Assert.NotNull(ahead.ThumbnailData);
+    }
+
+    [Fact]
     public async Task ContinuousOverlapKeepsPendingWorkWhileLeavingTheWindowRejectsPublication()
     {
         using var fixture = new Fixture();
@@ -48,14 +74,14 @@ public sealed class PageManagerViewportTests
         var first = fixture.Item("first-visible.png");
         var ahead = fixture.Item("next.png");
         fixture.Page.UpdateContinuousThumbnailWindow([first], [first], [ahead], lifetime.Token);
-        await fixture.Dispatcher.WaitForCountAsync(2);
+        await fixture.WaitForPendingPublishesAsync(2);
         fixture.Page.UpdateContinuousThumbnailWindow([first], [first], [ahead], lifetime.Token);
         fixture.Dispatcher.Drain();
         Assert.NotNull(first.ThumbnailData);
         Assert.NotNull(ahead.ThumbnailData);
         var pending = fixture.Item("canceled.png");
         fixture.Page.UpdateContinuousThumbnailWindow([pending], [pending], [], lifetime.Token);
-        await fixture.Dispatcher.WaitForCountAsync(1);
+        await fixture.WaitForPendingPublishesAsync(1);
         fixture.Page.ClearContinuousViewport();
         fixture.Dispatcher.Drain();
         Assert.Null(pending.ThumbnailData);
@@ -67,7 +93,7 @@ public sealed class PageManagerViewportTests
         var visible = fixture.Item("pressure-visible.png");
         var ahead = fixture.Item("pressure-ahead.png");
         fixture.Page.UpdatePagedViewport([visible, ahead], [visible], [visible], prefetchItems: [ahead]);
-        await fixture.Dispatcher.WaitForCountAsync(2);
+        await fixture.WaitForPendingPublishesAsync(2);
         fixture.Dispatcher.Drain();
         var bytes = visible.ThumbnailData;
         Assert.NotNull(bytes);
@@ -150,6 +176,15 @@ public sealed class PageManagerViewportTests
             _cache.GetOrCreateThumbnailAsync(path, 200).GetAwaiter().GetResult();
             _cache.ClearMemoryEntry(path);
             return new ImageViewItem { FilePath = path, FileName = name };
+        }
+
+        public async Task WaitForPendingPublishesAsync(int count)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            while (Page.PendingUiPublishCount < count && DateTime.UtcNow < deadline)
+                await Task.Delay(10);
+            Assert.True(Page.PendingUiPublishCount >= count,
+                $"Expected at least {count} pending UI publications, observed {Page.PendingUiPublishCount}.");
         }
 
         public void Dispose()

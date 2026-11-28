@@ -3,6 +3,7 @@ using ImageManager.Common.Helpers;
 using ImageManager.Core.Services;
 
 using ImageManager.Infrastructure.Imaging;
+using ImageManager.Infrastructure.Services.Inference;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using SkiaSharp;
@@ -48,6 +49,9 @@ public abstract class OnnxTagServiceBase : IDisposable
     protected virtual int MaxResults => 0;
 
     // ==================== 内部状态 ====================
+    protected readonly OnnxWorkerClient? _workerClient;
+    private readonly bool _enableInternalIdleUnload;
+    protected long _workerLoadedGeneration;
     protected InferenceSession? _session;
     protected string _inputName = string.Empty;
     protected string _outputName = string.Empty;
@@ -68,15 +72,28 @@ public abstract class OnnxTagServiceBase : IDisposable
     private SKBitmap? _scratchBitmap;
     private bool _disposed;
 
+    protected OnnxTagServiceBase(OnnxWorkerClient? workerClient = null, bool enableInternalIdleUnload = true)
+    {
+        _workerClient = workerClient;
+        _enableInternalIdleUnload = enableInternalIdleUnload;
+    }
+
+    protected string ModelDir => _modelDir;
+
     // === 内存诊断采样计数器 ===
     private int _preprocessCount;
     private int _inferenceCount;
     private const int MemSampleInterval = 100;
 
     public event Action<AutoTagProgress>? ProgressChanged;
-    public bool IsModelLoaded => _session != null && _tagNames.Length > 0;
+    public virtual bool IsModelLoaded => _workerClient != null
+        ? _workerClient.IsRunningGeneration(Volatile.Read(ref _workerLoadedGeneration)) && _tagNames.Length > 0
+        : _session != null && _tagNames.Length > 0;
     public string[] TagNames => _tagNames;
     public int[] TagCategories => _tagCategories;
+
+    protected virtual Task<long> LoadModelInWorkerAsync(string modelDir, CancellationToken ct)
+        => throw new NotSupportedException($"{ModelSubDir} does not implement out-of-process worker loading.");
 
     // ==================== 模型加载 ====================
 
@@ -87,6 +104,45 @@ public abstract class OnnxTagServiceBase : IDisposable
         {
             // 取消旧空闲定时器，防止它在加载期间或之后误释放新 session
             StopIdleTimer();
+
+            if (_workerClient != null)
+            {
+                if (IsModelLoaded && string.Equals(_modelDir, modelDir, StringComparison.OrdinalIgnoreCase))
+                    return;
+
+                _modelDir = modelDir;
+                Directory.CreateDirectory(_modelDir);
+
+                var workerOnnxPath = Path.Combine(_modelDir, ModelFileName);
+                var workerTagsPath = Path.Combine(_modelDir, TagsFileName);
+
+                if (!File.Exists(workerOnnxPath))
+                {
+                    AppLogger.Info($"下载模型 {ModelRepo}/{ModelFileName} → {workerOnnxPath}");
+                    await DownloadFileAsync($"{ModelRepo}/resolve/main/{ModelFileName}", workerOnnxPath, $"{ModelSubDir} 模型", ct);
+                }
+                if (!File.Exists(workerTagsPath))
+                {
+                    AppLogger.Info($"下载标签 {ModelRepo}/{TagsFileName} → {workerTagsPath}");
+                    await DownloadFileAsync($"{ModelRepo}/resolve/main/{TagsFileName}", workerTagsPath, $"{ModelSubDir} 标签", ct);
+                }
+
+                ct.ThrowIfCancellationRequested();
+                var (wTagNames, wTagCategories) = await Task.Run(() => ParseTagsCsv(workerTagsPath), ct);
+                long gen = await LoadModelInWorkerAsync(_modelDir, ct).ConfigureAwait(false);
+                _tagNames = wTagNames;
+                _tagCategories = wTagCategories;
+                _totalTagCount = wTagNames.Length;
+                Volatile.Write(ref _workerLoadedGeneration, gen);
+
+                int wEnabled = EnabledCategories == null
+                    ? _totalTagCount
+                    : _tagCategories.Count(c => EnabledCategories.Contains(c));
+                AppLogger.Info($"模型 {ModelSubDir} (独立进程) 加载完成 tags={_totalTagCount} enabled={wEnabled}");
+                ProgressChanged?.Invoke(new AutoTagProgress(0, 0,
+                    $"[{ModelSubDir}] 已加载 (独立进程) 标签:{_totalTagCount} 启用:{wEnabled}"));
+                return;
+            }
 
             if (_session != null)
             {
@@ -220,6 +276,9 @@ public abstract class OnnxTagServiceBase : IDisposable
 
     private void EnsureIdleTimerStarted()
     {
+        if (!_enableInternalIdleUnload)
+            return;
+
         var cts = Volatile.Read(ref _idleTimerCts);
         if (cts != null && !cts.IsCancellationRequested)
             return;
@@ -282,7 +341,7 @@ public abstract class OnnxTagServiceBase : IDisposable
         }
     }
 
-    public void ReleaseSession()
+    public virtual void ReleaseSession()
     {
         StopIdleTimer();
         DisposeSession(force: true);

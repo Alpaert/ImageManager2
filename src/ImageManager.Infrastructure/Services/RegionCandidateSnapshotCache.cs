@@ -24,7 +24,7 @@ public sealed class RegionCandidateSnapshotCache : IDisposable
     private int _disposed;
 
     public RegionCandidateSnapshotCache(string databasePath)
-        : this(databasePath, 256L * 1024 * 1024, TimeSpan.FromMinutes(2), TimeProvider.System)
+        : this(databasePath, 192L * 1024 * 1024, TimeSpan.FromMinutes(2), TimeProvider.System)
     {
     }
 

@@ -3,7 +3,7 @@ namespace ImageManager.App.Services;
 /// <summary>Wheel offset and velocity driven by a monotonic caller-supplied clock.</summary>
 public sealed class SmoothScrollMotion
 {
-    private const double ResponseRate = 32;
+    private const double ResponseRate = 24;
     private const double PositionTolerance = 0.5;
     private const double VelocityTolerance = 8;
     private double _appliedOffset;

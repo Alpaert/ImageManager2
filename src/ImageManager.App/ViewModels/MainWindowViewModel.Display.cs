@@ -139,6 +139,8 @@ public partial class MainWindowViewModel
 
         _pageManager.UpdateContinuousThumbnailWindow(visible, retained, prefetch, cancellationToken, forceRefresh);
         _ = HydratePersonalRatingsAsync(visible.Concat(prefetch).Distinct().ToArray(), cancellationToken);
+        if (ShowTags && visible.Count > 0)
+            _ = TagCatalog.PreloadTagsForFilesAsync(visible.Select(item => item.FilePath).ToList(), cancellationToken);
     }
 
     /// <summary>

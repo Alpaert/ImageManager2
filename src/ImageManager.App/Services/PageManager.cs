@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using ImageManager.App.Controls;
+using ImageManager.App.Gallery;
 using ImageManager.App.ViewModels;
 using ImageManager.Common.Constants;
 using ImageManager.Common.Helpers;
@@ -30,14 +31,13 @@ public class PageManager : IDisposable
 {
     public const int DefaultPageSize = ImagePaging.Default;
     private const int MaxCachedPages = 3;
-    private const int MaxConcurrentThumbnailLoads = 6;
-    private const int MaxNonViewportThumbnailLoads = MaxConcurrentThumbnailLoads - 1;
     private static readonly double[] ZoomLevels = { 160, 183, 213, 256, 284, 320, 366, 427, 512, 640 };
 
     private readonly ThumbnailCacheService _thumbCache;
     private readonly IFolderRepository _folderRepo;
     private readonly IImageMetaRepository? _metaRepo;
     private readonly IDispatcher _dispatcher;
+    private readonly ThumbnailUiPublishBatcher _uiPublishBatcher;
     private long _thumbnailRequestEpoch;
     private readonly ConditionalWeakTable<ImageViewItem, ThumbnailRequestState> _itemRequests = new();
     private readonly HashSet<(ImageViewItem Item, int Width, CancellationToken Token)> _queuedRequests = new();
@@ -126,7 +126,10 @@ public class PageManager : IDisposable
         _folderRepo = folderRepo;
         _metaRepo = metaRepo;
         _dispatcher = dispatcher ?? new ImageManager.App.Helpers.AvaloniaDispatcher();
+        _uiPublishBatcher = new ThumbnailUiPublishBatcher(_dispatcher);
     }
+
+    internal int PendingUiPublishCount => _uiPublishBatcher.PendingCount;
 
     // ==================== Public API ====================
 
@@ -304,14 +307,16 @@ public class PageManager : IDisposable
         bool forceRefresh,
         bool lookaheadFirst)
     {
-        // More lookahead data does not mean more attached controls. The existing
-        // encoded/decoded cache budgets still apply, and pressure cuts optional work.
-        var extraLimit = MemoryPressureMonitor.Current switch
-        {
-            >= MemoryPressureMonitor.PressureLevel.High => 0,
-            MemoryPressureMonitor.PressureLevel.Medium => 16,
-            _ => 64
-        };
+        // More lookahead data does not mean more attached controls. Pause offscreen
+        // lookahead while scrolling so visible cards get full decode priority; idle resumes it.
+        var extraLimit = IsScrollActive
+            ? 0
+            : MemoryPressureMonitor.Current switch
+            {
+                >= MemoryPressureMonitor.PressureLevel.High => 0,
+                MemoryPressureMonitor.PressureLevel.Medium => 16,
+                _ => 64
+            };
         var lookahead = prefetchItems.Take(extraLimit).ToArray();
         var visible = visibleItems.ToHashSet();
         var retained = retainedItems.Concat(lookahead).Concat(visibleItems).ToHashSet();
@@ -607,12 +612,20 @@ public class PageManager : IDisposable
         var baseWidth = ZoomLevels[_currentZoomLevel];
         if (string.Equals(_currentUiState.WaterfallMode, "Horizontal", StringComparison.OrdinalIgnoreCase))
         {
-            int horizontalWidth = (int)(baseWidth * 3);
-            return Math.Clamp(horizontalWidth, 512, 2048);
+            int horizontalWidth = (int)Math.Ceiling(baseWidth * 3);
+            return SnapDecodeWidth(horizontalWidth, [512, 768, 1024, 1280]);
         }
 
-        int w = (int)(baseWidth * 2);
-        return Math.Clamp(w, 300, 1600);
+        int standardWidth = (int)Math.Ceiling(baseWidth * 2);
+        return SnapDecodeWidth(standardWidth, [384, 512, 768, 1024]);
+    }
+
+    internal static int SnapDecodeWidth(int requestedWidth, ReadOnlySpan<int> buckets)
+    {
+        foreach (var bucket in buckets)
+            if (requestedWidth <= bucket)
+                return bucket;
+        return buckets[^1];
     }
 
     public async Task RefreshDecodeWidthForCurrentModeAsync()
@@ -743,6 +756,7 @@ public class PageManager : IDisposable
         ClearContinuousViewport();
         _pagedBitmapPrefetcher.Dispose();
         _continuousBitmapPrefetcher.Dispose();
+        _uiPublishBatcher.Dispose();
         _zoomDebounceCts?.Cancel();
         _zoomDebounceCts?.Dispose();
 
@@ -809,12 +823,13 @@ public class PageManager : IDisposable
     private void ResetThumbnailState(ImageViewItem item)
     {
         Interlocked.Increment(ref _itemRequests.GetOrCreateValue(item).Version);
+        bool loadingChanged = !item.IsLoading;
         item.ThumbnailData = null;
         item.HasNoPreview = false;
         item.IsRefreshingThumbnail = false;
         item.IsLoaded = false;
         item.IsLoading = true;
-        item.NotifyAll();
+        item.NotifyThumbnailStateChanged(loadingChanged: loadingChanged);
     }
 
     // ==================== Private Methods ====================
@@ -978,7 +993,7 @@ public class PageManager : IDisposable
             ct.ThrowIfCancellationRequested();
 
             var batch = imageItems.Skip(batchStart).Take(batchSize).ToList();
-            var parallelism = Math.Min(RecommendedThumbnailParallelism(), MaxNonViewportThumbnailLoads);
+            var parallelism = Math.Min(RecommendedThumbnailParallelism(), ThumbnailScheduler.MaxNonViewportThumbnailLoads);
             for (int i = 0; i < batch.Count; i += parallelism)
             {
                 ct.ThrowIfCancellationRequested();
@@ -1025,13 +1040,14 @@ public class PageManager : IDisposable
 
         metrics?.RegisterUiPost();
         var queuedAt = Stopwatch.GetTimestamp();
-        _dispatcher.Post(() =>
+        _dispatcher.PostBackground(() =>
         {
             metrics?.CompleteUiPost(Stopwatch.GetElapsedTime(queuedAt).TotalMilliseconds);
             foreach (var loadedItem in loadedItems)
             {
+                bool loadingChanged = loadedItem.IsLoading;
                 loadedItem.IsLoading = false;
-                loadedItem.NotifyAll();
+                loadedItem.NotifyThumbnailStateChanged(loadingChanged: loadingChanged);
             }
         });
     }
@@ -1164,9 +1180,10 @@ public class PageManager : IDisposable
                     if (result is not { } thumbnail) return true;
                     if (_thumbCache is ThumbnailCacheService versioned && thumbnail.Version is { } version &&
                         !versioned.IsKnownPreviewVersionCurrent(path, version)) return false;
+                    bool dimsChanged = false;
                     if (thumbnail.Data != null)
                     {
-                        SetDecodedDimensionsIfUnknown(item, thumbnail.Width, thumbnail.Height);
+                        dimsChanged = SetDecodedDimensionsIfUnknown(item, thumbnail.Width, thumbnail.Height);
                         item.ThumbnailVersion = thumbnail.Version;
                         item.ThumbnailData = thumbnail.Data;
                         item.HasNoPreview = false;
@@ -1179,11 +1196,12 @@ public class PageManager : IDisposable
                         item.IsLoaded = true;
                     }
                     // Failed refresh keeps the previous image.
+                    bool loadingChanged = item.IsLoading;
                     item.IsRefreshingThumbnail = false;
                     item.IsLoading = false;
-                    item.NotifyAll();
+                    item.NotifyThumbnailStateChanged(dimsChanged, loadingChanged);
                     return true;
-                }, metrics).ConfigureAwait(false);
+                }, IsCurrent, metrics).ConfigureAwait(false);
                 if (published && result is { } loaded)
                     metrics?.RecordResult(loaded, Stopwatch.GetElapsedTime(queuedAt).TotalMilliseconds);
                 else if (published) metrics?.RecordFailed();
@@ -1193,13 +1211,15 @@ public class PageManager : IDisposable
         catch
         {
             metrics?.RecordFailed();
-            await _dispatcher.InvokeAsync(() =>
+            await _uiPublishBatcher.EnqueueAsync(() =>
             {
-                if (!IsCurrent()) return;
+                if (!IsCurrent()) return false;
+                bool loadingChanged = item.IsLoading;
                 item.IsRefreshingThumbnail = false;
                 item.IsLoading = false;
-                item.NotifyAll();
-            }).ConfigureAwait(false);
+                item.NotifyThumbnailStateChanged(loadingChanged: loadingChanged);
+                return true;
+            }, IsCurrent).ConfigureAwait(false);
         }
     }
 
@@ -1243,18 +1263,20 @@ public class PageManager : IDisposable
                 {
                     if (!IsCurrent()) return false;
                     if (availability.HasValue) ApplySourceAvailability(item, availability.Value);
+                    bool dimsChanged = false;
                     if (data != null)
                     {
-                        SetDecodedDimensionsIfUnknown(item, w, h);
+                        dimsChanged = SetDecodedDimensionsIfUnknown(item, w, h);
                         item.ThumbnailData = data;
                         item.HasNoPreview = false;
                         item.IsRefreshingThumbnail = false;
                         item.IsLoaded = true;
                     }
+                    bool loadingChanged = item.IsLoading;
                     item.IsLoading = false;
-                    item.NotifyAll();
+                    item.NotifyThumbnailStateChanged(dimsChanged, loadingChanged);
                     return true;
-                }, metrics).ConfigureAwait(false);
+                }, IsCurrent, metrics).ConfigureAwait(false);
                 if (!published) metrics?.RecordCanceled();
                 else if (data != null) metrics?.RecordCacheOnlyHit(Stopwatch.GetElapsedTime(queuedAt).TotalMilliseconds);
                 else metrics?.RecordFailed();
@@ -1269,33 +1291,17 @@ public class PageManager : IDisposable
         _rememberAvailability?.Invoke(item, availability);
     }
 
-    private async Task<bool> PublishThumbnailAsync(Func<bool> publish, ThumbnailBatchMetrics? metrics)
-    {
-        var queuedAt = Stopwatch.GetTimestamp();
-        metrics?.RegisterUiPost();
-        try
-        {
-            return await _dispatcher.InvokeAsync(() =>
-            {
-                metrics?.CompleteUiPost(Stopwatch.GetElapsedTime(queuedAt).TotalMilliseconds);
-                metrics = null;
-                return publish();
-            }).ConfigureAwait(false);
-        }
-        finally
-        {
-            // Also balance diagnostics if a dispatcher rejects work during shutdown.
-            metrics?.CompleteUiPost(Stopwatch.GetElapsedTime(queuedAt).TotalMilliseconds);
-        }
-    }
+    private Task<bool> PublishThumbnailAsync(Func<bool> publish, Func<bool> isCurrent, ThumbnailBatchMetrics? metrics)
+        => _uiPublishBatcher.EnqueueAsync(publish, isCurrent, metrics);
 
-    private static void SetDecodedDimensionsIfUnknown(ImageViewItem item, int width, int height)
+    private static bool SetDecodedDimensionsIfUnknown(ImageViewItem item, int width, int height)
     {
         if (item.Width > 1 && item.Height > 1)
-            return;
+            return false;
 
         item.Width = width > 0 ? width : 1920;
         item.Height = height > 0 ? height : 1080;
+        return true;
     }
 
     private static bool HasUsableDimensions((int Width, int Height) size) =>

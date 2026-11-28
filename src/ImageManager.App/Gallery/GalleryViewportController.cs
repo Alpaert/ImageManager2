@@ -1,5 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using ImageManager.App.Controls;
 using ImageManager.App.Helpers;
@@ -83,6 +85,33 @@ internal sealed class GalleryViewportController
         _continuousWaterfallPanel?.ScrollToIndex(index) == true;
 
     public bool RefreshPagedViewportThumbnails() => UpdatePagedViewport(forceRefresh: true);
+
+    public void SetScrollInterpolationQuality(bool scrolling)
+    {
+        // LowQuality uses GPU hardware bilinear without triggering Skia mipmap pyramid
+        // allocations/generation stalls; HighQuality restores 200 ms after scroll settles.
+        var desired = scrolling ? BitmapInterpolationMode.LowQuality : BitmapInterpolationMode.HighQuality;
+        if (RenderOptions.GetBitmapInterpolationMode(_controls.ItemsImages) != desired)
+        {
+            RenderOptions.SetBitmapInterpolationMode(_controls.ItemsImages, desired);
+            if (_controls.ItemsImages.IsVisible)
+                _controls.ItemsImages.InvalidateVisual();
+        }
+        if (RenderOptions.GetBitmapInterpolationMode(_controls.ContinuousItemsImages) != desired)
+        {
+            RenderOptions.SetBitmapInterpolationMode(_controls.ContinuousItemsImages, desired);
+            if (_controls.ContinuousItemsImages.IsVisible)
+                _controls.ContinuousItemsImages.InvalidateVisual();
+        }
+    }
+
+    public int CurrentRealizedCount =>
+        _getVm()?.DisplayMode == ImageDisplayMode.Continuous
+            ? _continuousWaterfallPanel?.RealizedCount ?? 0
+            : _pagedWaterfallPanel?.RealizedCount ?? 0;
+
+    public void SetScrollPrefetchSuppressed(bool suppress) =>
+        _pagedWaterfallPanel?.SetSuppressPrefetch(suppress);
 
     public void AttachLayoutListeners()
     {
@@ -450,6 +479,19 @@ internal sealed class GalleryViewportController
         vm.PageManager.UpdatePagedViewport(vm.Images, panel.PagedVisibleItems, panel.PagedRetainedItems,
             forceRefresh, prefetchItems: panel.PagedPrefetchItems);
         return true;
+    }
+
+    public void RefreshViewportAfterScrollIdle()
+    {
+        SetScrollPrefetchSuppressed(false);
+        var vm = _getVm();
+        if (vm is null || _getWindowCloseStarted())
+            return;
+
+        if (vm.DisplayMode == ImageDisplayMode.Paged)
+            UpdatePagedViewport(forceRefresh: false);
+        else if (vm.DisplayMode == ImageDisplayMode.Continuous && _continuousWaterfallPanel is { } panel)
+            vm.UpdateContinuousDisplayViewport(panel.CurrentVisibleRange, panel.CurrentRetainedRange, panel.CurrentScrollDirection);
     }
 
     private void AttachContinuousWaterfallPanelWhenAvailable()

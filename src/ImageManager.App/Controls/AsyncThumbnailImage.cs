@@ -1,5 +1,8 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using ImageManager.App.Services;
@@ -12,17 +15,32 @@ namespace ImageManager.App.Controls;
 /// </summary>
 public sealed class AsyncThumbnailImage : Image
 {
+    private static readonly int DecodeWorkerCount = Math.Clamp(Environment.ProcessorCount / 2, 3, 6);
+    private const int MaxMountsPerFrame = 8;
+    private static readonly TimeSpan MountSliceBudget = TimeSpan.FromMilliseconds(5);
+
     private static readonly DecodedThumbnailCache<Bitmap> Cache = new(
         Decode, bitmap => (long)bitmap.PixelSize.Width * bitmap.PixelSize.Height * 4,
-        workerCount: 2, queueCapacity: 128, idleBudget: 96L * 1024 * 1024);
+        workerCount: DecodeWorkerCount, queueCapacity: 128, idleBudget: 96L * 1024 * 1024);
+
+    private static readonly ConcurrentQueue<Action> PendingUiMounts = new();
+    private static int _uiMountScheduled;
 
     public static readonly StyledProperty<byte[]?> ThumbnailDataProperty =
         AvaloniaProperty.Register<AsyncThumbnailImage, byte[]?>(nameof(ThumbnailData));
+
+    public static readonly StyledProperty<IBrush?> PlaceholderBrushProperty =
+        AvaloniaProperty.Register<AsyncThumbnailImage, IBrush?>(nameof(PlaceholderBrush));
+
+    public static readonly StyledProperty<bool> ShowPlaceholderProperty =
+        AvaloniaProperty.Register<AsyncThumbnailImage, bool>(nameof(ShowPlaceholder), defaultValue: true);
 
     public static readonly DirectProperty<AsyncThumbnailImage, bool> HasThumbnailProperty =
         AvaloniaProperty.RegisterDirect<AsyncThumbnailImage, bool>(nameof(HasThumbnail), image => image.HasThumbnail);
     public static readonly DirectProperty<AsyncThumbnailImage, bool> HasDecodeErrorProperty =
         AvaloniaProperty.RegisterDirect<AsyncThumbnailImage, bool>(nameof(HasDecodeError), image => image.HasDecodeError);
+    public static readonly DirectProperty<AsyncThumbnailImage, IBrush?> ActivePlaceholderBrushProperty =
+        AvaloniaProperty.RegisterDirect<AsyncThumbnailImage, IBrush?>(nameof(ActivePlaceholderBrush), image => image.ActivePlaceholderBrush);
 
     private DecodedThumbnailCache<Bitmap>.Lease? _displayed;
     private byte[]? _displayedData;
@@ -32,6 +50,7 @@ public sealed class AsyncThumbnailImage : Image
     private bool _attached;
     private bool _hasThumbnail;
     private bool _hasDecodeError;
+    private IBrush? _activePlaceholderBrush;
 
     protected override Type StyleKeyOverride => typeof(Image);
 
@@ -41,8 +60,27 @@ public sealed class AsyncThumbnailImage : Image
         set => SetValue(ThumbnailDataProperty, value);
     }
 
+    public IBrush? PlaceholderBrush
+    {
+        get => GetValue(PlaceholderBrushProperty);
+        set => SetValue(PlaceholderBrushProperty, value);
+    }
+
+    public bool ShowPlaceholder
+    {
+        get => GetValue(ShowPlaceholderProperty);
+        set => SetValue(ShowPlaceholderProperty, value);
+    }
+
     public bool HasThumbnail => _hasThumbnail;
     public bool HasDecodeError => _hasDecodeError;
+    public IBrush? ActivePlaceholderBrush => _activePlaceholderBrush;
+
+    private void UpdateActivePlaceholderBrush()
+    {
+        var next = !_hasThumbnail && ShowPlaceholder ? PlaceholderBrush : null;
+        SetAndRaise(ActivePlaceholderBrushProperty, ref _activePlaceholderBrush, next);
+    }
 
     private void SetDecodeError(bool value) => SetAndRaise(HasDecodeErrorProperty, ref _hasDecodeError, value);
 
@@ -58,6 +96,8 @@ public sealed class AsyncThumbnailImage : Image
         base.OnPropertyChanged(change);
         if (change.Property == ThumbnailDataProperty)
             UpdateThumbnail();
+        else if (change.Property == PlaceholderBrushProperty || change.Property == ShowPlaceholderProperty)
+            UpdateActivePlaceholderBrush();
     }
 
     protected override void OnDataContextChanged(EventArgs e)
@@ -159,30 +199,43 @@ public sealed class AsyncThumbnailImage : Image
             {
                 lease?.Dispose();
                 lease = null;
+                return;
             }
 
-            await Dispatcher.UIThread.InvokeAsync(() =>
+            var mountLease = lease;
+            lease = null;
+            var mountDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            EnqueueUiMount(() =>
             {
-                if (!ReferenceEquals(pending, _pending))
-                    return;
-
-                _pending = null;
-                _pendingData = null;
-                if (token.IsCancellationRequested || !_attached || DataContext is not ImageViewItem item
-                    || !ReferenceEquals(_item, item) || !ReferenceEquals(data, item.ThumbnailData)
-                    || !ReferenceEquals(data, ThumbnailData))
-                    return;
-
-                if (lease is null)
+                try
                 {
-                    SetDecodeError(true);
-                    return;
-                }
+                    if (!ReferenceEquals(pending, _pending))
+                        return;
 
-                var ready = lease;
-                lease = null;
-                ShowThumbnail(ready, data);
-            }, DispatcherPriority.Background);
+                    _pending = null;
+                    _pendingData = null;
+                    if (token.IsCancellationRequested || !_attached || DataContext is not ImageViewItem item
+                        || !ReferenceEquals(_item, item) || !ReferenceEquals(data, item.ThumbnailData)
+                        || !ReferenceEquals(data, ThumbnailData))
+                        return;
+
+                    if (mountLease is null)
+                    {
+                        SetDecodeError(true);
+                        return;
+                    }
+
+                    var ready = mountLease;
+                    mountLease = null;
+                    ShowThumbnail(ready, data);
+                }
+                finally
+                {
+                    mountLease?.Dispose();
+                    mountDone.TrySetResult();
+                }
+            });
+            await mountDone.Task.ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -196,6 +249,57 @@ public sealed class AsyncThumbnailImage : Image
         {
             pending.Dispose();
             lease?.Dispose();
+        }
+    }
+
+    private static void EnqueueUiMount(Action mount)
+    {
+        PendingUiMounts.Enqueue(mount);
+        ScheduleUiMountDrain();
+    }
+
+    private static void ScheduleUiMountDrain()
+    {
+        if (Interlocked.CompareExchange(ref _uiMountScheduled, 1, 0) != 0)
+            return;
+
+        try
+        {
+            Dispatcher.UIThread.Post(DrainUiMountSlice, DispatcherPriority.Background);
+        }
+        catch
+        {
+            Volatile.Write(ref _uiMountScheduled, 0);
+            while (PendingUiMounts.TryDequeue(out var dropped))
+            {
+                try { dropped(); } catch { }
+            }
+        }
+    }
+
+    private static void DrainUiMountSlice()
+    {
+        int mounted = 0;
+        long start = Stopwatch.GetTimestamp();
+        try
+        {
+            while (mounted < MaxMountsPerFrame && PendingUiMounts.TryDequeue(out var action))
+            {
+                try { action(); }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"Thumbnail mount failed: {ex.Message}");
+                }
+                mounted++;
+                if (Stopwatch.GetElapsedTime(start) >= MountSliceBudget)
+                    break;
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref _uiMountScheduled, 0);
+            if (!PendingUiMounts.IsEmpty)
+                ScheduleUiMountDrain();
         }
     }
 
@@ -238,6 +342,7 @@ public sealed class AsyncThumbnailImage : Image
             if (!ReferenceEquals(_displayed, previous))
                 previous?.Dispose();
             SetAndRaise(HasThumbnailProperty, ref _hasThumbnail, _displayed is not null);
+            UpdateActivePlaceholderBrush();
         }
     }
 

@@ -23,9 +23,7 @@ public sealed class HashPrecomputeCoordinator
     private readonly Func<CancellationTokenSource, CancellationTokenSource?> _exchangeManualHashCts;
     private readonly Func<IReadOnlyList<string>> _getAllFiles;
     private readonly Action<string> _setBackgroundStatusText;
-    private readonly Action<string, CancellationToken, Func<CancellationToken, Task>> _runBackgroundSafe;
 
-    private readonly ConcurrentDictionary<string, string> _phashCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _hashGate = new(1, 1);
 
     public HashPrecomputeCoordinator(
@@ -47,10 +45,8 @@ public sealed class HashPrecomputeCoordinator
         _exchangeManualHashCts = exchangeManualHashCts;
         _getAllFiles = getAllFiles;
         _setBackgroundStatusText = setBackgroundStatusText;
-        _runBackgroundSafe = runBackgroundSafe;
+        _ = runBackgroundSafe;
     }
-
-    public void ClearCache() => _phashCache.Clear();
 
     /// <summary>
     /// 显式或高优先级哈希预计算入口：替换并取消旧的手动令牌，并与自动维护共用并发门控。
@@ -294,9 +290,6 @@ public sealed class HashPrecomputeCoordinator
                         }
                         catch (Exception ex) { AppLogger.Warn($"Read dimensions during hash precompute failed: {item.Path} | {ex.Message}"); }
 
-                        if (hashSucceeded)
-                            _phashCache[item.Path] = phash!;
-
                         upsertBatch.Enqueue(new ImageHashUpdateItem(
                             item.Id, item.Path, item.LastWriteTicks, item.FileSize,
                             item.FileHash, phash, width, height,
@@ -409,17 +402,6 @@ public sealed class HashPrecomputeCoordinator
             {
                 var result = await _metaRepo.GetHashedPathsAsync(files.ToList()).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
-                _runBackgroundSafe("phash-cache-warmup", ct, async token =>
-                {
-                    token.ThrowIfCancellationRequested();
-                    var hashDict = await _metaRepo.GetPerceptualHashesByPathsAsync(files.ToList()).ConfigureAwait(false);
-                    foreach (var kv in hashDict)
-                    {
-                        token.ThrowIfCancellationRequested();
-                        if (!string.IsNullOrEmpty(kv.Value))
-                            _phashCache[kv.Key] = kv.Value;
-                    }
-                });
                 return result;
             }
             catch (OperationCanceledException) { throw; }

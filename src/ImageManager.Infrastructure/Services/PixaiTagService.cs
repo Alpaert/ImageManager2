@@ -1,5 +1,6 @@
 ﻿using SkiaSharp;
 using ImageManager.Infrastructure.Imaging;
+using ImageManager.Infrastructure.Services.Inference;
 using ImageManager.Core.Services;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
@@ -13,6 +14,11 @@ namespace ImageManager.Infrastructure.Services;
 /// </summary>
 public class PixaiTagService : OnnxTagServiceBase, IImageEmbeddingExtractor
 {
+    public PixaiTagService(OnnxWorkerClient? workerClient = null, bool enableInternalIdleUnload = true)
+        : base(workerClient, enableInternalIdleUnload)
+    {
+    }
+
     private int _searchSessions;
     protected override TimeSpan ModelIdleTimeout => Volatile.Read(ref _searchSessions) > 0
         ? TimeSpan.FromMinutes(3) : base.ModelIdleTimeout;
@@ -20,16 +26,19 @@ public class PixaiTagService : OnnxTagServiceBase, IImageEmbeddingExtractor
     internal IDisposable BeginSearchSession()
     {
         Interlocked.Increment(ref _searchSessions);
-        return new SearchSession(this);
+        var workerLease = _workerClient?.BeginKeepAliveSession();
+        return new SearchSession(this, workerLease);
     }
 
-    private sealed class SearchSession(PixaiTagService owner) : IDisposable
+    private sealed class SearchSession(PixaiTagService owner, IDisposable? workerLease) : IDisposable
     {
         private PixaiTagService? _owner = owner;
+        private IDisposable? _workerLease = workerLease;
         public void Dispose()
         {
             var released = Interlocked.Exchange(ref _owner, null);
             if (released is not null) Interlocked.Decrement(ref released._searchSessions);
+            Interlocked.Exchange(ref _workerLease, null)?.Dispose();
         }
     }
 
@@ -49,9 +58,12 @@ public class PixaiTagService : OnnxTagServiceBase, IImageEmbeddingExtractor
     protected override HashSet<int>? EnabledCategories => _enabledCategories;
     protected override double DefaultThreshold => 0.15;
 
+    private bool UseAllCategories => _enabledCategories == null;
+
     /// <summary>切换全类别模式（模式 A）</summary>
     public void SetAllCategoriesMode()
     {
+        if (_enabledCategories == null) return;
         _enabledCategories = null;
         ImageManager.Common.Helpers.AppLogger.Info("PixaiTagService 切换为全类别模式");
     }
@@ -59,13 +71,92 @@ public class PixaiTagService : OnnxTagServiceBase, IImageEmbeddingExtractor
     /// <summary>切换过滤模式（模式 B，仅 0+4）</summary>
     public void SetEnsembleMode()
     {
+        if (_enabledCategories != null && _enabledCategories.Count == 2 &&
+            _enabledCategories.Contains(0) && _enabledCategories.Contains(4))
+            return;
         _enabledCategories = [0, 4];
         ImageManager.Common.Helpers.AppLogger.Info("PixaiTagService 切换为 Ensemble 模式 (cat 0+4)");
+    }
+
+    protected override async Task<long> LoadModelInWorkerAsync(string modelDir, CancellationToken ct)
+    {
+        var (_, _, gen) = await _workerClient!.SendAsync(new OnnxWorkerRequest
+        {
+            Cmd = OnnxWorkerCommands.PixaiLoad,
+            ModelDir = modelDir,
+            UseAllCategories = UseAllCategories
+        }, default, ct).ConfigureAwait(false);
+        return gen;
+    }
+
+    public override async Task<List<TagPrediction>> PredictAsync(string imagePath, CancellationToken ct = default)
+    {
+        if (_workerClient == null)
+            return await base.PredictAsync(imagePath, ct).ConfigureAwait(false);
+
+        if (!IsModelLoaded)
+            throw new InvalidOperationException($"{ModelSubDir}: Model not loaded");
+
+        var (resp, _, gen) = await _workerClient.SendAsync(new OnnxWorkerRequest
+        {
+            Cmd = OnnxWorkerCommands.PixaiPredictPath,
+            ModelDir = ModelDir,
+            ImagePath = imagePath,
+            UseAllCategories = UseAllCategories
+        }, default, ct).ConfigureAwait(false);
+        Volatile.Write(ref _workerLoadedGeneration, gen);
+        return MapTagPredictions(resp.Tags);
+    }
+
+    public override async Task<List<TagPrediction>> PredictAsync(SKBitmap original, CancellationToken ct = default)
+    {
+        if (_workerClient == null)
+            return await base.PredictAsync(original, ct).ConfigureAwait(false);
+
+        if (!IsModelLoaded)
+            throw new InvalidOperationException($"{ModelSubDir}: Model not loaded");
+
+        var (pixels, width, height) = OnnxWorkerProtocol.PackBitmapRgba(original);
+        var (resp, _, gen) = await _workerClient.SendAsync(new OnnxWorkerRequest
+        {
+            Cmd = OnnxWorkerCommands.PixaiPredictRgba,
+            ModelDir = ModelDir,
+            Width = width,
+            Height = height,
+            UseAllCategories = UseAllCategories
+        }, pixels, ct).ConfigureAwait(false);
+        Volatile.Write(ref _workerLoadedGeneration, gen);
+        return MapTagPredictions(resp.Tags);
+    }
+
+    public override void ReleaseSession()
+    {
+        if (_workerClient != null)
+        {
+            Volatile.Write(ref _workerLoadedGeneration, 0);
+            _workerClient.TrySendReleaseIfRunning(OnnxWorkerCommands.PixaiRelease);
+            return;
+        }
+
+        base.ReleaseSession();
     }
 
     /// <summary>提取图像 1024维 embedding（用于画师识别）</summary>
     public async Task<float[]?> GetEmbeddingAsync(string imagePath)
     {
+        if (_workerClient != null)
+        {
+            if (!IsModelLoaded) return null;
+            var (resp, payload, gen) = await _workerClient.SendAsync(new OnnxWorkerRequest
+            {
+                Cmd = OnnxWorkerCommands.PixaiEmbeddingPath,
+                ModelDir = ModelDir,
+                ImagePath = imagePath
+            }).ConfigureAwait(false);
+            Volatile.Write(ref _workerLoadedGeneration, gen);
+            return resp.HasEmbedding ? OnnxWorkerProtocol.UnpackFloats(payload) : null;
+        }
+
         if (_session == null) return null;
 
         await _inferenceLock.WaitAsync();
@@ -96,6 +187,23 @@ public class PixaiTagService : OnnxTagServiceBase, IImageEmbeddingExtractor
     internal async Task<float[]> EncodeSearchRegionAsync(
         SKBitmap bitmap, string modelDirectory, CancellationToken ct)
     {
+        if (_workerClient != null)
+        {
+            if (!IsModelLoaded)
+                await LoadModelAsync(modelDirectory, ct).ConfigureAwait(false);
+
+            var (pixels, width, height) = OnnxWorkerProtocol.PackBitmapRgba(bitmap);
+            var (_, payload, gen) = await _workerClient.SendAsync(new OnnxWorkerRequest
+            {
+                Cmd = OnnxWorkerCommands.PixaiEncodeRegionRgba,
+                ModelDir = modelDirectory,
+                Width = width,
+                Height = height
+            }, pixels, ct).ConfigureAwait(false);
+            Volatile.Write(ref _workerLoadedGeneration, gen);
+            return OnnxWorkerProtocol.UnpackFloats(payload);
+        }
+
         await _inferenceLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -143,6 +251,26 @@ public class PixaiTagService : OnnxTagServiceBase, IImageEmbeddingExtractor
     public async Task<(List<TagPrediction> tags, float[]? embedding)> PredictWithEmbeddingAsync(SKBitmap original,
         CancellationToken ct = default)
     {
+        if (_workerClient != null)
+        {
+            if (!IsModelLoaded)
+                throw new InvalidOperationException("Pixai: Model not loaded");
+
+            var (pixels, width, height) = OnnxWorkerProtocol.PackBitmapRgba(original);
+            var (resp, payload, gen) = await _workerClient.SendAsync(new OnnxWorkerRequest
+            {
+                Cmd = OnnxWorkerCommands.PixaiPredictWithEmbeddingRgba,
+                ModelDir = ModelDir,
+                Width = width,
+                Height = height,
+                UseAllCategories = UseAllCategories
+            }, pixels, ct).ConfigureAwait(false);
+            Volatile.Write(ref _workerLoadedGeneration, gen);
+            var wTags = MapTagPredictions(resp.Tags);
+            var wEmb = resp.HasEmbedding ? OnnxWorkerProtocol.UnpackFloats(payload) : null;
+            return (wTags, wEmb);
+        }
+
         if (_session == null)
             throw new InvalidOperationException("Pixai: Model not loaded");
 
@@ -183,6 +311,34 @@ public class PixaiTagService : OnnxTagServiceBase, IImageEmbeddingExtractor
     /// <summary>批量提取嵌入：一次 session.Run 处理多张图，返回 [N, 1024] 的嵌入列表</summary>
     public async Task<List<float[]>> GetEmbeddingsBatchAsync(List<string> imagePaths)
     {
+        if (_workerClient != null)
+        {
+            if (!IsModelLoaded || imagePaths.Count == 0) return [];
+            var workerPaths = imagePaths.Count > MaxBatchSize
+                ? imagePaths.Take(MaxBatchSize).ToList()
+                : imagePaths;
+            var (resp, payload, gen) = await _workerClient.SendAsync(new OnnxWorkerRequest
+            {
+                Cmd = OnnxWorkerCommands.PixaiEmbeddingsBatch,
+                ModelDir = ModelDir,
+                ImagePaths = workerPaths
+            }).ConfigureAwait(false);
+            Volatile.Write(ref _workerLoadedGeneration, gen);
+
+            int count = resp.BatchCount;
+            int dim = resp.EmbeddingDim;
+            if (count <= 0 || dim <= 0) return [];
+            var flat = OnnxWorkerProtocol.UnpackFloats(payload);
+            var list = new List<float[]>(count);
+            for (int i = 0; i < count && (i + 1) * dim <= flat.Length; i++)
+            {
+                var vec = new float[dim];
+                Array.Copy(flat, i * dim, vec, 0, dim);
+                list.Add(vec);
+            }
+            return list;
+        }
+
         if (_session == null || imagePaths.Count == 0) return [];
 
         var paths = imagePaths.Count > MaxBatchSize
@@ -255,5 +411,15 @@ public class PixaiTagService : OnnxTagServiceBase, IImageEmbeddingExtractor
             return result ?? [];
         }
         finally { _inferenceLock.Release(); }
+    }
+
+    private static List<TagPrediction> MapTagPredictions(List<OnnxWorkerTagDto>? dtos)
+    {
+        if (dtos == null || dtos.Count == 0)
+            return new List<TagPrediction>();
+        var list = new List<TagPrediction>(dtos.Count);
+        foreach (var dto in dtos)
+            list.Add(new TagPrediction(dto.Name, dto.Confidence));
+        return list;
     }
 }

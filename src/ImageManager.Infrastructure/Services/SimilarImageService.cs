@@ -226,6 +226,11 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
         _snapshotManager.InvalidatePerceptualSnapshot();
     }
 
+    public void TrimSnapshotsForMemoryPressure()
+    {
+        _snapshotManager.TrimForMemoryPressure();
+    }
+
     private async Task<List<SimilaritySearchResult>> SearchPerceptualAsync(
         string baseFilePath,
         IEnumerable<string> candidates,

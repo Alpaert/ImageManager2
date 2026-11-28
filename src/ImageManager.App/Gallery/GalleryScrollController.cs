@@ -29,11 +29,17 @@ internal sealed class GalleryScrollController
     private readonly Func<MainWindowViewModel?> _getVm;
     private readonly Func<MainWindowViewModel> _requireVm;
 
+    internal static readonly TimeSpan MaxWheelFrameElapsed = TimeSpan.FromMilliseconds(33);
+    private const double WheelStepDistance = 360;
+    private const double HighQualityRestoreDelayMs = 200;
+    private const double ScrollIdleDelayMs = 350;
+
     private readonly DispatcherTimer _scrollIdleTimer;
-    private readonly WheelAnimationDiagnostics? _wheelDiagnostics = WheelAnimationDiagnostics.CreateIfEnabled();
+    private readonly WheelAnimationDiagnostics _wheelDiagnostics = WheelAnimationDiagnostics.Create();
     private readonly Action<TimeSpan> _wheelFrameCallback;
     private long _lastScrollActivity;
     private long _wheelMotionTimestamp;
+    private bool _scrollQualityDegraded;
 
     public GalleryScrollController(
         Window owner,
@@ -57,7 +63,7 @@ internal sealed class GalleryScrollController
         _requireVm = requireVm;
 
         _wheelFrameCallback = OnWheelAnimationFrame;
-        _scrollIdleTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(150), DispatcherPriority.Background,
+        _scrollIdleTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(100), DispatcherPriority.Background,
             OnScrollIdleTimerTick);
     }
 
@@ -77,7 +83,7 @@ internal sealed class GalleryScrollController
         var offset = _thumbnailScrollViewer.Offset.Y;
         _wheelMotion.Reset(offset);
         _wheelMotionTimestamp = 0;
-        _wheelDiagnostics?.Complete(reason, offset);
+        _wheelDiagnostics.Complete(reason, offset, _viewport.CurrentRealizedCount);
     }
 
     public void OnScrollRestore()
@@ -119,6 +125,7 @@ internal sealed class GalleryScrollController
         StopWheelAnimation();
         _scrollIdleTimer.Stop();
         _thumbnailScrollViewer.ScrollChanged -= OnThumbnailScrollChanged;
+        _viewport.SetScrollPrefetchSuppressed(false);
         _getVm()?.PageManager.SetScrollActivity(false);
     }
 
@@ -154,18 +161,18 @@ internal sealed class GalleryScrollController
         var now = Stopwatch.GetTimestamp();
         if (_wheelMotion.ObserveExternalOffset(viewer.Offset.Y))
         {
-            _wheelDiagnostics?.Complete("external-offset", viewer.Offset.Y);
+            _wheelDiagnostics.Complete("external-offset", viewer.Offset.Y, _viewport.CurrentRealizedCount);
             _wheelMotionTimestamp = now;
         }
 
         AdvanceWheelMotion(now, maxY);
-        var distance = -e.Delta.Y * 400;
+        var distance = -e.Delta.Y * WheelStepDistance;
         _wheelMotion.ScrollBy(distance, maxY);
-        _wheelDiagnostics?.RecordInput(now, distance);
+        _wheelDiagnostics.RecordInput(now, distance);
         if (_wheelMotion.NeedsFrame)
             RequestWheelFrame();
         else
-            _wheelDiagnostics?.Complete("at-boundary", viewer.Offset.Y);
+            _wheelDiagnostics.Complete("at-boundary", viewer.Offset.Y, _viewport.CurrentRealizedCount);
     }
 
     private void OnThumbnailScrollPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -195,7 +202,7 @@ internal sealed class GalleryScrollController
         var before = viewer.Offset.Y;
         if (_wheelMotion.ObserveExternalOffset(before))
         {
-            _wheelDiagnostics?.Complete("external-offset", before);
+            _wheelDiagnostics.Complete("external-offset", before, _viewport.CurrentRealizedCount);
             return;
         }
         if (!_wheelMotion.NeedsFrame)
@@ -208,19 +215,26 @@ internal sealed class GalleryScrollController
             viewer.Offset = new Vector(viewer.Offset.X, _wheelMotion.Position);
         var applied = viewer.Offset.Y;
         _wheelMotion.RecordAppliedOffset(applied);
-        _wheelDiagnostics?.RecordFrame(now, applied - before);
+        _wheelDiagnostics.RecordFrame(now, applied - before);
 
         if (_wheelMotion.NeedsFrame)
             RequestWheelFrame();
         else
-            _wheelDiagnostics?.Complete("settled", applied);
+            _wheelDiagnostics.Complete("settled", applied, _viewport.CurrentRealizedCount);
+    }
+
+    internal static TimeSpan ClampWheelElapsed(TimeSpan elapsed)
+    {
+        if (elapsed <= TimeSpan.Zero)
+            return TimeSpan.Zero;
+        return elapsed > MaxWheelFrameElapsed ? MaxWheelFrameElapsed : elapsed;
     }
 
     private void AdvanceWheelMotion(long now, double maximumOffset)
     {
         var elapsed = _wheelMotionTimestamp == 0
             ? TimeSpan.Zero
-            : Stopwatch.GetElapsedTime(_wheelMotionTimestamp, now);
+            : ClampWheelElapsed(Stopwatch.GetElapsedTime(_wheelMotionTimestamp, now));
         _wheelMotionTimestamp = now;
         _wheelMotion.Advance(elapsed, maximumOffset);
     }
@@ -242,18 +256,36 @@ internal sealed class GalleryScrollController
         var vm = _requireVm();
         vm.NotifyGalleryInteraction();
         _lastScrollActivity = Stopwatch.GetTimestamp();
+        if (!_scrollQualityDegraded)
+        {
+            _scrollQualityDegraded = true;
+            _viewport.SetScrollInterpolationQuality(scrolling: true);
+        }
         if (_scrollIdleTimer.IsEnabled)
             return;
 
         vm.PageManager.SetScrollActivity(true);
+        _viewport.SetScrollPrefetchSuppressed(true);
         _scrollIdleTimer.Start();
     }
 
     private void OnScrollIdleTimerTick(object? sender, EventArgs e)
     {
-        if (Stopwatch.GetElapsedTime(_lastScrollActivity).TotalMilliseconds < 350)
+        var idleMs = Stopwatch.GetElapsedTime(_lastScrollActivity).TotalMilliseconds;
+        if (_scrollQualityDegraded && idleMs >= HighQualityRestoreDelayMs && !IsWheelAnimating)
+        {
+            _scrollQualityDegraded = false;
+            _viewport.SetScrollInterpolationQuality(scrolling: false);
+        }
+        if (idleMs < ScrollIdleDelayMs)
             return;
         _scrollIdleTimer.Stop();
+        if (_scrollQualityDegraded)
+        {
+            _scrollQualityDegraded = false;
+            _viewport.SetScrollInterpolationQuality(scrolling: false);
+        }
         _requireVm().PageManager.SetScrollActivity(false);
+        _viewport.RefreshViewportAfterScrollIdle();
     }
 }

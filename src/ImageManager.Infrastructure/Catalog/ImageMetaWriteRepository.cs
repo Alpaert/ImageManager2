@@ -97,19 +97,20 @@ public sealed class ImageMetaWriteRepository : IImageMetaWriteRepository
             using var connection = _dbFactory.CreateConnection();
             // BeginTransaction acquires the SQLite write reservation before checking the batch.
             using var transaction = connection.BeginTransaction(deferred: false);
+            var managedFolders = await ManagedFolderResolver.LoadFoldersAsync(connection, transaction, cancellationToken);
             foreach (var path in paths)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var file = new FileInfo(path);
                 if (!file.Exists || FileTypeConstants.GetFileType(path) is null)
                     throw new FileNotFoundException("评分目标已失效，请重新选择媒体。", path);
+                var resolvedFolderId = ManagedFolderResolver.Resolve(path, managedFolders);
                 await connection.ExecuteAsync(new CommandDefinition("""
                     INSERT INTO ImageMeta (FilePath, FileSize, LastWriteTicks, FolderId)
-                    SELECT @Path, @Size, @Ticks,
-                        (SELECT Id FROM Folder WHERE Path = @Directory COLLATE NOCASE LIMIT 1)
+                    SELECT @Path, @Size, @Ticks, @FolderId
                     WHERE NOT EXISTS (SELECT 1 FROM ImageMeta WHERE FilePath = @Path COLLATE NOCASE)
                     """, new { Path = path, Size = file.Length, Ticks = file.LastWriteTimeUtc.Ticks,
-                        Directory = file.DirectoryName }, transaction, cancellationToken: cancellationToken));
+                        FolderId = resolvedFolderId }, transaction, cancellationToken: cancellationToken));
                 var count = await connection.ExecuteAsync(new CommandDefinition("""
                     UPDATE ImageMeta SET PersonalRating = @Rating, UpdatedAt = @UpdatedAt
                     WHERE FilePath = @Path COLLATE NOCASE AND (@OnlyUnrated = 0 OR PersonalRating IS NULL)
@@ -173,6 +174,9 @@ public sealed class ImageMetaWriteRepository : IImageMetaWriteRepository
             // Preserve existing non-null FolderId (for subfolder files in "全展示" mode)
             if (existing.FolderId.HasValue && existing.FolderId.Value != 0 && existing.ExistingFolderId.HasValue)
                 meta.FolderId = existing.FolderId.Value;
+            else if (meta.FolderId is null)
+                meta.FolderId = ManagedFolderResolver.Resolve(
+                    meta.FilePath, await ManagedFolderResolver.LoadFoldersAsync(conn, txn));
             await conn.ExecuteAsync(@"
                 UPDATE ImageMeta SET
                     FileHash = @FileHash, PerceptualHash = @PerceptualHash,
@@ -207,6 +211,9 @@ public sealed class ImageMetaWriteRepository : IImageMetaWriteRepository
         {
             // A completed scan of a deleted identity must never recreate it.
             if (meta.Id > 0 || meta.SourceRevision != 0) return meta.Id;
+            if (meta.FolderId is null)
+                meta.FolderId = ManagedFolderResolver.Resolve(
+                    meta.FilePath, await ManagedFolderResolver.LoadFoldersAsync(conn, txn));
             meta.CreatedAt = DateTime.UtcNow;
             meta.UpdatedAt = DateTime.UtcNow;
             meta.Id = await conn.ExecuteScalarAsync<long>(@"
@@ -272,6 +279,10 @@ public sealed class ImageMetaWriteRepository : IImageMetaWriteRepository
                         existingByIdMap[row.Id] = (row.FilePath, row.FolderId, row.LastWriteTicks, row.FileSize, row.UpdatedAt);
                 }
 
+                var managedFolders = metas.Any(m => m.FolderId is null)
+                    ? await ManagedFolderResolver.LoadFoldersAsync(conn, txn)
+                    : null;
+
                 var now = DateTime.UtcNow;
                 foreach (var meta in metas)
                 {
@@ -283,6 +294,8 @@ public sealed class ImageMetaWriteRepository : IImageMetaWriteRepository
                         // Preserve existing non-null FolderId (for subfolder files in "全展示" mode)
                         if (existingData.FolderId.HasValue && existingData.FolderId.Value != 0 && existingData.FolderExists)
                             meta.FolderId = existingData.FolderId.Value;
+                        else if (meta.FolderId is null && managedFolders != null)
+                            meta.FolderId = ManagedFolderResolver.Resolve(meta.FilePath, managedFolders);
                         await conn.ExecuteAsync(@"
                             UPDATE ImageMeta SET
                                 FileHash = @FileHash, PerceptualHash = @PerceptualHash,
@@ -318,6 +331,8 @@ public sealed class ImageMetaWriteRepository : IImageMetaWriteRepository
                     else
                     {
                         if (meta.Id > 0 || meta.SourceRevision != 0) continue;
+                        if (meta.FolderId is null && managedFolders != null)
+                            meta.FolderId = ManagedFolderResolver.Resolve(meta.FilePath, managedFolders);
                         meta.CreatedAt = now;
                         meta.UpdatedAt = now;
                         meta.Id = await conn.ExecuteScalarAsync<long>(@"
@@ -485,11 +500,16 @@ public sealed class ImageMetaWriteRepository : IImageMetaWriteRepository
                 // Bound both connection setup and transaction lock waits.
                 using var conn = _dbFactory.CreateConnection(commandTimeout: 1);
                 using var txn = conn.BeginTransaction();
+                var managedFolders = files.Any(f => f.Metadata.FolderId is null)
+                    ? await ManagedFolderResolver.LoadFoldersAsync(conn, txn, cancellationToken)
+                    : null;
                 var result = new Dictionary<string, (long Id, int Status)>(StringComparer.OrdinalIgnoreCase);
                 foreach (var file in files)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var meta = file.Metadata;
+                    if (meta.FolderId is null && managedFolders != null)
+                        meta.FolderId = ManagedFolderResolver.Resolve(meta.FilePath, managedFolders);
                     var existing = await conn.QueryFirstOrDefaultAsync<(long Id, int Status)>(new CommandDefinition(
                         "SELECT Id, AutoTagStatus FROM ImageMeta WHERE FilePath = @FilePath COLLATE NOCASE ORDER BY Id LIMIT 1",
                         new { meta.FilePath }, txn, cancellationToken: cancellationToken));

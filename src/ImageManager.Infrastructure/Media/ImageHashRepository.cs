@@ -264,6 +264,9 @@ public sealed class ImageHashRepository : IImageHashRepository
             {
                 using var conn = _dbFactory.CreateConnection();
                 using var txn = conn.BeginTransaction();
+                var managedFolders = newFiles.Any(m => m.FolderId is null)
+                    ? await ManagedFolderResolver.LoadFoldersAsync(conn, txn)
+                    : null;
                 var now = DateTime.UtcNow;
                 int registered = 0;
 
@@ -280,6 +283,8 @@ public sealed class ImageHashRepository : IImageHashRepository
 
                     if (exists == 0)
                     {
+                        if (meta.FolderId is null && managedFolders != null)
+                            meta.FolderId = ManagedFolderResolver.Resolve(meta.FilePath, managedFolders);
                         meta.CreatedAt = now;
                         meta.UpdatedAt = now;
                         meta.Id = await conn.ExecuteScalarAsync<long>(@"

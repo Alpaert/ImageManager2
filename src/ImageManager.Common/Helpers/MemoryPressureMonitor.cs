@@ -9,7 +9,7 @@ namespace ImageManager.Common.Helpers;
 public static class MemoryPressureMonitor
 {
     public enum PressureLevel { Low, Medium, High, Critical }
-    private const double MediumCommitMB = 5200, HighCommitMB = 6500, CriticalCommitMB = 8000;
+    public const double MediumCommitMB = 1100, HighCommitMB = 1600, CriticalCommitMB = 2400;
     private static readonly SemaphoreSlim CompactGate = new(1, 1);
     private static readonly MemoryCollectionPolicy CollectionPolicy = new();
     private static int _cachedLevel, _samplePending;

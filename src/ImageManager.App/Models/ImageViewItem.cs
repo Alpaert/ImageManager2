@@ -11,6 +11,8 @@ public partial class ImageViewItem : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsMissing))]
     [NotifyPropertyChangedFor(nameof(IsSourceAvailable))]
+    [NotifyPropertyChangedFor(nameof(ShowMusicOverlay))]
+    [NotifyPropertyChangedFor(nameof(ShowVideoPlayOverlay))]
     [NotifyPropertyChangedFor(nameof(StatusText))]
     private MediaAvailability _availability;
     [ObservableProperty]
@@ -75,13 +77,21 @@ public partial class ImageViewItem : ObservableObject
     public bool IsVideo => FileTypeConstants.IsVideoFile(FilePath);
     public bool IsMusic => FileTypeConstants.IsMusicFile(FilePath);
     public bool ShowMusicPlaceholder => IsMusic && HasNoPreview;
+    public bool ShowMusicOverlay => ShowMusicPlaceholder && IsSourceAvailable;
+    public bool ShowVideoPlayOverlay => IsVideo && IsSourceAvailable;
     public bool ShowStandardContextMenuItems => !IsMusic;
 
-    // Deterministic placeholder color from filename — avoids empty white space during loading
+    private string? _placeholderColor;
+    private string? _placeholderColorFileName;
+
+    // Deterministic placeholder color from filename — cached per item to avoid re-formatting on recycle.
     public string PlaceholderColor
     {
         get
         {
+            if (_placeholderColor != null && string.Equals(_placeholderColorFileName, FileName, StringComparison.Ordinal))
+                return _placeholderColor;
+
             unchecked
             {
                 int hash = FileName.GetHashCode();
@@ -89,19 +99,57 @@ public partial class ImageViewItem : ObservableObject
                 byte r = (byte)(180 + ((hash >> 16) & 0x3F));
                 byte g = (byte)(180 + ((hash >> 8) & 0x3F));
                 byte b = (byte)(180 + (hash & 0x3F));
-                return $"#{r:X2}{g:X2}{b:X2}";
+                _placeholderColorFileName = FileName;
+                _placeholderColor = $"#{r:X2}{g:X2}{b:X2}";
+                return _placeholderColor;
             }
         }
     }
 
-    public string TagSummary =>
-        Tags is { Count: > 0 } ? string.Join(", ", Tags) : "(无 Tag)";
+    private string? _tagSummaryCache;
+    private List<string>? _tagSummarySource;
+    private int _tagSummaryCount = -1;
+
+    public string TagSummary
+    {
+        get
+        {
+            var tags = Tags;
+            if (tags is not { Count: > 0 })
+                return "(无 Tag)";
+            if (_tagSummaryCache is not null && ReferenceEquals(_tagSummarySource, tags) && _tagSummaryCount == tags.Count)
+                return _tagSummaryCache;
+            _tagSummarySource = tags;
+            _tagSummaryCount = tags.Count;
+            _tagSummaryCache = string.Join(", ", tags);
+            return _tagSummaryCache;
+        }
+    }
 
     public string StatusText => Availability is MediaAvailability.Missing or MediaAvailability.Unreadable
         ? AvailabilityMessage : IsLoading ? "加载中..." : TagSummary;
 
+    /// <summary>
+    /// Targeted notification for thumbnail load/reset transitions so scrolling does not
+    /// re-evaluate invariant media-type properties (IsVideo, IsMusic, ShowStandardContextMenuItems, TagSummary).
+    /// </summary>
+    public void NotifyThumbnailStateChanged(bool dimensionsChanged = false, bool loadingChanged = false)
+    {
+        OnPropertyChanged(nameof(IsNotLoaded));
+        if (dimensionsChanged)
+        {
+            OnPropertyChanged(nameof(IsLandscape));
+            OnPropertyChanged(nameof(OrientationText));
+        }
+        if (loadingChanged)
+        {
+            OnPropertyChanged(nameof(StatusText));
+        }
+    }
+
     public void NotifyAll()
     {
+        _tagSummaryCache = null;
         // [ObservableProperty] fields fire their own PropertyChanged automatically.
         // Only manually notify computed properties that lack a source-generated setter.
         OnPropertyChanged(nameof(IsNotLoaded));
@@ -110,6 +158,8 @@ public partial class ImageViewItem : ObservableObject
         OnPropertyChanged(nameof(IsVideo));
         OnPropertyChanged(nameof(IsMusic));
         OnPropertyChanged(nameof(ShowMusicPlaceholder));
+        OnPropertyChanged(nameof(ShowMusicOverlay));
+        OnPropertyChanged(nameof(ShowVideoPlayOverlay));
         OnPropertyChanged(nameof(ShowStandardContextMenuItems));
         OnPropertyChanged(nameof(TagSummary));
         OnPropertyChanged(nameof(StatusText));
@@ -119,6 +169,7 @@ public partial class ImageViewItem : ObservableObject
     {
         OnPropertyChanged(nameof(IsNotLoaded));
         OnPropertyChanged(nameof(ShowMusicPlaceholder));
+        OnPropertyChanged(nameof(ShowMusicOverlay));
     }
 
     /// <summary>

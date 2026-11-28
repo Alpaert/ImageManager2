@@ -116,8 +116,8 @@ internal sealed class VectorSnapshot
 internal sealed class SimilaritySnapshotManager : IDisposable
 {
     private const int VectorQueryBatchSize = 500;
-    private static readonly TimeSpan PerceptualSnapshotIdleTimeout = TimeSpan.FromMinutes(30);
-    private static readonly TimeSpan VectorSnapshotIdleTimeout = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan PerceptualSnapshotIdleTimeout = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan VectorSnapshotIdleTimeout = TimeSpan.FromMinutes(5);
 
     private readonly IImageHashRepository _hashRepository;
     private readonly IImageEmbeddingRepository _embeddingRepository;
@@ -361,6 +361,21 @@ internal sealed class SimilaritySnapshotManager : IDisposable
     public void InvalidatePerceptualSnapshot()
     {
         Interlocked.Exchange(ref _perceptualSnapshot, null);
+    }
+
+    public void TrimForMemoryPressure()
+    {
+        if (Volatile.Read(ref _activeVectorSearches) == 0 && !_vectorSnapshots.IsEmpty)
+        {
+            InvalidateVectorSnapshots();
+            AppLogger.Memory("VectorSearch snapshots released for memory pressure");
+        }
+
+        if (Volatile.Read(ref _activePerceptualSearches) == 0 &&
+            Interlocked.Exchange(ref _perceptualSnapshot, null) is not null)
+        {
+            AppLogger.Memory("PerceptualSearch snapshot released for memory pressure");
+        }
     }
 
     private static async Task<Dictionary<string, FileState>> ReadFileStatesAsync(

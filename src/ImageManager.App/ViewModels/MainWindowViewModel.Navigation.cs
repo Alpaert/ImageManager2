@@ -176,7 +176,6 @@ public partial class MainWindowViewModel
         _searchRatingFilter = null;
         NotifyDisplayFilterState();
         _pageManager.InvalidateCache();
-        _hashPrecompute.ClearCache();
         TagCatalog.ClearAllTagCache();
         _metaCache.Clear();
         if (!BackgroundTasks.IsArtistMatchRunning)
@@ -427,40 +426,6 @@ public partial class MainWindowViewModel
         PerfLogger.Log($"[SortPerf] first_page_ms={firstPageStopwatch.ElapsedMilliseconds} page={CurrentPage}");
         if (folderWorkToken.IsCancellationRequested ||
             !IsFolderViewRequestCurrent(requestVersion, folderPath, showAllSubfolders)) return;
-
-        // Load tags in background — page already visible, tags fill in asynchronously
-        if (showAllSubfolders)
-        {
-            RunBackgroundSafe("show-all-tags", folderWorkToken, async token =>
-            {
-                token.ThrowIfCancellationRequested();
-                var tagMap = await _metaRepo.GetTagMapByFolderAsync(folderPath);
-                if (token.IsCancellationRequested ||
-                    !IsFolderViewRequestCurrent(requestVersion, folderPath, showAllSubfolders))
-                    return;
-                int loadedCount = TagCatalog.SeedMissingTags(tagMap);
-                    if (loadedCount > 0)
-                    {
-                        // Refresh current page to show newly loaded tags
-                        _ = _dispatcher.InvokeAsync(() =>
-                        {
-                            if (token.IsCancellationRequested ||
-                                !IsFolderViewRequestCurrent(requestVersion, folderPath, showAllSubfolders)) return;
-                            foreach (var item in Images)
-                            {
-                                if (tagMap.TryGetValue(item.FilePath, out var tags))
-                                {
-                                    item.Tags = new List<string>(tags);
-                                    item.NotifyAll();
-                                }
-                            }
-                            StatusText = $"总文件数: {_allFiles.Count} (含子文件夹) | 标签: {loadedCount}";
-                        });
-                    }
-
-                    // Automatic hashes are scheduled by PublishAllFiles after genuine idle.
-            });
-        }
     }
 
     private int _fileSortMetadataVersion;

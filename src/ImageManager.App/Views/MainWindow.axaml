@@ -18,89 +18,82 @@
 		<conv:ByteArrayToBitmapConverter x:Key="BytesToBitmap"/>
 		<conv:FolderByteArrayToBitmapConverter x:Key="FolderBytesToBitmap"/>
 		<conv:HexToBrushConverter x:Key="HexToBrush"/>
+		<!-- Single shared thumbnail context menu: avoids instantiating 42 menu controls per virtualized card. -->
+		<ContextMenu x:Key="SharedThumbnailContextMenu" x:DataType="vm:ImageViewItem"
+		             Opened="ThumbnailContextMenu_Opened" Closed="ThumbnailContextMenu_Closed">
+			<MenuItem Header="编辑 Tag" Click="MenuEditTag_Click" IsVisible="{Binding ShowStandardContextMenuItems}"/>
+			<MenuItem Header="自动打标" Click="MenuAutoTag_Click" Classes="needs-selection-sources" IsVisible="{Binding ShowStandardContextMenuItems}"/>
+			<MenuItem Header="清空选中图片的标签" Click="MenuClearSelectedTags_Click" IsVisible="{Binding ShowStandardContextMenuItems}"/>
+			<MenuItem Header="复制图片到剪贴板" Click="MenuCopyImage_Click" Classes="needs-source" IsVisible="{Binding ShowStandardContextMenuItems}"/>
+			<MenuItem Header="查找相似图片" Classes="needs-source" IsVisible="{Binding ShowStandardContextMenuItems}">
+				<MenuItem Header="框选搜图…" Click="MenuRegionSearch_Click"/>
+				<MenuItem Header="感知相似" Tag="0" Click="MenuFindSimilar_Click"/>
+				<MenuItem Header="语义相似" Tag="1" Click="MenuFindSimilar_Click"/>
+				<MenuItem Header="氛围相似" Tag="2" Click="MenuFindSimilar_Click"/>
+				<MenuItem Header="颜色相似" Tag="3" Click="MenuFindSimilar_Click"/>
+			</MenuItem>
+			<Separator IsVisible="{Binding ShowStandardContextMenuItems}"/>
+			<MenuItem Header="在线搜图" Classes="needs-source" IsVisible="{Binding ShowStandardContextMenuItems}">
+				<MenuItem Header="不要来回切换ip地址，容易被搜图网站ban"/>
+				<MenuItem Header="搜图网站比较慢，打开网页可能时间较久"/>
+				<MenuItem Header="Multi（大杂烩搜图）" Click="MenuSearchOnline_Click" Tag="iqdb"/>
+				<MenuItem Header="SauceNAO（P站推特）" Click="MenuSearchOnline_Click" Tag="saucenao"/>
+				<MenuItem Header="yande.re（第三方图库）" Click="MenuSearchOnline_Click" Tag="yandere"/>
+				<MenuItem Header="百度搜图" Click="MenuSearchOnline_Click" Tag="baidu"/>
+				<MenuItem Header="ascii2d（p站推特）" Click="MenuSearchOnline_Click" Tag="ascii2d"/>
+				<MenuItem Header="Trace（动画搜图）" Click="MenuSearchOnline_Click" Tag="tracemoe"/>
+				<MenuItem Header="Yande" Click="MenuSearchOnline_Click" Tag="yandex"/>
+				<MenuItem Header="Google" Click="MenuSearchOnline_Click" Tag="google"/>
+				<MenuItem Header="Soutubot（本子）" Click="MenuSearchOnline_Click" Tag="soutubot"/>
+				<MenuItem Header="Danbooru IQDB" Click="MenuSearchOnline_Click" Tag="danbooru_iqdb"/>
+			</MenuItem>
+			<MenuItem Header="重新生成缩略图" Click="MenuRegenerateThumbnail_Click" Classes="needs-selection-sources" IsVisible="{Binding ShowStandardContextMenuItems}"/>
+			<MenuItem Header="重新读取封面并生成缩略图" Click="MenuRegenerateMusicCover_Click" Classes="needs-selection-sources" IsVisible="{Binding IsMusic}"/>
+			<MenuItem Header="在资源管理器中打开" Click="MenuOpenInExplorer_Click" Classes="needs-source"/>
+			<Separator IsVisible="{Binding ShowStandardContextMenuItems}"/>
+			<MenuItem Header="添加到合集…" Click="MenuAddToVirtualFolder_Click" Classes="needs-selection-sources virtual-add"/>
+			<MenuItem Header="链接到建库样本" Classes="needs-selection-sources recog-link">
+				<MenuItem Header="画师库…" Click="MenuLinkToArtistLibrary_Click"/>
+				<MenuItem Header="角色库…" Click="MenuLinkToCharacterLibrary_Click"/>
+			</MenuItem>
+			<MenuItem Header="从合集中移除…" Click="MenuRemoveVirtualMemberships_Click" Classes="virtual-remove"/>
+			<MenuItem Header="重新定位…" Click="MenuRelinkVirtualMedia_Click" Classes="virtual-relink"/>
+			<Separator/>
+			<MenuItem Header="删除源文件" Click="MenuDeleteFile_Click" Classes="needs-selection-sources"/>
+			<Separator IsVisible="{Binding ShowStandardContextMenuItems}"/>
+			<MenuItem Header="复制到其他文件夹..." Click="MenuCopyFileToFolder_Click" Classes="needs-selection-sources"/>
+			<MenuItem Header="移动到其他文件夹..." Click="MenuMoveFileToFolder_Click" Classes="needs-selection-sources"/>
+			<Separator IsVisible="{Binding ShowStandardContextMenuItems}"/>
+			<MenuItem Header="刷新当前位置" Click="MenuRefreshFolder_Click" IsVisible="{Binding ShowStandardContextMenuItems}"/>
+		</ContextMenu>
 		<DataTemplate x:Key="ThumbnailItemTemplate" x:DataType="vm:ImageViewItem">
 			<!-- 此处margin数值是缩略框之间间距 -->
 			<Border Margin="5" Padding="0"
-					BorderThickness="{Binding $parent[Window].DataContext.ThumbnailBorderThickness}"
-					CornerRadius="{Binding $parent[Window].DataContext.ThumbnailCornerRadius}"
-					BorderBrush="{Binding $parent[Window].DataContext.ThumbnailBorderColor, Converter={StaticResource HexToBrush}}"
-					Background="{Binding $parent[Window].DataContext.ThumbnailBackgroundColor, Converter={StaticResource HexToBrush}}"
-					Opacity="{Binding $parent[Window].DataContext.ThumbnailOpacity}"
+					BorderThickness="{DynamicResource ThumbBorderThickness}"
+					CornerRadius="{DynamicResource ThumbCornerRadius}"
+					BorderBrush="{DynamicResource ThumbBorderBrush}"
+					Background="{DynamicResource ThumbBackgroundBrush}"
+					Opacity="{DynamicResource ThumbOpacity}"
+					ContextRequested="Thumbnail_ContextRequested"
 					PointerPressed="Thumbnail_PointerPressed"
 					PointerEntered="Thumbnail_PointerEntered"
 					PointerExited="Thumbnail_PointerExited"
 					PointerMoved="Thumbnail_PointerMoved"
 					PointerReleased="Thumbnail_PointerReleased"
 					DoubleTapped="Thumbnail_DoubleTapped">
-				<Border.ContextMenu>
-					<ContextMenu Opened="ThumbnailContextMenu_Opened">
-						<MenuItem Header="编辑 Tag" Click="MenuEditTag_Click" IsVisible="{Binding ShowStandardContextMenuItems}"/>
-						<MenuItem Header="自动打标" Click="MenuAutoTag_Click" Classes="needs-selection-sources" IsVisible="{Binding ShowStandardContextMenuItems}"/>
-						<MenuItem Header="清空选中图片的标签" Click="MenuClearSelectedTags_Click" IsVisible="{Binding ShowStandardContextMenuItems}"/>
-						<MenuItem Header="复制图片到剪贴板" Click="MenuCopyImage_Click" Classes="needs-source" IsVisible="{Binding ShowStandardContextMenuItems}"/>
-						<MenuItem Header="查找相似图片" Classes="needs-source" IsVisible="{Binding ShowStandardContextMenuItems}">
-							<MenuItem Header="框选搜图…" Click="MenuRegionSearch_Click"/>
-							<MenuItem Header="感知相似" Tag="0" Click="MenuFindSimilar_Click"/>
-							<MenuItem Header="语义相似" Tag="1" Click="MenuFindSimilar_Click"/>
-							<MenuItem Header="氛围相似" Tag="2" Click="MenuFindSimilar_Click"/>
-							<MenuItem Header="颜色相似" Tag="3" Click="MenuFindSimilar_Click"/>
-						</MenuItem>
-						<Separator IsVisible="{Binding ShowStandardContextMenuItems}"/>
-						<MenuItem Header="在线搜图" Classes="needs-source" IsVisible="{Binding ShowStandardContextMenuItems}">
-							<MenuItem Header="不要来回切换ip地址，容易被搜图网站ban"/>
-							<MenuItem Header="搜图网站比较慢，打开网页可能时间较久"/>
-							<MenuItem Header="Multi（大杂烩搜图）" Click="MenuSearchOnline_Click" Tag="iqdb"/>
-							<MenuItem Header="SauceNAO（P站推特）" Click="MenuSearchOnline_Click" Tag="saucenao"/>
-							<MenuItem Header="yande.re（第三方图库）" Click="MenuSearchOnline_Click" Tag="yandere"/>
-							<MenuItem Header="百度搜图" Click="MenuSearchOnline_Click" Tag="baidu"/>
-							<MenuItem Header="ascii2d（p站推特）" Click="MenuSearchOnline_Click" Tag="ascii2d"/>
-							<MenuItem Header="Trace（动画搜图）" Click="MenuSearchOnline_Click" Tag="tracemoe"/>
-							<MenuItem Header="Yande" Click="MenuSearchOnline_Click" Tag="yandex"/>
-							<MenuItem Header="Google" Click="MenuSearchOnline_Click" Tag="google"/>
-							<MenuItem Header="Soutubot（本子）" Click="MenuSearchOnline_Click" Tag="soutubot"/>
-							<MenuItem Header="Danbooru IQDB" Click="MenuSearchOnline_Click" Tag="danbooru_iqdb"/>
-						</MenuItem>
-						<MenuItem Header="重新生成缩略图" Click="MenuRegenerateThumbnail_Click" Classes="needs-selection-sources" IsVisible="{Binding ShowStandardContextMenuItems}"/>
-						<MenuItem Header="重新读取封面并生成缩略图" Click="MenuRegenerateMusicCover_Click" Classes="needs-selection-sources" IsVisible="{Binding IsMusic}"/>
-						<MenuItem Header="在资源管理器中打开" Click="MenuOpenInExplorer_Click" Classes="needs-source"/>
-						<Separator IsVisible="{Binding ShowStandardContextMenuItems}"/>
-						<MenuItem Header="添加到合集…" Click="MenuAddToVirtualFolder_Click" Classes="needs-selection-sources virtual-add"/>
-						<MenuItem Header="链接到建库样本" Classes="needs-selection-sources recog-link">
-							<MenuItem Header="画师库…" Click="MenuLinkToArtistLibrary_Click"/>
-							<MenuItem Header="角色库…" Click="MenuLinkToCharacterLibrary_Click"/>
-						</MenuItem>
-						<MenuItem Header="从合集中移除…" Click="MenuRemoveVirtualMemberships_Click" Classes="virtual-remove"/>
-						<MenuItem Header="重新定位…" Click="MenuRelinkVirtualMedia_Click" Classes="virtual-relink"/>
-						<Separator/>
-						<MenuItem Header="删除源文件" Click="MenuDeleteFile_Click" Classes="needs-selection-sources"/>
-						<Separator IsVisible="{Binding ShowStandardContextMenuItems}"/>
-						<MenuItem Header="复制到其他文件夹..." Click="MenuCopyFileToFolder_Click" Classes="needs-selection-sources"/>
-						<MenuItem Header="移动到其他文件夹..." Click="MenuMoveFileToFolder_Click" Classes="needs-selection-sources"/>
-						<Separator IsVisible="{Binding ShowStandardContextMenuItems}"/>
-						<MenuItem Header="刷新当前位置" Click="MenuRefreshFolder_Click" IsVisible="{Binding ShowStandardContextMenuItems}"/>
-					</ContextMenu>
-				</Border.ContextMenu>
-				<Grid>
+				<Grid IsHitTestVisible="False">
 					<!-- Content layer -->
-					<Border Margin="{Binding $parent[Window].DataContext.ThumbnailPadding}"
-							CornerRadius="{Binding $parent[Window].DataContext.ThumbnailInnerCornerRadius}"
+					<Border Margin="{DynamicResource ThumbPadding}"
+							CornerRadius="{DynamicResource ThumbInnerCornerRadius}"
 							ClipToBounds="True">
-						<Grid MinHeight="80">
-							<!-- Placeholder color background while loading -->
-							<Border Background="{Binding PlaceholderColor, Converter={StaticResource HexToBrush}}"
-									CornerRadius="2">
-                                <Border.IsVisible>
-                                    <MultiBinding Converter="{x:Static avconv:BoolConverters.And}">
-                                        <Binding Path="!HasThumbnail" ElementName="GalleryThumbnail"/>
-                                        <Binding Path="!HasNoPreview"/>
-                                    </MultiBinding>
-                                </Border.IsVisible>
-                            </Border>
-							<!-- Main image — fills entire thumbnail box -->
+						<Grid MinHeight="80" Background="{Binding #GalleryThumbnail.ActivePlaceholderBrush}">
+							<!-- Main image — exposes ActivePlaceholderBrush only until decoded -->
 							<controls:AsyncThumbnailImage x:Name="GalleryThumbnail" Width="{Binding $self.(controls:SmartWaterfallPanel.ItemWidth)}"
-									Height="{Binding $parent[Window].DataContext.GridThumbnailHeight}"
+									Height="{DynamicResource ThumbGridHeight}"
 									ThumbnailData="{Binding ThumbnailData}"
-									Stretch="{Binding $parent[Window].DataContext.ThumbnailImageStretch}"/>
+									PlaceholderBrush="{Binding PlaceholderColor, Converter={StaticResource HexToBrush}}"
+									ShowPlaceholder="{Binding !HasNoPreview}"
+									Stretch="{DynamicResource ThumbImageStretch}"/>
 							<Border VerticalAlignment="Center" HorizontalAlignment="Center" Padding="8,4" CornerRadius="5"
 									Background="#BE18181C" IsHitTestVisible="False"
 									IsVisible="{Binding AvailabilityMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
@@ -110,13 +103,9 @@
 								</StackPanel>
 							</Border>
 							<!-- Music files without embedded artwork retain the card layout and show a clear in-place placeholder. -->
-							<Panel IsHitTestVisible="False">
-								<Panel.IsVisible>
-									<MultiBinding Converter="{x:Static avconv:BoolConverters.And}">
-										<Binding Path="ShowMusicPlaceholder"/>
-										<Binding Path="IsSourceAvailable"/>
-									</MultiBinding>
-								</Panel.IsVisible>
+							<Panel IsVisible="{Binding ShowMusicOverlay}"
+									Background="{DynamicResource ThumbCardFallbackBrush}"
+									IsHitTestVisible="False">
 								<Border Width="48" Height="48"
 										Background="#80000000"
 										CornerRadius="24"
@@ -130,16 +119,13 @@
 											VerticalAlignment="Center"/>
 								</Border>
 							</Panel>
-							<Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="6" Padding="5,2"
-									Background="#A0000000" CornerRadius="4" IsHitTestVisible="False">
-								<Border.IsVisible>
-									<MultiBinding Converter="{x:Static avconv:BoolConverters.And}">
-										<Binding Path="HasPersonalRating"/>
-										<Binding Path="$parent[Window].DataContext.ShowThumbnailRating"/>
-									</MultiBinding>
-								</Border.IsVisible>
-								<TextBlock Text="{Binding PersonalRatingBadge}" Foreground="#FFF0C0" FontSize="11"/>
-							</Border>
+							<Panel IsVisible="{DynamicResource ThumbShowRating}" IsHitTestVisible="False">
+								<Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="6" Padding="5,2"
+										Background="#A0000000" CornerRadius="4" IsHitTestVisible="False"
+										IsVisible="{Binding HasPersonalRating}">
+									<TextBlock Text="{Binding PersonalRatingBadge}" Foreground="#FFF0C0" FontSize="11"/>
+								</Border>
+							</Panel>
 							<!-- Media-type badges keep artwork thumbnails distinguishable from images. -->
 							<Border IsVisible="{Binding IsVideo}"
 									Width="24" Height="24" Margin="6"
@@ -164,31 +150,25 @@
 							<!-- Text overlay floating at bottom — does NOT affect image dimensions -->
 							<Border VerticalAlignment="Bottom"
 									Background="#AA000000" Padding="4,2"
-									IsVisible="{Binding $parent[Window].DataContext.ShowAnyThumbnailText}">
+									IsVisible="{DynamicResource ThumbShowAnyText}">
 								<StackPanel>
 									<TextBlock Text="{Binding FileName}"
-											IsVisible="{Binding $parent[Window].DataContext.ShowFileName}"
+											IsVisible="{DynamicResource ThumbShowFileName}"
 											FontSize="11" TextTrimming="CharacterEllipsis"
 											Foreground="White" HorizontalAlignment="Center"
-											MaxWidth="{Binding $parent[Window].DataContext.ThumbnailBaseWidth}"/>
+											MaxWidth="{DynamicResource ThumbBaseWidth}"/>
 									<TextBlock Text="{Binding StatusText}"
-											IsVisible="{Binding $parent[Window].DataContext.ShowTags}"
+											IsVisible="{DynamicResource ThumbShowTags}"
 											FontSize="10" Foreground="#CCCCCC"
 											HorizontalAlignment="Center"/>
 									<TextBlock Text="{Binding OrientationText}"
-											IsVisible="{Binding $parent[Window].DataContext.ShowOrientation}"
+											IsVisible="{DynamicResource ThumbShowOrientation}"
 											FontSize="10" Foreground="#CCCCCC"
 											HorizontalAlignment="Center"/>
 								</StackPanel>
 							</Border>
 							<!-- Video play control stays prominent without competing with the type badge. -->
-							<Panel IsHitTestVisible="False">
-								<Panel.IsVisible>
-									<MultiBinding Converter="{x:Static avconv:BoolConverters.And}">
-										<Binding Path="IsVideo"/>
-										<Binding Path="IsSourceAvailable"/>
-									</MultiBinding>
-								</Panel.IsVisible>
+							<Panel IsVisible="{Binding ShowVideoPlayOverlay}" IsHitTestVisible="False">
 								<Border Width="48" Height="48"
 										Background="#80000000"
 										CornerRadius="24"
@@ -206,7 +186,7 @@
 					</Border>
 					<!-- Selection highlight overlay -->
 					<Border BorderBrush="#FF3D7FFF" BorderThickness="4"
-							CornerRadius="{Binding $parent[Window].DataContext.ThumbnailSelectionCornerRadius}"
+							CornerRadius="{DynamicResource ThumbSelectionCornerRadius}"
 							IsVisible="{Binding IsSelected}"
 							IsHitTestVisible="False"/>
 				</Grid>
@@ -870,10 +850,11 @@
 				</Border>
 
                 <controls:ThumbnailItemsControl x:Name="ItemsImages" Grid.Row="2" ItemsSource="{Binding Images}"
-                              ItemTemplate="{StaticResource ThumbnailItemTemplate}">
+                              ItemTemplate="{StaticResource ThumbnailItemTemplate}"
+                              RenderOptions.BitmapInterpolationMode="HighQuality">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
-                        <controls:VirtualizingWaterfallPanel IsPaged="True" ViewportBuffer="800"
+                        <controls:VirtualizingWaterfallPanel IsPaged="True" ViewportBuffer="{DynamicResource ThumbViewportBuffer}"
                             Mode="{Binding $parent[Window].DataContext.WaterfallMode}"
                             ColumnWidth="{Binding $parent[Window].DataContext.ThumbnailBaseWidth}"
                             GridThumbnailHeight="{Binding $parent[Window].DataContext.GridThumbnailHeight}"
@@ -885,12 +866,13 @@
                 <controls:ThumbnailItemsControl x:Name="ContinuousItemsImages" Grid.Row="2"
                               ItemsSource="{Binding ContinuousImageItemSource}"
                               ItemTemplate="{StaticResource ThumbnailItemTemplate}"
+                              RenderOptions.BitmapInterpolationMode="HighQuality"
                               IsVisible="False">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
                             <controls:VirtualizingWaterfallPanel
                                 GeometryIndex="{Binding $parent[Window].DataContext.ContinuousDisplayGeometryIndex}"
-                                ViewportBuffer="800"/>
+                                ViewportBuffer="{DynamicResource ThumbViewportBuffer}"/>
                         </ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
                 </controls:ThumbnailItemsControl>
