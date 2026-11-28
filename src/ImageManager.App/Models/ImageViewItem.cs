@@ -1,3 +1,4 @@
+using System.Text;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ImageManager.Common.Constants;
 
@@ -7,6 +8,10 @@ public enum MediaAvailability { Unknown, Available, Missing, Unreadable }
 
 public partial class ImageViewItem : ObservableObject
 {
+    internal const int CardTagPreviewMaxCount = 5;
+    internal const int CardTagPreviewMaxLength = 36;
+    internal const int CardFileNameMaxLength = 64;
+
     public long? MediaId { get; set; }
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsMissing))]
@@ -14,9 +19,11 @@ public partial class ImageViewItem : ObservableObject
     [NotifyPropertyChangedFor(nameof(ShowMusicOverlay))]
     [NotifyPropertyChangedFor(nameof(ShowVideoPlayOverlay))]
     [NotifyPropertyChangedFor(nameof(StatusText))]
+    [NotifyPropertyChangedFor(nameof(CardStatusText))]
     private MediaAvailability _availability;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(StatusText))]
+    [NotifyPropertyChangedFor(nameof(CardStatusText))]
     private string _availabilityMessage = string.Empty;
     public bool IsMissing => Availability == MediaAvailability.Missing;
     public bool IsSourceAvailable => Availability is MediaAvailability.Unknown or MediaAvailability.Available;
@@ -109,6 +116,26 @@ public partial class ImageViewItem : ObservableObject
     private string? _tagSummaryCache;
     private List<string>? _tagSummarySource;
     private int _tagSummaryCount = -1;
+    private string? _cardTagSummaryCache;
+    private List<string>? _cardTagSummarySource;
+    private int _cardTagSummaryCount = -1;
+    private string? _cardFileNameCache;
+    private string? _cardFileNameSource;
+
+    public string CardFileName
+    {
+        get
+        {
+            var name = FileName;
+            if (name.Length <= CardFileNameMaxLength)
+                return name;
+            if (_cardFileNameCache is not null && string.Equals(_cardFileNameSource, name, StringComparison.Ordinal))
+                return _cardFileNameCache;
+            _cardFileNameSource = name;
+            _cardFileNameCache = string.Concat(name.AsSpan(0, CardFileNameMaxLength), "…");
+            return _cardFileNameCache;
+        }
+    }
 
     public string TagSummary
     {
@@ -126,8 +153,77 @@ public partial class ImageViewItem : ObservableObject
         }
     }
 
+    /// <summary>
+    /// Compact tag preview for gallery cards so HarfBuzz/Skia never shapes 60+ tags
+    /// (300–900+ chars) inside a narrow thumbnail overlay.
+    /// </summary>
+    public string CardTagSummary
+    {
+        get
+        {
+            var tags = Tags;
+            if (tags is not { Count: > 0 })
+                return "(无 Tag)";
+            if (_cardTagSummaryCache is not null && ReferenceEquals(_cardTagSummarySource, tags) && _cardTagSummaryCount == tags.Count)
+                return _cardTagSummaryCache;
+            _cardTagSummarySource = tags;
+            _cardTagSummaryCount = tags.Count;
+            _cardTagSummaryCache = FormatCardTagPreview(tags);
+            return _cardTagSummaryCache;
+        }
+    }
+
+    internal static string FormatCardTagPreview(IReadOnlyList<string>? tags)
+    {
+        if (tags is not { Count: > 0 })
+            return "(无 Tag)";
+
+        var limit = Math.Min(tags.Count, CardTagPreviewMaxCount);
+        var sb = new StringBuilder(CardTagPreviewMaxLength + 2);
+        var truncated = tags.Count > limit;
+        for (int i = 0; i < limit; i++)
+        {
+            var tag = tags[i];
+            if (string.IsNullOrEmpty(tag))
+                continue;
+
+            if (sb.Length == 0)
+            {
+                if (tag.Length > CardTagPreviewMaxLength)
+                {
+                    sb.Append(tag.AsSpan(0, CardTagPreviewMaxLength));
+                    truncated = true;
+                    break;
+                }
+                sb.Append(tag);
+                continue;
+            }
+
+            if (sb.Length + 2 + tag.Length > CardTagPreviewMaxLength)
+            {
+                truncated = true;
+                break;
+            }
+
+            sb.Append(", ").Append(tag);
+        }
+
+        if (sb.Length == 0)
+            return "(无 Tag)";
+        if (truncated)
+            sb.Append('…');
+        return sb.ToString();
+    }
+
     public string StatusText => Availability is MediaAvailability.Missing or MediaAvailability.Unreadable
         ? AvailabilityMessage : IsLoading ? "加载中..." : TagSummary;
+
+    /// <summary>
+    /// Card overlay status line: intentionally independent of IsLoading so thumbnail arrival
+    /// never triggers a second HarfBuzz reshape + card relayout pass.
+    /// </summary>
+    public string CardStatusText => Availability is MediaAvailability.Missing or MediaAvailability.Unreadable
+        ? AvailabilityMessage : CardTagSummary;
 
     /// <summary>
     /// Targeted notification for thumbnail load/reset transitions so scrolling does not
@@ -147,9 +243,25 @@ public partial class ImageViewItem : ObservableObject
         }
     }
 
+    /// <summary>
+    /// Targeted notification after asynchronous tag hydration so cards only re-evaluate
+    /// tag/status bindings instead of broadcasting all 11 invariant properties.
+    /// </summary>
+    public void NotifyTagsChanged()
+    {
+        _tagSummaryCache = null;
+        _cardTagSummaryCache = null;
+        OnPropertyChanged(nameof(TagSummary));
+        OnPropertyChanged(nameof(StatusText));
+        OnPropertyChanged(nameof(CardTagSummary));
+        OnPropertyChanged(nameof(CardStatusText));
+    }
+
     public void NotifyAll()
     {
         _tagSummaryCache = null;
+        _cardTagSummaryCache = null;
+        _cardFileNameCache = null;
         // [ObservableProperty] fields fire their own PropertyChanged automatically.
         // Only manually notify computed properties that lack a source-generated setter.
         OnPropertyChanged(nameof(IsNotLoaded));
@@ -161,8 +273,11 @@ public partial class ImageViewItem : ObservableObject
         OnPropertyChanged(nameof(ShowMusicOverlay));
         OnPropertyChanged(nameof(ShowVideoPlayOverlay));
         OnPropertyChanged(nameof(ShowStandardContextMenuItems));
+        OnPropertyChanged(nameof(CardFileName));
         OnPropertyChanged(nameof(TagSummary));
         OnPropertyChanged(nameof(StatusText));
+        OnPropertyChanged(nameof(CardTagSummary));
+        OnPropertyChanged(nameof(CardStatusText));
     }
 
     partial void OnHasNoPreviewChanged(bool value)

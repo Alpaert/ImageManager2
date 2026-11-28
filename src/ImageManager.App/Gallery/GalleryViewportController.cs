@@ -491,7 +491,11 @@ internal sealed class GalleryViewportController
         if (vm.DisplayMode == ImageDisplayMode.Paged)
             UpdatePagedViewport(forceRefresh: false);
         else if (vm.DisplayMode == ImageDisplayMode.Continuous && _continuousWaterfallPanel is { } panel)
-            vm.UpdateContinuousDisplayViewport(panel.CurrentVisibleRange, panel.CurrentRetainedRange, panel.CurrentScrollDirection);
+            vm.UpdateContinuousDisplayViewport(
+                panel.CurrentVisibleRange,
+                panel.CurrentRetainedRange,
+                panel.CurrentScrollDirection,
+                resumeFromScrollIdle: true);
     }
 
     private void AttachContinuousWaterfallPanelWhenAvailable()

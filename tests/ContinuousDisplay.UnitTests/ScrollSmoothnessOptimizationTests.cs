@@ -232,6 +232,111 @@ public sealed class ScrollSmoothnessOptimizationTests
         Assert.Equal("2girls, solo, blue_archive, smile", item.TagSummary);
     }
 
+    [Fact]
+    public void ImageViewItem_CardTagSummary_CapsTagsAndLengthWithoutAffectingFullTagSummary()
+    {
+        var sixtyChineseTags = Enumerable.Range(1, 60).Select(i => $"中文标签{i}").ToList();
+        var item = new ImageViewItem
+        {
+            FilePath = @"C:\gallery\illust.png",
+            FileName = "illust.png",
+            Tags = sixtyChineseTags
+        };
+
+        var cardPreview1 = item.CardTagSummary;
+        var cardPreview2 = item.CardTagSummary;
+        Assert.Same(cardPreview1, cardPreview2);
+        Assert.EndsWith("…", cardPreview1);
+        Assert.True(cardPreview1.Length <= ImageViewItem.CardTagPreviewMaxLength + 1);
+        Assert.StartsWith("中文标签1, 中文标签2", cardPreview1);
+
+        // Full TagSummary remains intact for detail views and search consumers.
+        Assert.Contains("中文标签60", item.TagSummary);
+
+        // Single tag exceeding max length truncates cleanly instead of returning empty.
+        var giantSingle = ImageViewItem.FormatCardTagPreview([new string('a', 80)]);
+        Assert.Equal(ImageViewItem.CardTagPreviewMaxLength + 1, giantSingle.Length);
+        Assert.EndsWith("…", giantSingle);
+
+        // Small tag list fits without ellipsis.
+        Assert.Equal("1girl, solo", ImageViewItem.FormatCardTagPreview(["1girl", "solo"]));
+        Assert.Equal("(无 Tag)", ImageViewItem.FormatCardTagPreview([]));
+    }
+
+    [Fact]
+    public void ImageViewItem_CardStatusText_DoesNotFlipOnLoadingTransitionAndReactsToAvailability()
+    {
+        var item = new ImageViewItem
+        {
+            FilePath = @"C:\gallery\sample.png",
+            FileName = "sample.png",
+            Tags = ["多名女孩", "微笑"],
+            IsLoading = true
+        };
+
+        // Loading state does not override card status text with "加载中...", avoiding a second reshape.
+        Assert.Equal("加载中...", item.StatusText);
+        Assert.Equal("多名女孩, 微笑", item.CardStatusText);
+
+        var changed = new List<string>();
+        item.PropertyChanged += (_, e) => { if (e.PropertyName is not null) changed.Add(e.PropertyName); };
+
+        item.IsLoading = false;
+        item.NotifyThumbnailStateChanged(dimensionsChanged: false, loadingChanged: true);
+        Assert.DoesNotContain(nameof(ImageViewItem.CardStatusText), changed);
+
+        item.AvailabilityMessage = "文件不存在";
+        item.Availability = MediaAvailability.Missing;
+        Assert.Equal("文件不存在", item.CardStatusText);
+        Assert.Contains(nameof(ImageViewItem.CardStatusText), changed);
+    }
+
+    [Fact]
+    public void ImageViewItem_CardFileName_TruncatesVeryLongNamesWhileKeepingOriginalFileName()
+    {
+        var shortItem = new ImageViewItem { FileName = "12345_p0.jpg" };
+        Assert.Same(shortItem.FileName, shortItem.CardFileName);
+
+        var longName = new string('x', 120) + ".png";
+        var longItem = new ImageViewItem { FileName = longName };
+        var card1 = longItem.CardFileName;
+        var card2 = longItem.CardFileName;
+        Assert.Same(card1, card2);
+        Assert.Equal(ImageViewItem.CardFileNameMaxLength + 1, card1.Length);
+        Assert.EndsWith("…", card1);
+        Assert.Equal(longName, longItem.FileName);
+    }
+
+    [Fact]
+    public void ImageViewItem_NotifyTagsChanged_OnlyNotifiesTagProperties()
+    {
+        var item = new ImageViewItem
+        {
+            FilePath = @"C:\gallery\sample.png",
+            FileName = "sample.png",
+            Tags = ["旧标签"]
+        };
+
+        _ = item.TagSummary;
+        _ = item.CardTagSummary;
+
+        var changed = new List<string>();
+        item.PropertyChanged += (_, e) => { if (e.PropertyName is not null) changed.Add(e.PropertyName); };
+
+        item.Tags = ["新标签1", "新标签2"];
+        item.NotifyTagsChanged();
+
+        Assert.Equal("新标签1, 新标签2", item.CardTagSummary);
+        Assert.Contains(nameof(ImageViewItem.TagSummary), changed);
+        Assert.Contains(nameof(ImageViewItem.StatusText), changed);
+        Assert.Contains(nameof(ImageViewItem.CardTagSummary), changed);
+        Assert.Contains(nameof(ImageViewItem.CardStatusText), changed);
+        Assert.DoesNotContain(nameof(ImageViewItem.IsVideo), changed);
+        Assert.DoesNotContain(nameof(ImageViewItem.IsMusic), changed);
+        Assert.DoesNotContain(nameof(ImageViewItem.OrientationText), changed);
+        Assert.DoesNotContain(nameof(ImageViewItem.IsNotLoaded), changed);
+    }
+
     private sealed class SteppingDispatcher : IDispatcher
     {
         private readonly ConcurrentQueue<Action> _callbacks = new();

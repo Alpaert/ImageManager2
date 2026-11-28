@@ -538,7 +538,7 @@ public sealed class ImageTagCatalogCoordinator
                 if (loadedPaths.Contains(item.FilePath))
                 {
                     item.Tags = GetTagsForFile(item.FilePath);
-                    item.NotifyAll();
+                    item.NotifyTagsChanged();
                 }
             }
         });

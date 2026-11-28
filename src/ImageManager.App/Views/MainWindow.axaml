@@ -96,10 +96,12 @@
 									Stretch="{DynamicResource ThumbImageStretch}"/>
 							<Border VerticalAlignment="Center" HorizontalAlignment="Center" Padding="8,4" CornerRadius="5"
 									Background="#BE18181C" IsHitTestVisible="False"
+									TextOptions.TextRenderingMode="Antialias"
+									TextOptions.BaselinePixelAlignment="Aligned"
 									IsVisible="{Binding AvailabilityMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
 								<StackPanel Spacing="2">
-									<TextBlock Text="{Binding AvailabilityMessage}" Foreground="White" FontSize="11" HorizontalAlignment="Center"/>
-									<TextBlock Text="{Binding FileName}" Foreground="White" FontSize="10" TextTrimming="CharacterEllipsis"/>
+									<TextBlock Text="{Binding AvailabilityMessage}" FontFamily="Microsoft YaHei UI, Segoe UI" Foreground="White" FontSize="11" HorizontalAlignment="Center"/>
+									<TextBlock Text="{Binding CardFileName}" FontFamily="Microsoft YaHei UI, Segoe UI" Foreground="White" FontSize="10" TextTrimming="CharacterEllipsis" MaxLines="1"/>
 								</StackPanel>
 							</Border>
 							<!-- Music files without embedded artwork retain the card layout and show a clear in-place placeholder. -->
@@ -122,8 +124,10 @@
 							<Panel IsVisible="{DynamicResource ThumbShowRating}" IsHitTestVisible="False">
 								<Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="6" Padding="5,2"
 										Background="#A0000000" CornerRadius="4" IsHitTestVisible="False"
+										TextOptions.TextRenderingMode="Antialias"
+										TextOptions.BaselinePixelAlignment="Aligned"
 										IsVisible="{Binding HasPersonalRating}">
-									<TextBlock Text="{Binding PersonalRatingBadge}" Foreground="#FFF0C0" FontSize="11"/>
+									<TextBlock Text="{Binding PersonalRatingBadge}" FontFamily="Microsoft YaHei UI, Segoe UI" Foreground="#FFF0C0" FontSize="11" MaxLines="1"/>
 								</Border>
 							</Panel>
 							<!-- Media-type badges keep artwork thumbnails distinguishable from images. -->
@@ -147,24 +151,30 @@
 										Data="M10 4v10.55A4 4 0 1 0 12 18V8l8-2v8.55A4 4 0 1 0 22 18V3z"
 										Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"/>
 							</Border>
-							<!-- Text overlay floating at bottom — does NOT affect image dimensions -->
+							<!-- Text overlay floating at bottom — unified CJK/Latin font, single-line clipped, pixel-aligned grayscale AA -->
 							<Border VerticalAlignment="Bottom"
 									Background="#AA000000" Padding="4,2"
+									TextOptions.TextRenderingMode="Antialias"
+									TextOptions.BaselinePixelAlignment="Aligned"
 									IsVisible="{DynamicResource ThumbShowAnyText}">
 								<StackPanel>
-									<TextBlock Text="{Binding FileName}"
+									<TextBlock Text="{Binding CardFileName}"
 											IsVisible="{DynamicResource ThumbShowFileName}"
+											FontFamily="Microsoft YaHei UI, Segoe UI"
 											FontSize="11" TextTrimming="CharacterEllipsis"
-											Foreground="White" HorizontalAlignment="Center"
-											MaxWidth="{DynamicResource ThumbBaseWidth}"/>
-									<TextBlock Text="{Binding StatusText}"
+											MaxLines="1" TextWrapping="NoWrap"
+											Foreground="White" TextAlignment="Center"/>
+									<TextBlock Text="{Binding CardStatusText}"
 											IsVisible="{DynamicResource ThumbShowTags}"
-											FontSize="10" Foreground="#CCCCCC"
-											HorizontalAlignment="Center"/>
+											FontFamily="Microsoft YaHei UI, Segoe UI"
+											FontSize="10" TextTrimming="CharacterEllipsis"
+											MaxLines="1" TextWrapping="NoWrap"
+											Foreground="#CCCCCC" TextAlignment="Center"/>
 									<TextBlock Text="{Binding OrientationText}"
 											IsVisible="{DynamicResource ThumbShowOrientation}"
-											FontSize="10" Foreground="#CCCCCC"
-											HorizontalAlignment="Center"/>
+											FontFamily="Microsoft YaHei UI, Segoe UI"
+											FontSize="10" MaxLines="1" TextWrapping="NoWrap"
+											Foreground="#CCCCCC" TextAlignment="Center"/>
 								</StackPanel>
 							</Border>
 							<!-- Video play control stays prominent without competing with the type badge. -->

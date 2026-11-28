@@ -62,7 +62,8 @@ public partial class MainWindowViewModel
     public void UpdateContinuousDisplayViewport(
         ImageDisplayRange visibleRange,
         ImageDisplayRange retainedRange,
-        ContinuousScrollDirection scrollDirection = ContinuousScrollDirection.None)
+        ContinuousScrollDirection scrollDirection = ContinuousScrollDirection.None,
+        bool resumeFromScrollIdle = false)
     {
         var source = ContinuousImageItemSource;
         if (DisplayMode != ImageDisplayMode.Continuous || source is null)
@@ -75,7 +76,7 @@ public partial class MainWindowViewModel
         }
 
         var prefetchRange = GetContinuousPrefetchRange(visibleRange, scrollDirection, source.Count);
-        if (_continuousViewportThumbnailCts is not null && _continuousVisibleRange == visibleRange &&
+        if (!resumeFromScrollIdle && _continuousViewportThumbnailCts is not null && _continuousVisibleRange == visibleRange &&
             _continuousRetainedRange == retainedRange && _continuousPrefetchRange == prefetchRange &&
             _continuousPrefetchDirection == scrollDirection)
             return;
@@ -138,9 +139,12 @@ public partial class MainWindowViewModel
             prefetch = prefetch.Reverse().ToArray();
 
         _pageManager.UpdateContinuousThumbnailWindow(visible, retained, prefetch, cancellationToken, forceRefresh);
-        _ = HydratePersonalRatingsAsync(visible.Concat(prefetch).Distinct().ToArray(), cancellationToken);
-        if (ShowTags && visible.Count > 0)
-            _ = TagCatalog.PreloadTagsForFilesAsync(visible.Select(item => item.FilePath).ToList(), cancellationToken);
+        if (!_pageManager.IsScrollActive)
+        {
+            _ = HydratePersonalRatingsAsync(visible.Concat(prefetch).Distinct().ToArray(), cancellationToken);
+            if (ShowTags && visible.Count > 0)
+                _ = TagCatalog.PreloadTagsForFilesAsync(visible.Select(item => item.FilePath).ToList(), cancellationToken);
+        }
     }
 
     /// <summary>
