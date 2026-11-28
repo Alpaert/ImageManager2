@@ -95,7 +95,7 @@ internal sealed class SettingsDialogCoordinator
         }
     }
 
-    public async Task ShowMainSizeSettingsAsync()
+    public async Task ShowMainSizeSettingsAsync(Window? owner = null)
     {
         var vm = _getVm();
         var sizeVm = new SizeSettingViewModel(
@@ -108,10 +108,10 @@ internal sealed class SettingsDialogCoordinator
                 vm.AppSettings.StartupHeight = h;
                 _ = vm.SaveSettingsAsync();
             });
-        await new SizeSettingWindow { DataContext = sizeVm }.ShowDialog(_owner);
+        await new SizeSettingWindow { DataContext = sizeVm }.ShowDialog(owner ?? _owner);
     }
 
-    public async Task ShowPreviewSizeSettingsAsync()
+    public async Task ShowPreviewSizeSettingsAsync(Window? owner = null)
     {
         var vm = _getVm();
         var sizeVm = new SizeSettingViewModel(
@@ -124,7 +124,7 @@ internal sealed class SettingsDialogCoordinator
                 vm.AppSettings.PreviewHeight = h;
                 _ = vm.SaveSettingsAsync();
             });
-        await new SizeSettingWindow { DataContext = sizeVm }.ShowDialog(_owner);
+        await new SizeSettingWindow { DataContext = sizeVm }.ShowDialog(owner ?? _owner);
     }
 
     public void ShowAiRecommend()
@@ -133,16 +133,10 @@ internal sealed class SettingsDialogCoordinator
         win.Show(_owner);
     }
 
-    public async Task ShowVectorIndexSettingsAsync()
+    public async Task ShowVectorIndexSettingsAsync(Window? owner = null)
     {
         var window = new VectorIndexWindow { DataContext = _getVm().AiWorkspace.CreateVectorIndexViewModel() };
-        await window.ShowDialog(_owner);
-    }
-
-    public async Task ShowWallpaperSettingsAsync()
-    {
-        var vm = new WallpaperSettingViewModel(_getVm().AppSettings, ApplyWallpaper);
-        await new WallpaperSettingWindow { DataContext = vm }.ShowDialog(_owner);
+        await window.ShowDialog(owner ?? _owner);
     }
 
     public void ApplyWallpaper()
@@ -192,11 +186,11 @@ internal sealed class SettingsDialogCoordinator
         _ = vm.SaveSettingsAsync();
     }
 
-    public async Task ShowArchivedFoldersAsync()
+    public async Task ShowArchivedFoldersAsync(Window? owner = null)
     {
         var vm = _getVm();
         var window = new ArchivedFoldersWindow { DataContext = new ArchivedFoldersViewModel(vm.FolderRepository) };
-        await window.ShowDialog(_owner);
+        await window.ShowDialog(owner ?? _owner);
         await vm.RefreshFolderTreeAsync();
     }
 
@@ -264,33 +258,38 @@ internal sealed class SettingsDialogCoordinator
         _ = vm.SaveSettingsAsync();
     }
 
-    public async Task ShowAppearanceSettingsAsync()
+    public async Task ShowSettingsCenterAsync(SettingsCenterSection initialSection = SettingsCenterSection.Appearance)
     {
         var vm = _getVm();
+        SettingsCenterWindow? win = null;
+
         var appearanceVm = new AppearanceSettingViewModel(
             vm.AppSettings.ThemeVariant,
             vm.DisplayMode,
             (theme, displayMode) =>
             {
-                vm.AppSettings.ThemeVariant = theme;
-                App.ApplyColors(!string.Equals(theme, "Light", StringComparison.OrdinalIgnoreCase));
-                _ = ApplyAppearanceDisplayModeAsync(displayMode);
+                bool themeChanged = !string.Equals(vm.AppSettings.ThemeVariant, theme, StringComparison.OrdinalIgnoreCase);
+                bool modeChanged = vm.DisplayMode != displayMode;
+                if (themeChanged)
+                {
+                    vm.AppSettings.ThemeVariant = theme;
+                    App.ApplyColors(!string.Equals(theme, "Light", StringComparison.OrdinalIgnoreCase));
+                }
+                if (modeChanged)
+                    _ = ApplyAppearanceDisplayModeAsync(displayMode);
+                else if (themeChanged)
+                    _ = vm.SaveSettingsAsync();
             });
-        await new AppearanceSettingWindow { DataContext = appearanceVm }.ShowDialog(_owner);
-    }
 
-    private async Task ApplyAppearanceDisplayModeAsync(ImageDisplayMode displayMode)
-    {
-        var vm = _getVm();
-        await vm.TrySetDisplayModeAsync(displayMode);
-        vm.AppSettings.ImageDisplayMode = vm.DisplayMode.ToString();
-        await vm.SaveSettingsAsync();
-    }
+        var wallpaperVm = new WallpaperSettingViewModel(vm.AppSettings, ApplyWallpaper);
 
-    public async Task ShowSearchSettingsAsync()
-    {
-        var vm = _getVm();
-        var viewModel = new SearchSettingViewModel(
+        var thumbVm = new ThumbnailSettingViewModel(vm.AppSettings, () =>
+        {
+            _ = vm.ApplyThumbnailSettingsAsync();
+            _ = vm.ClearThumbnailCacheAsync();
+        });
+
+        var searchVm = new SearchSettingViewModel(
             vm.AppSettings.PerceptualSearchResultMode,
             vm.AppSettings.SimilaritySearchResultLimit,
             async (mode, resultLimit) =>
@@ -300,26 +299,9 @@ internal sealed class SettingsDialogCoordinator
                 await vm.SaveSettingsAsync();
                 await vm.RefreshRegionSearchSettingsAsync();
             });
-        await new SearchSettingWindow { DataContext = viewModel }.ShowDialog(_owner);
-    }
 
-    public async Task ShowThumbnailSettingsAsync()
-    {
-        var vm = _getVm();
-        var thumbVm = new ThumbnailSettingViewModel(vm.AppSettings, () =>
-        {
-            _ = vm.ApplyThumbnailSettingsAsync();
-            _ = vm.ClearThumbnailCacheAsync();
-        });
-        await new ThumbnailSettingWindow { DataContext = thumbVm }.ShowDialog(_owner);
-    }
-
-    public async Task ShowMemorySettingsAsync()
-    {
-        var vm = _getVm();
-        MemorySettingWindow? win = null;
-        MemorySettingViewModel? memVm = null;
-        memVm = new MemorySettingViewModel(
+        MemorySettingViewModel? aiStorageVm = null;
+        aiStorageVm = new MemorySettingViewModel(
             App.GetConfiguredCacheDirectory(),
             vm.AppSettings.DeepSeekApiKey,
             vm.AppSettings.TagMode,
@@ -333,28 +315,22 @@ internal sealed class SettingsDialogCoordinator
             EstimateDirectoryUsage,
             async pathChanged =>
             {
-                if (memVm == null) return false;
+                if (aiStorageVm == null) return false;
                 try
                 {
-                    var selectedCachePath = memVm.CachePath;
+                    var selectedCachePath = aiStorageVm.CachePath;
                     var s = vm.AppSettings;
-                    s.DeepSeekApiKey = memVm.DeepSeekApiKey;
-                    s.TagMode = memVm.TagMode;
-                    s.EnsembleMaxTagsPerImage = memVm.EnsembleMaxTags;
-                    s.EnsemblePixaiMinConfidence = memVm.PixaiMinConfidence;
-                    s.ArtistMatchThreshold = memVm.ArtistMatchThreshold;
-                    s.EnableCharacterRecognition = memVm.EnableCharacterRecognition;
-                    s.CharacterMatchThreshold = memVm.CharacterMatchThreshold;
-                    s.CharacterMaxMatchesPerImage = Math.Clamp(memVm.CharacterMaxMatches, 1, 5);
-                    s.SingleModelMinConfidence = memVm.SingleModelMinConfidence;
-                    s.EnableKaloscopeAutoTagIntegration = memVm.EnableKaloscopeAutoTagIntegration;
-                    s.KaloscopeArtistSimilarityThreshold = memVm.KaloscopeArtistSimilarityThreshold;
-                    s.KaloscopeArtistMarginThreshold = memVm.KaloscopeArtistMarginThreshold;
-                    s.KaloscopeEnableBuiltInFallback = memVm.KaloscopeEnableBuiltInFallback;
-                    s.KaloscopeBuiltInProbThreshold = memVm.KaloscopeBuiltInProbThreshold;
-                    s.KaloscopeBatchSize = memVm.KaloscopeBatchSize;
-                    s.KaloscopeGpuMemLimitMb = memVm.KaloscopeGpuMemLimitMb;
-                    s.KaloscopeAutoReleaseSessionOnIdle = memVm.KaloscopeAutoReleaseSessionOnIdle;
+                    // Only persist tagging/runtime/cache settings; artist & character thresholds
+                    // are exclusively owned by CustomLibraryManagerWindow to prevent stale overwrites.
+                    s.DeepSeekApiKey = aiStorageVm.DeepSeekApiKey;
+                    s.TagMode = aiStorageVm.TagMode;
+                    s.EnsembleMaxTagsPerImage = aiStorageVm.EnsembleMaxTags;
+                    s.EnsemblePixaiMinConfidence = aiStorageVm.PixaiMinConfidence;
+                    s.SingleModelMinConfidence = aiStorageVm.SingleModelMinConfidence;
+                    s.EnableKaloscopeAutoTagIntegration = aiStorageVm.EnableKaloscopeAutoTagIntegration;
+                    s.KaloscopeBatchSize = aiStorageVm.KaloscopeBatchSize;
+                    s.KaloscopeGpuMemLimitMb = aiStorageVm.KaloscopeGpuMemLimitMb;
+                    s.KaloscopeAutoReleaseSessionOnIdle = aiStorageVm.KaloscopeAutoReleaseSessionOnIdle;
                     await vm.SaveSettingsAsync();
 
                     if (pathChanged)
@@ -367,7 +343,7 @@ internal sealed class SettingsDialogCoordinator
                 }
                 catch (Exception ex)
                 {
-                    await ShowInfoDialogAsync($"无法保存缓存设置：{ex.Message}", win);
+                    await ShowInfoDialogAsync($"无法保存缓存与 AI 设置：{ex.Message}", win);
                     return false;
                 }
             },
@@ -380,8 +356,59 @@ internal sealed class SettingsDialogCoordinator
             vm.AppSettings.KaloscopeGpuMemLimitMb,
             vm.AppSettings.KaloscopeAutoReleaseSessionOnIdle);
 
-        win = new MemorySettingWindow { DataContext = memVm };
+        var shortcutVm = new ShortcutSettingViewModel(
+            vm.AppSettings.ShortcutBindings ?? new Dictionary<string, string>(),
+            async bindings =>
+            {
+                vm.AppSettings.ShortcutBindings = bindings;
+                await vm.SaveSettingsAsync();
+            });
+
+        var centerVm = new SettingsCenterViewModel(
+            appearanceVm,
+            wallpaperVm,
+            thumbVm,
+            searchVm,
+            aiStorageVm,
+            shortcutVm,
+            vm.AppSettings.StartupWidth,
+            vm.AppSettings.StartupHeight,
+            vm.AppSettings.PreviewWidth,
+            vm.AppSettings.PreviewHeight,
+            initialSection);
+
+        win = new SettingsCenterWindow
+        {
+            DataContext = centerVm,
+            AdjustMainSizeAsync = async owner =>
+            {
+                await ShowMainSizeSettingsAsync(owner);
+                centerVm.UpdateWindowSizeSummary(
+                    vm.AppSettings.StartupWidth, vm.AppSettings.StartupHeight,
+                    vm.AppSettings.PreviewWidth, vm.AppSettings.PreviewHeight);
+            },
+            AdjustPreviewSizeAsync = async owner =>
+            {
+                await ShowPreviewSizeSettingsAsync(owner);
+                centerVm.UpdateWindowSizeSummary(
+                    vm.AppSettings.StartupWidth, vm.AppSettings.StartupHeight,
+                    vm.AppSettings.PreviewWidth, vm.AppSettings.PreviewHeight);
+            },
+            OpenArtistLibraryAsync = owner => OpenCustomLibraryManagerAsync(LibraryBuildTarget.Artist, owner),
+            OpenCharacterLibraryAsync = owner => OpenCustomLibraryManagerAsync(LibraryBuildTarget.Character, owner),
+            OpenVectorIndexAsync = owner => ShowVectorIndexSettingsAsync(owner),
+            OpenArchivedFoldersAsync = owner => ShowArchivedFoldersAsync(owner)
+        };
+
         await win.ShowDialog(_owner);
+    }
+
+    private async Task ApplyAppearanceDisplayModeAsync(ImageDisplayMode displayMode)
+    {
+        var vm = _getVm();
+        await vm.TrySetDisplayModeAsync(displayMode);
+        vm.AppSettings.ImageDisplayMode = vm.DisplayMode.ToString();
+        await vm.SaveSettingsAsync();
     }
 
     private static long EstimateDirectoryUsage(string path)
@@ -406,20 +433,7 @@ internal sealed class SettingsDialogCoordinator
         }
     }
 
-    public async Task ShowShortcutSettingsAsync()
-    {
-        var vm = _getVm();
-        var shortcutVm = new ShortcutSettingViewModel(
-            vm.AppSettings.ShortcutBindings ?? new Dictionary<string, string>(),
-            async bindings =>
-            {
-                vm.AppSettings.ShortcutBindings = bindings;
-                await vm.SaveSettingsAsync();
-            });
-        await new ShortcutSettingWindow { DataContext = shortcutVm }.ShowDialog(_owner);
-    }
-
-    public async Task OpenCustomLibraryManagerAsync(LibraryBuildTarget initialTab)
+    public async Task OpenCustomLibraryManagerAsync(LibraryBuildTarget initialTab, Window? owner = null)
     {
         var mainVm = _getVm();
         var vm = mainVm.AiWorkspace.CreateCustomLibraryManagerViewModel(
@@ -432,7 +446,7 @@ internal sealed class SettingsDialogCoordinator
             mainVm.JumpToTagSearchAsync,
             () => mainVm.RefreshTagsAfterExternalWriteAsync(Array.Empty<string>()),
             initialTab);
-        await new CustomLibraryManagerWindow { DataContext = vm }.ShowDialog(_owner);
+        await new CustomLibraryManagerWindow { DataContext = vm }.ShowDialog(owner ?? _owner);
     }
 
     public async Task ShowTagManageAsync()

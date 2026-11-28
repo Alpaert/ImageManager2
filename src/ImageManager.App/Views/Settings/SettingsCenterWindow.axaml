@@ -1,0 +1,660 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:ImageManager.App.ViewModels"
+        xmlns:conv="using:ImageManager.App.Converters"
+        x:Class="ImageManager.App.Views.Settings.SettingsCenterWindow"
+        x:DataType="vm:SettingsCenterViewModel"
+        Title="设置中心"
+        Width="900" Height="660"
+        MinWidth="780" MinHeight="560"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource AppBgBrush}">
+
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="SettingsNavSelectedBg" Color="#FFFFFF"/>
+                    <SolidColorBrush x:Key="SettingsNavSelectedBorder" Color="#D4D4D8"/>
+                    <SolidColorBrush x:Key="SettingsNavIndicator" Color="#71717A"/>
+                    <SolidColorBrush x:Key="SettingsNoticeBg" Color="#F4F4F5"/>
+                    <SolidColorBrush x:Key="SettingsNoticeBorder" Color="#D4D4D8"/>
+                    <SolidColorBrush x:Key="SettingsBadgeBg" Color="#EAEAEF"/>
+                    <SolidColorBrush x:Key="SettingsBadgeFg" Color="#52525B"/>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="SettingsNavSelectedBg" Color="#32323C"/>
+                    <SolidColorBrush x:Key="SettingsNavSelectedBorder" Color="#474754"/>
+                    <SolidColorBrush x:Key="SettingsNavIndicator" Color="#A1A1AA"/>
+                    <SolidColorBrush x:Key="SettingsNoticeBg" Color="#23232C"/>
+                    <SolidColorBrush x:Key="SettingsNoticeBorder" Color="#3F3F4C"/>
+                    <SolidColorBrush x:Key="SettingsBadgeBg" Color="#32323C"/>
+                    <SolidColorBrush x:Key="SettingsBadgeFg" Color="#D4D4D8"/>
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+            <conv:ByteArrayToBitmapConverter x:Key="BytesToBitmap"/>
+        </ResourceDictionary>
+    </Window.Resources>
+
+    <Window.Styles>
+        <Style Selector="Button.settings-nav">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Foreground" Value="{DynamicResource AppFgBrush}"/>
+            <Setter Property="Padding" Value="10,9"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+            <Setter Property="FontSize" Value="13"/>
+        </Style>
+        <Style Selector="Button.settings-nav:pointerover">
+            <Setter Property="Background" Value="{DynamicResource HoverBgBrush}"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource AppFgBrush}"/>
+        </Style>
+        <Style Selector="Button.settings-nav.active">
+            <Setter Property="Background" Value="{DynamicResource SettingsNavSelectedBg}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource SettingsNavSelectedBorder}"/>
+            <Setter Property="Foreground" Value="{DynamicResource AppFgBrush}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style Selector="Button.settings-nav.active:pointerover">
+            <Setter Property="Background" Value="{DynamicResource SettingsNavSelectedBg}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource SettingsNavSelectedBorder}"/>
+            <Setter Property="Foreground" Value="{DynamicResource AppFgBrush}"/>
+        </Style>
+        <Style Selector="Border.settings-card">
+            <Setter Property="Padding" Value="16"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource CtrlBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+        </Style>
+        <Style Selector="TextBlock.section-heading">
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style Selector="TextBlock.field-label">
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Foreground" Value="{DynamicResource SecondaryFgBrush}"/>
+        </Style>
+        <Style Selector="TextBlock.field-hint">
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Foreground" Value="{DynamicResource MutedFgBrush}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+    </Window.Styles>
+
+    <Grid ColumnDefinitions="205,*">
+        <!-- Left navigation rail -->
+        <Border Grid.Column="0"
+                Background="{DynamicResource SidebarBgBrush}"
+                BorderBrush="{DynamicResource CtrlBorderBrush}"
+                BorderThickness="0,0,1,0"
+                Padding="12,16">
+            <DockPanel LastChildFill="True">
+                <StackPanel DockPanel.Dock="Top" Margin="6,0,6,14" Spacing="2">
+                    <TextBlock Text="设置" FontSize="17" FontWeight="SemiBold"/>
+                    <TextBlock Text="按功能分类管理偏好" Classes="field-hint"/>
+                </StackPanel>
+
+                <ItemsControl ItemsSource="{Binding Sections}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Spacing="4"/>
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:SettingsCenterNavItem">
+                            <Button Classes="settings-nav"
+                                    Classes.active="{Binding IsSelected}"
+                                    Click="NavSection_Click"
+                                    Tag="{Binding Section}">
+                                <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+                                    <Border Width="3" Height="15" CornerRadius="1.5"
+                                            Background="{DynamicResource SettingsNavIndicator}"
+                                            Opacity="{Binding IndicatorOpacity}"
+                                            VerticalAlignment="Center"/>
+                                    <TextBlock Text="{Binding Glyph}" FontFamily="Segoe MDL2 Assets"
+                                               FontSize="14" VerticalAlignment="Center"
+                                               Foreground="{DynamicResource AppFgBrush}"/>
+                                    <TextBlock Text="{Binding Title}" VerticalAlignment="Center"
+                                               Foreground="{DynamicResource AppFgBrush}"/>
+                                </StackPanel>
+                            </Button>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </DockPanel>
+        </Border>
+
+        <!-- Right content area -->
+        <Grid Grid.Column="1" RowDefinitions="Auto,*,Auto">
+            <!-- Section header -->
+            <Border Grid.Row="0" Padding="24,16,24,12"
+                    Background="{DynamicResource AppBgBrush}"
+                    BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="0,0,0,1">
+                <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Spacing="3">
+                        <TextBlock Text="{Binding CurrentSectionTitle}" FontSize="17" FontWeight="SemiBold"/>
+                        <TextBlock Text="{Binding CurrentSectionSubtitle}" Classes="field-label" TextWrapping="Wrap"/>
+                    </StackPanel>
+                    <Border Grid.Column="1" VerticalAlignment="Center"
+                            Padding="9,3" CornerRadius="10"
+                            Background="{DynamicResource SettingsBadgeBg}"
+                            BorderBrush="{DynamicResource SettingsNoticeBorder}" BorderThickness="1"
+                            IsVisible="{Binding HasUnsavedChanges}">
+                        <TextBlock Text="有未保存更改" FontSize="11"
+                                   Foreground="{DynamicResource SettingsBadgeFg}"/>
+                    </Border>
+                </Grid>
+            </Border>
+
+            <!-- Scrollable section pages: strictly clipped & horizontal scroll disabled so rounded borders never crop -->
+            <ScrollViewer x:Name="ContentScroller" Grid.Row="1"
+                          ClipToBounds="True"
+                          HorizontalScrollBarVisibility="Disabled"
+                          VerticalScrollBarVisibility="Auto">
+                <StackPanel Margin="24,16,24,28" Spacing="14">
+
+                    <!-- 1. 外观与主题 -->
+                    <StackPanel IsVisible="{Binding IsAppearanceSection}" Spacing="14">
+                        <Border Classes="settings-card">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="主题模式" Classes="section-heading"/>
+                                <StackPanel Orientation="Horizontal" Spacing="16">
+                                    <RadioButton Content="浅色模式" GroupName="ThemeVariant"
+                                                 IsChecked="{Binding IsLightTheme}"/>
+                                    <RadioButton Content="深色模式" GroupName="ThemeVariant"
+                                                 IsChecked="{Binding IsDarkTheme}"/>
+                                </StackPanel>
+                                <TextBlock Text="也可直接点击主界面左下角 ◐ 按钮快速切换深浅主题。" Classes="field-hint"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Classes="settings-card">
+                            <StackPanel Spacing="12">
+                                <TextBlock Text="背景壁纸" Classes="section-heading"/>
+                                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                                    <TextBox Text="{Binding Wallpaper.WallpaperPath}" IsReadOnly="True"
+                                             PlaceholderText="未设置壁纸"/>
+                                    <Button Grid.Column="1" Content="浏览…" Width="72" Click="BtnBrowseWallpaper_Click"/>
+                                    <Button Grid.Column="2" Content="清除壁纸" Width="82"
+                                            Command="{Binding Wallpaper.ClearWallpaperCommand}"/>
+                                </Grid>
+
+                                <Border Height="156" CornerRadius="6" ClipToBounds="True"
+                                        Background="{DynamicResource InputBgBrush}"
+                                        BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
+                                    <Grid>
+                                        <TextBlock Text="暂无壁纸预览" Classes="field-hint"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        <Image Source="{Binding Wallpaper.PreviewData, Converter={StaticResource BytesToBitmap}}"
+                                               Stretch="Uniform"
+                                               Opacity="{Binding Wallpaper.Opacity}"/>
+                                    </Grid>
+                                </Border>
+
+                                <Grid ColumnDefinitions="*,*" ColumnSpacing="14">
+                                    <StackPanel Grid.Column="0" Spacing="4">
+                                        <TextBlock Text="拉伸方式" Classes="field-label"/>
+                                        <ComboBox SelectedIndex="{Binding Wallpaper.StretchIndex}" HorizontalAlignment="Stretch">
+                                            <ComboBoxItem>适应</ComboBoxItem>
+                                            <ComboBoxItem>填充（保持比例）</ComboBoxItem>
+                                            <ComboBoxItem>拉伸填充</ComboBoxItem>
+                                            <ComboBoxItem>原始大小</ComboBoxItem>
+                                        </ComboBox>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Spacing="4">
+                                        <TextBlock Text="对齐方式" Classes="field-label"/>
+                                        <ComboBox SelectedIndex="{Binding Wallpaper.AlignmentIndex}" HorizontalAlignment="Stretch">
+                                            <ComboBoxItem>居中</ComboBoxItem>
+                                            <ComboBoxItem>左上</ComboBoxItem>
+                                            <ComboBoxItem>右上</ComboBoxItem>
+                                            <ComboBoxItem>左下</ComboBoxItem>
+                                            <ComboBoxItem>右下</ComboBoxItem>
+                                        </ComboBox>
+                                    </StackPanel>
+                                </Grid>
+
+                                <StackPanel Spacing="4">
+                                    <TextBlock Classes="field-label">
+                                        <Run Text="壁纸不透明度："/>
+                                        <Run Text="{Binding Wallpaper.OpacityText}"/>
+                                    </TextBlock>
+                                    <Slider Minimum="0.05" Maximum="1" Value="{Binding Wallpaper.Opacity}"
+                                            IsSnapToTickEnabled="True" TickFrequency="0.05"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- 2. 浏览与缩略图 -->
+                    <StackPanel IsVisible="{Binding IsGallerySection}" Spacing="14">
+                        <Border Classes="settings-card">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="浏览方式与分页" Classes="section-heading"/>
+                                <StackPanel Orientation="Horizontal" Spacing="20">
+                                    <RadioButton Content="分页显示" GroupName="GalleryDisplayMode"
+                                                 IsChecked="{Binding Appearance.IsPagedDisplayMode}"/>
+                                    <RadioButton Content="连续滚动" GroupName="GalleryDisplayMode"
+                                                 IsChecked="{Binding Appearance.IsContinuousDisplayMode}"/>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Spacing="8" IsEnabled="{Binding IsPagedMode}">
+                                    <TextBlock Text="每页图片数：" Classes="field-label" VerticalAlignment="Center"/>
+                                    <TextBox Text="{Binding Thumbnail.ImagesPerPageText}" Width="84"/>
+                                    <TextBlock Text="张（100 ~ 500，仅分页显示模式生效）" Classes="field-hint" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Classes="settings-card">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="排版布局" Classes="section-heading"/>
+                                <Grid ColumnDefinitions="*,*" ColumnSpacing="14">
+                                    <StackPanel Grid.Column="0" Spacing="4">
+                                        <TextBlock Text="排版模式" Classes="field-label"/>
+                                        <ComboBox SelectedIndex="{Binding Thumbnail.WaterfallModeIndex}" HorizontalAlignment="Stretch">
+                                            <ComboBoxItem>常规网格</ComboBoxItem>
+                                            <ComboBoxItem>竖版瀑布流</ComboBoxItem>
+                                            <ComboBoxItem>横版瀑布流</ComboBoxItem>
+                                        </ComboBox>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Spacing="4" IsEnabled="{Binding IsGridLayoutMode}">
+                                        <TextBlock Text="缩略框宽高比（仅常规网格生效，如 1:1 / 1.6:1）" Classes="field-label"/>
+                                        <TextBox Text="{Binding Thumbnail.AspectRatioText}"/>
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Classes="settings-card">
+                            <Grid ColumnDefinitions="*,176" ColumnSpacing="16">
+                                <StackPanel Grid.Column="0" Spacing="10">
+                                    <TextBlock Text="卡片信息与样式" Classes="section-heading"/>
+                                    <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" RowSpacing="6" ColumnSpacing="8">
+                                        <CheckBox Grid.Row="0" Grid.Column="0" Content="显示文件名" IsChecked="{Binding Thumbnail.ShowFileName}"/>
+                                        <CheckBox Grid.Row="0" Grid.Column="1" Content="显示 Tag（短预览）" IsChecked="{Binding Thumbnail.ShowTags}"/>
+                                        <CheckBox Grid.Row="1" Grid.Column="0" Content="显示横图/竖图" IsChecked="{Binding Thumbnail.ShowOrientation}"/>
+                                        <CheckBox Grid.Row="1" Grid.Column="1" Content="显示评分" IsChecked="{Binding Thumbnail.ShowRating}"/>
+                                    </Grid>
+
+                                    <Separator Margin="0,2"/>
+
+                                    <CheckBox Content="保留图片与边框间距" IsChecked="{Binding Thumbnail.KeepPadding}"/>
+                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                        <CheckBox Content="为缩略框添加圆角" IsChecked="{Binding Thumbnail.EnableCornerRadius}"/>
+                                        <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding Thumbnail.EnableCornerRadius}">
+                                            <TextBox Text="{Binding Thumbnail.CornerRadiusText}" Width="64"/>
+                                            <TextBlock Text="px" Classes="field-hint" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </StackPanel>
+
+                                    <Separator Margin="0,2"/>
+
+                                    <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8">
+                                        <StackPanel Grid.Column="0" Spacing="4">
+                                            <TextBlock Text="边框颜色" Classes="field-label"/>
+                                            <TextBox Text="{Binding Thumbnail.BorderColor}" MinWidth="0"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Spacing="4">
+                                            <TextBlock Text="背景颜色" Classes="field-label"/>
+                                            <TextBox Text="{Binding Thumbnail.BackgroundColor}" MinWidth="0"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2" Spacing="4">
+                                            <TextBlock Text="不透明度 (0~1)" Classes="field-label"/>
+                                            <TextBox Text="{Binding Thumbnail.OpacityText}" MinWidth="0"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </StackPanel>
+
+                                <!-- Live miniature card preview -->
+                                <StackPanel Grid.Column="1" Spacing="6" VerticalAlignment="Center">
+                                    <TextBlock Text="卡片效果实时预览" Classes="field-hint" HorizontalAlignment="Center"/>
+                                    <Border Width="156" Height="204"
+                                            Padding="{Binding PreviewPadding}"
+                                            BorderThickness="{Binding PreviewBorderThickness}"
+                                            BorderBrush="{Binding PreviewBorderBrush}"
+                                            Background="{Binding PreviewBackgroundBrush}"
+                                            CornerRadius="{Binding PreviewOuterCornerRadius}"
+                                            Opacity="{Binding PreviewOpacity}">
+                                        <Border CornerRadius="{Binding PreviewInnerCornerRadius}" ClipToBounds="True">
+                                            <Grid>
+                                                <Border>
+                                                    <Border.Background>
+                                                        <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,100%">
+                                                            <GradientStop Color="#60A5FA" Offset="0"/>
+                                                            <GradientStop Color="#818CF8" Offset="0.5"/>
+                                                            <GradientStop Color="#F472B6" Offset="1"/>
+                                                        </LinearGradientBrush>
+                                                    </Border.Background>
+                                                </Border>
+                                                <TextBlock Text="示例插画 3:4" Foreground="#DDF8FAFC" FontSize="11"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                <Border HorizontalAlignment="Left" VerticalAlignment="Top"
+                                                        Margin="6" Padding="5,2" CornerRadius="4" Background="#A0000000"
+                                                        IsVisible="{Binding Thumbnail.ShowRating}">
+                                                    <TextBlock Text="★ 5" Foreground="#FFF0C0" FontSize="11"
+                                                               FontFamily="Microsoft YaHei UI, Segoe UI"/>
+                                                </Border>
+                                                <Border VerticalAlignment="Bottom" Background="#AA000000" Padding="4,2"
+                                                        IsVisible="{Binding PreviewShowAnyText}">
+                                                    <StackPanel>
+                                                        <TextBlock Text="124891203_p0.jpg" Foreground="White" FontSize="11"
+                                                                   FontFamily="Microsoft YaHei UI, Segoe UI"
+                                                                   TextTrimming="CharacterEllipsis" MaxLines="1" TextAlignment="Center"
+                                                                   IsVisible="{Binding Thumbnail.ShowFileName}"/>
+                                                        <TextBlock Text="多名女孩, 头饰, 微笑, 金发…" Foreground="#CCCCCC" FontSize="10"
+                                                                   FontFamily="Microsoft YaHei UI, Segoe UI"
+                                                                   TextTrimming="CharacterEllipsis" MaxLines="1" TextAlignment="Center"
+                                                                   IsVisible="{Binding Thumbnail.ShowTags}"/>
+                                                        <TextBlock Text="竖图" Foreground="#CCCCCC" FontSize="10"
+                                                                   FontFamily="Microsoft YaHei UI, Segoe UI"
+                                                                   TextAlignment="Center"
+                                                                   IsVisible="{Binding Thumbnail.ShowOrientation}"/>
+                                                    </StackPanel>
+                                                </Border>
+                                            </Grid>
+                                        </Border>
+                                    </Border>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- 3. 窗口与预览 -->
+                    <StackPanel IsVisible="{Binding IsWindowSection}" Spacing="14">
+                        <Border Classes="settings-card">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="悬停预览" Classes="section-heading"/>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBlock Text="预览最大边长：" Classes="field-label" VerticalAlignment="Center"/>
+                                    <TextBox Text="{Binding Thumbnail.HoverPreviewMaxSizeText}" Width="88"/>
+                                    <TextBlock Text="px（240 ~ 1600）" Classes="field-hint" VerticalAlignment="Center"/>
+                                </StackPanel>
+                                <TextBlock Text="图片会按原比例缩放，小图不会被强制放大。" Classes="field-hint"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Classes="settings-card">
+                            <StackPanel Spacing="12">
+                                <TextBlock Text="默认窗口大小" Classes="section-heading"/>
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="主界面启动大小" FontWeight="Medium"/>
+                                        <TextBlock Text="{Binding MainWindowSizeText}" Classes="field-hint"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Content="拖拽调整…" VerticalAlignment="Center"
+                                            Click="BtnAdjustMainSize_Click"/>
+                                </Grid>
+
+                                <Separator/>
+
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="大图预览窗口大小" FontWeight="Medium"/>
+                                        <TextBlock Text="{Binding PreviewWindowSizeText}" Classes="field-hint"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Content="拖拽调整…" VerticalAlignment="Center"
+                                            Click="BtnAdjustPreviewSize_Click"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- 4. 搜索 -->
+                    <StackPanel IsVisible="{Binding IsSearchSection}" Spacing="14">
+                        <Border Classes="settings-card">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="感知搜索展示模式" Classes="section-heading"/>
+                                <TextBlock Text="跳转模式仅影响感知搜索；自然语言、氛围和颜色搜索始终排列展示。" Classes="field-hint"/>
+                                <ComboBox SelectedIndex="{Binding Search.ResultModeIndex}" Width="210" HorizontalAlignment="Left">
+                                    <ComboBoxItem>排列搜索（推荐）</ComboBoxItem>
+                                    <ComboBoxItem>跳转搜索</ComboBoxItem>
+                                </ComboBox>
+                                <TextBlock Text="• 排列搜索：严格近重复优先，再补充宽松感知候选。" Classes="field-hint"/>
+                                <TextBlock Text="• 跳转搜索：只使用严格近重复结果，跳转文件夹并高亮图片。" Classes="field-hint"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Classes="settings-card">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="最大搜索结果数" Classes="section-heading"/>
+                                <NumericUpDown Value="{Binding Search.ResultLimit}"
+                                               Minimum="1" Maximum="500" Increment="10"
+                                               Width="150" HorizontalAlignment="Left"/>
+                                <TextBlock Text="适用于所有搜索，默认 50，允许范围 1–500。" Classes="field-hint"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- 5. AI 与打标（去重精简） -->
+                    <StackPanel IsVisible="{Binding IsAiSection}" Spacing="14">
+                        <Border Classes="settings-card">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="自动打标（PixAI / WD）" Classes="section-heading"/>
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="打标模式" Classes="field-label"/>
+                                    <ComboBox SelectedIndex="{Binding AiAndStorage.TagMode}" HorizontalAlignment="Stretch">
+                                        <ComboBoxItem Content="单模型（仅 PixAI 打标）— 特征 + 角色"/>
+                                        <ComboBoxItem Content="双模型流水线（WD 分级 + PixAI 打标）— 特征 + 角色 + 分级"/>
+                                    </ComboBox>
+                                    <TextBlock Text="{Binding AiAndStorage.TagModeHint}" Classes="field-hint"/>
+                                </StackPanel>
+
+                                <StackPanel Spacing="8" IsVisible="{Binding AiAndStorage.IsEnsembleMode}">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Classes="field-label">
+                                            <Run Text="每图最多标签数："/><Run Text="{Binding AiAndStorage.EnsembleMaxTags}"/>
+                                        </TextBlock>
+                                        <Slider Minimum="10" Maximum="150" Value="{Binding AiAndStorage.EnsembleMaxTags}"
+                                                TickFrequency="5" IsSnapToTickEnabled="True"/>
+                                    </StackPanel>
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Classes="field-label"
+                                                   Text="{Binding AiAndStorage.PixaiMinConfidence, StringFormat='PixAI 打标置信度阈值：{0:0.00}'}"/>
+                                        <Slider Minimum="0.05" Maximum="0.90" Value="{Binding AiAndStorage.PixaiMinConfidence}"
+                                                TickFrequency="0.05" IsSnapToTickEnabled="True"/>
+                                        <TextBlock Text="特征和角色标签的最低置信度，低于此值的标签会被过滤。" Classes="field-hint"/>
+                                    </StackPanel>
+                                </StackPanel>
+
+                                <StackPanel Spacing="4" IsVisible="{Binding AiAndStorage.IsSingleModelMode}">
+                                    <TextBlock Classes="field-label"
+                                               Text="{Binding AiAndStorage.SingleModelMinConfidence, StringFormat='单模型 PixAI 置信度阈值：{0:0.00}'}"/>
+                                    <Slider Minimum="0.05" Maximum="0.90" Value="{Binding AiAndStorage.SingleModelMinConfidence}"
+                                            TickFrequency="0.05" IsSnapToTickEnabled="True"/>
+                                </StackPanel>
+
+                                <Separator/>
+
+                                <CheckBox Content="自动打标时顺便计算 Kaloscope 3.0 向量与画师标签"
+                                          IsChecked="{Binding AiAndStorage.EnableKaloscopeAutoTagIntegration}"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Classes="settings-card">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="Kaloscope 推理性能与显存" Classes="section-heading"/>
+                                <Grid ColumnDefinitions="*,*" ColumnSpacing="14">
+                                    <StackPanel Grid.Column="0" Spacing="4">
+                                        <TextBlock Text="批处理大小 (Batch Size)" Classes="field-label"/>
+                                        <ComboBox SelectedIndex="{Binding AiAndStorage.SelectedKaloscopeBatchIndex}" HorizontalAlignment="Stretch">
+                                            <ComboBoxItem Content="1"/>
+                                            <ComboBoxItem Content="2"/>
+                                            <ComboBoxItem Content="4（推荐）"/>
+                                            <ComboBoxItem Content="8"/>
+                                        </ComboBox>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Spacing="4">
+                                        <TextBlock Text="显存上限 (GPU Mem Limit)" Classes="field-label"/>
+                                        <ComboBox SelectedIndex="{Binding AiAndStorage.SelectedKaloscopeGpuMemLimitIndex}" HorizontalAlignment="Stretch">
+                                            <ComboBoxItem Content="1024 MB"/>
+                                            <ComboBoxItem Content="1536 MB"/>
+                                            <ComboBoxItem Content="2048 MB（推荐）"/>
+                                            <ComboBoxItem Content="3072 MB"/>
+                                        </ComboBox>
+                                    </StackPanel>
+                                </Grid>
+                                <CheckBox Content="批量画师识别完成后自动释放 Kaloscope 显存"
+                                          IsChecked="{Binding AiAndStorage.KaloscopeAutoReleaseSessionOnIdle}"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Classes="settings-card">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="AI 标签推荐接口" Classes="section-heading"/>
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                    <TextBox Text="{Binding AiAndStorage.DeepSeekApiKey}"
+                                             PasswordChar="{Binding ApiKeyPasswordChar}"
+                                             PlaceholderText="输入 DeepSeek API Key"/>
+                                    <Button Grid.Column="1" Content="{Binding ToggleApiKeyLabel}" Width="68"
+                                            Command="{Binding ToggleShowApiKeyCommand}"/>
+                                </Grid>
+                                <TextBlock Text="仅用于 AI 标签推荐功能，打标翻译使用本地预翻译映射表。" Classes="field-hint"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Deduplicated recognition library link card (low-saturation neutral style & narrow-safe stacking) -->
+                        <Border Padding="14" CornerRadius="8"
+                                Background="{DynamicResource SettingsNoticeBg}"
+                                BorderBrush="{DynamicResource SettingsNoticeBorder}" BorderThickness="1">
+                            <StackPanel Spacing="10">
+                                <StackPanel Spacing="3">
+                                    <TextBlock Text="画师 / 角色识别阈值已归口到各自识别库" FontWeight="SemiBold" FontSize="13"/>
+                                    <TextBlock Text="相似度阈值、Margin、内置 44k 兜底与角色匹配数请直接在自定义识别库的参数抽屉中调整并即时生效。"
+                                               Classes="field-hint"/>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button Content="打开画师库…" Click="BtnOpenArtistLibrary_Click"/>
+                                    <Button Content="打开角色库…" Click="BtnOpenCharacterLibrary_Click"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- 6. 存储与缓存 -->
+                    <StackPanel IsVisible="{Binding IsStorageSection}" Spacing="14">
+                        <Border Classes="settings-card">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="磁盘缓存目录" Classes="section-heading"/>
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                    <TextBox Text="{Binding AiAndStorage.CachePath}"/>
+                                    <Button Grid.Column="1" Content="浏览…" Width="74" Click="BtnBrowseCachePath_Click"/>
+                                </Grid>
+                                <TextBlock Text="{Binding AiAndStorage.DiskUsageHint}" Classes="field-label" TextWrapping="Wrap"/>
+                                <TextBlock Text="不同缩放档位的缩略图按 w(宽度) 子目录存放 .jpg 文件；修改缓存目录将在重启后生效。"
+                                           Classes="field-hint"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Classes="settings-card">
+                            <StackPanel Spacing="12">
+                                <TextBlock Text="图库数据维护（快捷入口）" Classes="section-heading"/>
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="搜索索引与指纹维护" FontWeight="Medium"/>
+                                        <TextBlock Text="生成或重建 Qwen3-VL、氛围、颜色、SSCD 向量并修复缺失感知哈希。" Classes="field-hint"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Content="打开维护…" VerticalAlignment="Center"
+                                            Click="BtnOpenVectorIndex_Click"/>
+                                </Grid>
+
+                                <Separator/>
+
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="归档文件夹管理" FontWeight="Medium"/>
+                                        <TextBlock Text="查看并恢复已从左侧目录树隐藏的归档文件夹。" Classes="field-hint"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Content="管理归档…" VerticalAlignment="Center"
+                                            Click="BtnOpenArchivedFolders_Click"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- 7. 快捷键 -->
+                    <StackPanel IsVisible="{Binding IsShortcutsSection}" Spacing="10">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Text="点击快捷键栏位后按下组合键即可录制新快捷键" Classes="field-label" VerticalAlignment="Center"/>
+                            <Button Grid.Column="1" Content="全部重置" Command="{Binding Shortcuts.ResetAllCommand}"/>
+                        </Grid>
+
+                        <ItemsControl ItemsSource="{Binding Shortcuts.Shortcuts}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Spacing="8"/>
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:ShortcutItem">
+                                    <Border Padding="12,10" CornerRadius="8"
+                                            Background="{DynamicResource SurfaceBrush}"
+                                            BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
+                                        <Grid ColumnDefinitions="16,130,*,136,Auto" ColumnSpacing="8">
+                                            <Ellipse Grid.Column="0" Width="8" Height="8"
+                                                     Fill="{DynamicResource SettingsNavIndicator}"
+                                                     IsVisible="{Binding IsModified}"
+                                                     VerticalAlignment="Center"/>
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding DisplayName}" FontSize="13"/>
+                                                <TextBlock Text="{Binding Category}" FontSize="11"
+                                                           Foreground="{DynamicResource MutedFgBrush}"/>
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="2"
+                                                       Text="{Binding DefaultGesture, StringFormat='默认: {0}'}"
+                                                       Foreground="{DynamicResource MutedFgBrush}" FontSize="12"
+                                                       VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,8,0"/>
+                                            <Border Grid.Column="3" Height="34" CornerRadius="5"
+                                                    Background="{DynamicResource InputBgBrush}"
+                                                    BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1.5"
+                                                    Cursor="Hand"
+                                                    IsVisible="{Binding IsNotRecording}"
+                                                    PointerPressed="GestureBox_PointerPressed"
+                                                    Tag="{Binding}">
+                                                <TextBlock Text="{Binding KeyGesture}"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                           FontSize="13" FontWeight="SemiBold"/>
+                                            </Border>
+                                            <Border Grid.Column="3" Height="34" CornerRadius="5"
+                                                    Background="{DynamicResource SettingsNoticeBg}"
+                                                    BorderBrush="{DynamicResource SettingsNavIndicator}" BorderThickness="2"
+                                                    Cursor="Hand"
+                                                    IsVisible="{Binding IsRecording}"
+                                                    PointerPressed="GestureBox_PointerPressed"
+                                                    Tag="{Binding}">
+                                                <TextBlock Text="按下组合键…"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                           FontSize="12" Foreground="{DynamicResource AppFgBrush}"/>
+                                            </Border>
+                                            <Button Grid.Column="4" Content="重置" Width="56"
+                                                    Click="BtnResetShortcut_Click" Tag="{Binding}"/>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- Footer action bar -->
+            <Border Grid.Row="2" ZIndex="1" Padding="24,12"
+                    Background="{DynamicResource SurfaceBrush}"
+                    BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="0,1,0,0">
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="所有修改统一在此保存并即时生效" Classes="field-hint" VerticalAlignment="Center"/>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10">
+                        <Button Content="取消" Width="84" Click="BtnCancel_Click"/>
+                        <Button Content="保存" Width="88" Classes="accent"
+                                IsEnabled="{Binding !IsSaving}"
+                                Click="BtnSave_Click"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

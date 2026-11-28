@@ -254,7 +254,7 @@ public sealed class SimilarityAndTextSearchCoordinator
 
             var summary = $"找到 {result.Results.Count} 张图片，向量覆盖 {result.IndexedImages}/{result.CandidateImages} 张";
             if (result.IndexedImages == 0 && mode == RegionSearchMode.FindOriginal)
-                summary += "。可在「相似搜索向量索引」中补算 SSCD";
+                summary += "。可在「工具 → 搜索索引与指纹维护」中补算 SSCD";
             _setStatusText(summary);
             AppLogger.Info($"RegionSearch.Done request={version} mode={mode} indexed={result.IndexedImages} results={result.Results.Count} publishMs={publishWatch.ElapsedMilliseconds} ms={watch.ElapsedMilliseconds}");
         }

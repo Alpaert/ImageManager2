@@ -3,12 +3,12 @@
         xmlns:vm="using:ImageManager.App.ViewModels"
         x:Class="ImageManager.App.Views.Settings.VectorIndexWindow"
         x:DataType="vm:VectorIndexViewModel"
-        Title="相似搜索向量索引"
+        Title="搜索索引与指纹维护"
         Width="800" Height="610"
         WindowStartupLocation="CenterOwner">
     <ScrollViewer>
         <StackPanel Margin="20" Spacing="14">
-            <TextBlock Text="相似搜索向量索引" FontSize="22" FontWeight="SemiBold"/>
+            <TextBlock Text="搜索索引与指纹维护" FontSize="22" FontWeight="SemiBold"/>
             <TextBlock Text="自然语言搜索与语义图搜图共享 Qwen3-VL-Embedding-2B（MRL 768 维）图片向量。氛围和颜色索引不需要 AI 模型。"
                        TextWrapping="Wrap" Opacity="0.8"/>
             <Border Padding="12" BorderThickness="1" CornerRadius="6">

@@ -68,8 +68,8 @@ public partial class WallpaperSettingViewModel : ViewModelBase
     private void Save()
     {
         _data.WallpaperPath = WallpaperPath;
-        _data.WallpaperStretch = StretchModes[Math.Clamp(StretchIndex, 0, 4)];
-        _data.WallpaperAlignment = Alignments[Math.Clamp(AlignmentIndex, 0, 5)];
+        _data.WallpaperStretch = StretchModes[Math.Clamp(StretchIndex, 0, StretchModes.Length - 1)];
+        _data.WallpaperAlignment = Alignments[Math.Clamp(AlignmentIndex, 0, Alignments.Length - 1)];
         _data.WallpaperOpacity = Opacity;
         _onApply();
     }

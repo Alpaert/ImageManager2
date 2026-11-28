@@ -114,7 +114,7 @@ internal static class PersonalRatingNativeChecks
             Rate(paths[0], 2);
             ExpectOrder(paths[0], paths[2], paths[1]);
             var sortRoot = window.GetLogicalDescendants().OfType<MenuItem>()
-                .Single(item => item.Header?.ToString() == "排序与视图 ▾");
+                .Single(item => item.Header?.ToString() == "排序 ▾");
             sortRoot.IsSubMenuOpen = true;
             Pump(window);
             var ascending = sortRoot.Items.OfType<MenuItem>().Single(item => item.Header?.ToString() == "升序");

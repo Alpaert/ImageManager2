@@ -258,9 +258,18 @@ try
         throw new InvalidOperationException("Editing the main Tag input did not switch to typed suggestions.");
     vm.DismissTagSearchSuggestions();
     Console.WriteLine("PASS focus co-tags, in-memory typing/filtering, clear restore, and no duplicate queries");
-    var dialog = new ImageManager.App.Views.Settings.AppearanceSettingWindow
+    var settingsCenterVm = new SettingsCenterViewModel(
+        new AppearanceSettingViewModel("Dark", ImageManager.App.Models.ImageDisplayMode.Paged, (_, _) => { }),
+        new WallpaperSettingViewModel(new ImageManager.Core.Models.AppSettings(), () => { }),
+        new ThumbnailSettingViewModel(new ImageManager.Core.Models.AppSettings(), () => { }),
+        new SearchSettingViewModel(ImageManager.Core.Models.PerceptualSearchResultMode.Ranked, 50, (_, _) => Task.CompletedTask),
+        new MemorySettingViewModel("", "", 1, 75, 0.3, 0.35, true, 0.35, 1, 0.15, null, null),
+        new ShortcutSettingViewModel(new Dictionary<string, string>(), _ => Task.CompletedTask),
+        0, 0, 800, 600,
+        SettingsCenterSection.Gallery);
+    var dialog = new ImageManager.App.Views.Settings.SettingsCenterWindow
     {
-        DataContext = new AppearanceSettingViewModel("Dark", ImageManager.App.Models.ImageDisplayMode.Paged, (_, _) => { })
+        DataContext = settingsCenterVm
     };
     _ = dialog.ShowDialog(main);
     var switchTask = vm.TrySetDisplayModeAsync(ImageManager.App.Models.ImageDisplayMode.Continuous);

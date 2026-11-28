@@ -361,20 +361,7 @@
                                 Classes="workspace-quiet" Click="WorkspaceTheme_Click"
                                 ToolTip.Tip="切换深色或浅色主题" AutomationProperties.Name="切换主题"/>
                         <Menu Classes="workspace-sidebar-menu" Background="Transparent">
-                            <MenuItem Header="设置">
-                                <MenuItem Header="设置主界面大小" Click="MenuSetMainSize_Click"/>
-                                <MenuItem Header="设置预览窗口大小" Click="MenuSetPreviewSize_Click"/>
-                                <Separator/>
-                                <MenuItem Header="外观设置" Click="MenuAppearanceSettings_Click"/>
-                                <MenuItem Header="壁纸设置" Click="MenuWallpaperSettings_Click"/>
-                                <MenuItem Header="缩略图选项" Click="MenuThumbnailSettings_Click"/>
-                                <MenuItem Header="缓存与 AI 设置" Click="MenuMemorySettings_Click"/>
-                                <MenuItem Header="搜索设置" Click="MenuSearchSettings_Click"/>
-                                <MenuItem Header="相似搜索向量索引" Click="MenuVectorIndexSettings_Click"/>
-                                <MenuItem Header="归档文件夹" Click="MenuArchivedFolders_Click"/>
-                                <Separator/>
-                                <MenuItem Header="快捷键设置" Click="MenuShortcutSettings_Click"/>
-                            </MenuItem>
+                            <MenuItem Header="设置" Click="MenuOpenSettingsCenter_Click"/>
                             <MenuItem Header="AI">
                                 <MenuItem Header="AI 推荐" Click="MenuAiRecommend_Click"/>
                                 <Separator/>
@@ -387,6 +374,8 @@
                             </MenuItem>
                             <MenuItem Header="工具">
                                 <MenuItem Header="标签管理" Click="MenuTagManage_Click"/>
+                                <MenuItem Header="归档文件夹" Click="MenuArchivedFolders_Click"/>
+                                <MenuItem Header="搜索索引与指纹维护" Click="MenuVectorIndexSettings_Click"/>
                                 <MenuItem Header="检测重复图片" Click="MenuDetectDuplicates_Click"/>
                             </MenuItem>
                             <MenuItem Header="帮助" Click="MenuHelp_Click"/>
@@ -700,7 +689,7 @@
                                VerticalAlignment="Center">
                         <controls:DisplayFilterBar x:Name="DisplayFiltersBarA"/>
                         <Menu Background="Transparent">
-                            <MenuItem Header="排序与视图 ▾" ToolTip.Tip="{Binding SortMenuHeader}" FontSize="12" Padding="4,4" Width="74" Height="32">
+                            <MenuItem Header="排序 ▾" ToolTip.Tip="{Binding SortMenuHeader}" FontSize="12" Padding="4,4" Width="56" Height="32">
                                 <MenuItem Header="组织方式" IsEnabled="False"/>
                                 <MenuItem Header="全部文件混排"
                                           ToggleType="Radio"
@@ -762,9 +751,6 @@
                                           IsChecked="{Binding IsSortDescending, Mode=OneWay}"
                                           Command="{Binding SetSortDirectionCommand}"
                                           CommandParameter="Descending"/>
-                                <Separator/>
-                                <MenuItem Header="缩略图与排版…" Click="MenuThumbnailSettings_Click"/>
-                                <MenuItem Header="外观与显示方式…" Click="MenuAppearanceSettings_Click"/>
                                 <Separator/>
                                 <MenuItem Header="清除所有筛选" Command="{Binding ClearFilterCommand}"/>
                             </MenuItem>

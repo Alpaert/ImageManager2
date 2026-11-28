@@ -10,7 +10,9 @@ public partial class ShortcutItem : ObservableObject
     public string DisplayName { get; init; } = string.Empty;
     public string Category { get; init; } = string.Empty;
 
-    [ObservableProperty] private string _keyGesture = string.Empty;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsModified))]
+    private string _keyGesture = string.Empty;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsNotRecording))]

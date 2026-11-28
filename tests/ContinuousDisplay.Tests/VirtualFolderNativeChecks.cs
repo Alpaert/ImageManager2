@@ -167,7 +167,7 @@ internal static class VirtualFolderNativeChecks
             }
             Rate(paths[0], 2);
             Expect(paths[0], paths[2], paths[1]);
-            var sort = window.GetLogicalDescendants().OfType<MenuItem>().Single(item => item.Header?.ToString() == "排序与视图 ▾");
+            var sort = window.GetLogicalDescendants().OfType<MenuItem>().Single(item => item.Header?.ToString() == "排序 ▾");
             sort.IsSubMenuOpen = true;
             Pump();
             var asc = sort.Items.OfType<MenuItem>().Single(item => item.Header?.ToString() == "升序");

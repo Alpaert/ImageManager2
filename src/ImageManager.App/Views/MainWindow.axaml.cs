@@ -754,16 +754,9 @@ public partial class MainWindow : Window
     private async void BtnSelectFolder_Click(object? sender, RoutedEventArgs e) => await _settingsDialogs.SelectAndLoadFolderAsync();
     private void BtnSaveData_Click(object? sender, RoutedEventArgs e) => _ = Vm.SaveSettingsAsync();
     private async void MenuDetectDuplicates_Click(object? sender, RoutedEventArgs e) => await _settingsDialogs.SelectAndDetectDuplicatesAsync();
-    private async void MenuSetMainSize_Click(object? sender, RoutedEventArgs e) => await _settingsDialogs.ShowMainSizeSettingsAsync();
-    private async void MenuSetPreviewSize_Click(object? sender, RoutedEventArgs e) => await _settingsDialogs.ShowPreviewSizeSettingsAsync();
+    private async void MenuOpenSettingsCenter_Click(object? sender, RoutedEventArgs e) => await _settingsDialogs.ShowSettingsCenterAsync();
     private void MenuAiRecommend_Click(object? sender, RoutedEventArgs e) => _settingsDialogs.ShowAiRecommend();
     private void MenuTagSettings_Click(object? sender, RoutedEventArgs e) => _settingsDialogs.CycleTagSuggestionCount();
-    private async void MenuAppearanceSettings_Click(object? sender, RoutedEventArgs e) => await _settingsDialogs.ShowAppearanceSettingsAsync();
-    private async void MenuSearchSettings_Click(object? sender, RoutedEventArgs e) => await _settingsDialogs.ShowSearchSettingsAsync();
-    private async void MenuWallpaperSettings_Click(object? sender, RoutedEventArgs e) => await _settingsDialogs.ShowWallpaperSettingsAsync();
-    private async void MenuThumbnailSettings_Click(object? sender, RoutedEventArgs e) => await _settingsDialogs.ShowThumbnailSettingsAsync();
-    private async void MenuMemorySettings_Click(object? sender, RoutedEventArgs e) => await _settingsDialogs.ShowMemorySettingsAsync();
-    private async void MenuShortcutSettings_Click(object? sender, RoutedEventArgs e) => await _settingsDialogs.ShowShortcutSettingsAsync();
     private async void MenuArtistDbBuilder_Click(object? sender, RoutedEventArgs e) => await _settingsDialogs.OpenCustomLibraryManagerAsync(LibraryBuildTarget.Artist);
     private async void MenuCharacterDbBuilder_Click(object? sender, RoutedEventArgs e) => await _settingsDialogs.OpenCustomLibraryManagerAsync(LibraryBuildTarget.Character);
     private async void MenuTagManage_Click(object? sender, RoutedEventArgs e) => await _settingsDialogs.ShowTagManageAsync();
