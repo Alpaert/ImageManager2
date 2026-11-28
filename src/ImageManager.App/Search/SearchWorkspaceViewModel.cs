@@ -126,6 +126,7 @@ public partial class SearchWorkspaceViewModel : ViewModelBase
     }
 
     public ITagSearchEngine TagSearch => _tagSearch;
+    public TagPillCollectionState TagPills { get; } = new();
     public SimilarityAndTextSearchCoordinator Coordinator => _coordinator!;
     public TagSuggestionCoordinator TagSuggestions => _tagSuggestions!;
     public SearchResultNavigator ResultNavigator => _resultNavigator!;
@@ -174,8 +175,8 @@ public partial class SearchWorkspaceViewModel : ViewModelBase
         Func<string> getCoTagFilterText, Action<string> setCoTagFilterText,
         Action<ObservableCollection<TagCount>> setTagSearchSuggestions,
         Action<bool> setIsTagSearchPopupOpen,
-        Func<Task> applyTagSearchDisplayAsync, Func<Task> executeTagSearchAsync,
-        Action notifySuggestionCoTagModeChanged, Action notifySearchBoxBorderColorChanged)
+        Func<Task> applyTagSearchDisplayAsync,
+        Action notifySuggestionCoTagModeChanged)
     {
         _host = host;
         var pageManager = host.PageManager!;
@@ -200,15 +201,14 @@ public partial class SearchWorkspaceViewModel : ViewModelBase
             schedulePerceptualHashRepair);
 
         _tagSuggestions = new TagSuggestionCoordinator(
-            _tagSearch, _messenger, _dispatcher,
+            _tagSearch, _messenger, _dispatcher, TagPills,
             getTagSuggestionMode, setTagSuggestionMode,
             getSearchResultSuggestionVersion, setSearchResultSuggestionVersion,
             getTagSuggestionVersion, incrementTagSuggestionVersion,
             getTagSearchText, setTagSearchText, getCoTagFilterText, setCoTagFilterText,
             setTagSearchSuggestions, setIsTagSearchPopupOpen, () => IsRegionSearchActive,
             _coordinator.TryMatchPendingTagSearchScope, host.SetSearchScopeSnapshot,
-            applyTagSearchDisplayAsync, executeTagSearchAsync,
-            notifySuggestionCoTagModeChanged, notifySearchBoxBorderColorChanged);
+            applyTagSearchDisplayAsync, notifySuggestionCoTagModeChanged);
         _tagSuggestions.RegisterMessages(suggestionMessageRecipient);
     }
 

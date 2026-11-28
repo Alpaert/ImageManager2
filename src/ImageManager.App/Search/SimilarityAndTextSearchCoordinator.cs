@@ -159,12 +159,11 @@ public sealed class SimilarityAndTextSearchCoordinator
         return (false, null);
     }
 
-    public async Task SearchByTagAsync(string tagSearchText)
+    public async Task SearchByTagAsync(TagSearchQuery query)
     {
         if (_getIsRegionSearchActive()) await _exitRegionSearchSessionAsync();
         var (version, cts) = BeginSearchRequest();
-        var raw = tagSearchText.Trim();
-        if (string.IsNullOrEmpty(raw))
+        if (query is null || query.IsEmpty)
         {
             _setCurrentTagFilter(string.Empty);
             CompleteSearchRequest(cts);
@@ -172,7 +171,7 @@ public sealed class SimilarityAndTextSearchCoordinator
         }
 
         _dismissTagSearchSuggestions();
-        _setCurrentTagFilter(raw);
+        _setCurrentTagFilter(query.ToDisplaySummary());
         if (!_getIsShowingSearchResult()) _pageManager.SavePreSearchState(_getCurrentPage());
 
         try
@@ -180,8 +179,7 @@ public sealed class SimilarityAndTextSearchCoordinator
             var scope = await _getSearchScopeAsync(cts.Token);
             if (!IsCurrentSearchRequest(version, cts)) return;
             _pendingTagSearchScope = (version, scope);
-            await _tagSearch.SearchByTagAsync(raw, ScopePaths(scope), _getIsShowingSearchResult(),
-                list => { foreach (var t in list) _addTagSearchSuggestion(t); }, cts.Token);
+            await _tagSearch.SearchByTagAsync(query, ScopePaths(scope), cts.Token);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         catch (Exception ex) { if (IsCurrentSearchRequest(version, cts)) _setStatusText($"搜索失败: {ex.Message}"); }

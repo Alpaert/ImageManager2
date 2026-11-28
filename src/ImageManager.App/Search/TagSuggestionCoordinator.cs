@@ -4,6 +4,7 @@ using ImageManager.Common.Helpers;
 using ImageManager.Core.Catalog;
 using ImageManager.Core.Messages;
 using ImageManager.Core.Models;
+using ImageManager.Core.Search;
 using ImageManager.Core.Services;
 
 namespace ImageManager.App.Search;
@@ -11,13 +12,14 @@ namespace ImageManager.App.Search;
 public enum TagSuggestionMode { None, FocusCoTags, TypedSuggestions, SearchResultCoTags }
 
 /// <summary>
-/// Manages Tag search autocomplete, focus/result co-tag suggestion state, and suggestion message handling.
+/// 管理标签输入联想、共现推荐会话以及与三色标签胶囊集合的双向联动。
 /// </summary>
 public sealed class TagSuggestionCoordinator
 {
     private readonly ITagSearchEngine _tagSearch;
     private readonly IMessenger _messenger;
     private readonly IDispatcher _dispatcher;
+    private readonly TagPillCollectionState _tagPills;
     private readonly Func<TagSuggestionMode> _getMode;
     private readonly Action<TagSuggestionMode> _setMode;
     private readonly Func<int> _getSearchResultVersion;
@@ -34,9 +36,7 @@ public sealed class TagSuggestionCoordinator
     private readonly Func<(bool Valid, MediaScopeSnapshot? Scope)> _tryMatchPendingTagSearchScope;
     private readonly Action<MediaScopeSnapshot?> _setSearchScopeSnapshot;
     private readonly Func<Task> _applyTagSearchDisplayAsync;
-    private readonly Func<Task> _executeTagSearchAsync;
     private readonly Action _notifySuggestionCoTagModeChanged;
-    private readonly Action _notifySearchBoxBorderColorChanged;
 
     private readonly List<TagCount> _coTagSuggestionBase = new();
     private List<string> _coTagSuggestionFiles = new();
@@ -53,6 +53,7 @@ public sealed class TagSuggestionCoordinator
         ITagSearchEngine tagSearch,
         IMessenger messenger,
         IDispatcher dispatcher,
+        TagPillCollectionState tagPills,
         Func<TagSuggestionMode> getMode,
         Action<TagSuggestionMode> setMode,
         Func<int> getSearchResultVersion,
@@ -69,13 +70,12 @@ public sealed class TagSuggestionCoordinator
         Func<(bool Valid, MediaScopeSnapshot? Scope)> tryMatchPendingTagSearchScope,
         Action<MediaScopeSnapshot?> setSearchScopeSnapshot,
         Func<Task> applyTagSearchDisplayAsync,
-        Func<Task> executeTagSearchAsync,
-        Action notifySuggestionCoTagModeChanged,
-        Action notifySearchBoxBorderColorChanged)
+        Action notifySuggestionCoTagModeChanged)
     {
         _tagSearch = tagSearch;
         _messenger = messenger;
         _dispatcher = dispatcher;
+        _tagPills = tagPills;
         _getMode = getMode;
         _setMode = setMode;
         _getSearchResultVersion = getSearchResultVersion;
@@ -92,9 +92,7 @@ public sealed class TagSuggestionCoordinator
         _tryMatchPendingTagSearchScope = tryMatchPendingTagSearchScope;
         _setSearchScopeSnapshot = setSearchScopeSnapshot;
         _applyTagSearchDisplayAsync = applyTagSearchDisplayAsync;
-        _executeTagSearchAsync = executeTagSearchAsync;
         _notifySuggestionCoTagModeChanged = notifySuggestionCoTagModeChanged;
-        _notifySearchBoxBorderColorChanged = notifySearchBoxBorderColorChanged;
     }
 
     public bool IsSuggestionCoTagMode =>
@@ -150,61 +148,65 @@ public sealed class TagSuggestionCoordinator
                 if (_isTagSearchInputFocused)
                 {
                     var filter = _getCoTagFilterText();
-                    if (string.IsNullOrWhiteSpace(filter)) PublishTagSuggestions(msg.Suggestions);
+                    if (string.IsNullOrWhiteSpace(filter)) PublishTagSuggestions(msg.Suggestions, keepOpen: true);
                     else FilterCoTagSuggestions(filter);
                 }
                 _notifySuggestionCoTagModeChanged();
             });
         });
-
-        _messenger.Register<CoTagCycledMessage>(recipient, (_, _) => _notifySearchBoxBorderColorChanged());
-
-        _messenger.Register<CoTagModeExitedMessage>(recipient, (_, _) =>
-        {
-            SetCoTagFilterTextWithoutRefresh(string.Empty);
-            if (_getMode() != TagSuggestionMode.TypedSuggestions)
-                _setMode(TagSuggestionMode.None);
-            _coTagSuggestionBase.Clear();
-            _coTagSuggestionBaseLoaded = false;
-            _coTagSuggestionFiles.Clear();
-            _notifySearchBoxBorderColorChanged();
-            _notifySuggestionCoTagModeChanged();
-        });
     }
 
     public Task SelectSuggestion(TagCount tag)
     {
-        var wasCoTagMode = _tagSearch.IsSuggestionCoTagMode;
-        _tagSearch.SelectSuggestion(tag, _getTagSearchText(),
-            name =>
-            {
-                if (!wasCoTagMode) { _setTagSearchText(name); return; }
-                _suppressTagSearchTextChange = true;
-                try { _setTagSearchText(name); }
-                finally { _suppressTagSearchTextChange = false; }
-            },
-            open => _setIsPopupOpen(open),
-            () => _executeTagSearchAsync());
+        if (tag is null || string.IsNullOrWhiteSpace(tag.Name))
+            return Task.CompletedTask;
+
+        if (IsSuggestionCoTagMode)
+        {
+            _tagPills.CycleCoTagChip(tag.Name);
+            return Task.CompletedTask;
+        }
+
+        // 输入联想模式：若用户以 "-" 开头输入，点选即添加红胶囊，否则默认添加绿胶囊
+        var currentInput = (_getTagSearchText() ?? string.Empty).TrimStart();
+        var kind = currentInput.StartsWith('-') ? TagFilterKind.Exclude : TagFilterKind.IncludeAll;
+        _tagPills.AddOrUpdateChip(tag.Name, kind);
+        SetTagSearchTextWithoutRefresh(string.Empty);
+        _setIsPopupOpen(false);
         return Task.CompletedTask;
+    }
+
+    public void SelectOnlyUntagged()
+    {
+        _tagPills.SetOnlyUntagged();
+        SetTagSearchTextWithoutRefresh(string.Empty);
+        _setIsPopupOpen(false);
+    }
+
+    public void SetTagSearchTextWithoutRefresh(string value)
+    {
+        _suppressTagSearchTextChange = true;
+        try { _setTagSearchText(value); }
+        finally { _suppressTagSearchTextChange = false; }
     }
 
     public void OnTagSearchTextChanged(string value)
     {
         if (_suppressTagSearchTextChange) return;
-        if (string.IsNullOrWhiteSpace(value) && _isTagSearchInputFocused)
+        if (string.IsNullOrWhiteSpace(value))
         {
-            PublishFocusTagSuggestions();
+            if (_isTagSearchInputFocused)
+                PublishFocusTagSuggestions();
+            else
+                _setIsPopupOpen(false);
             return;
         }
 
         InvalidateRequest();
         _setMode(TagSuggestionMode.TypedSuggestions);
         SetCoTagFilterTextWithoutRefresh(string.Empty);
-        _coTagSuggestionBase.Clear();
-        _coTagSuggestionBaseLoaded = false;
-        _coTagSuggestionFiles.Clear();
         _notifySuggestionCoTagModeChanged();
-        _tagSearch.OnTextChanged(value, _getTagSearchText(), _notifySearchBoxBorderColorChanged, UpdateTagSuggestions);
+        UpdateTagSuggestions(value);
     }
 
     public void UpdateTagSuggestions(string keyword)
@@ -224,6 +226,14 @@ public sealed class TagSuggestionCoordinator
     {
         _isTagSearchInputFocused = true;
         if (preserveCurrentMode && isPopupOpen) return Task.CompletedTask;
+
+        var currentText = _getTagSearchText();
+        if (!string.IsNullOrWhiteSpace(currentText))
+        {
+            UpdateTagSuggestions(currentText);
+            return Task.CompletedTask;
+        }
+
         PublishFocusTagSuggestions();
         return Task.CompletedTask;
     }
@@ -284,7 +294,7 @@ public sealed class TagSuggestionCoordinator
         _setMode(hasSearchResultContext ? TagSuggestionMode.SearchResultCoTags : TagSuggestionMode.FocusCoTags);
         if (hasSearchResultContext) _setSearchResultVersion(_getVersion());
         SetCoTagFilterTextWithoutRefresh(string.Empty);
-        var suggestions = _coTagSuggestionBaseLoaded ? _coTagSuggestionBase : GetImmediateTagSuggestions(_getTagSearchText());
+        var suggestions = _coTagSuggestionBaseLoaded ? _coTagSuggestionBase : GetImmediateTagSuggestions(string.Empty);
         PublishTagSuggestions(suggestions, keepOpen: true);
         _notifySuggestionCoTagModeChanged();
         if (hasSearchResultContext && !_coTagSuggestionBaseLoaded)
@@ -300,7 +310,7 @@ public sealed class TagSuggestionCoordinator
             filtered = _tagSearch.GetTypedSuggestions(value);
         else
         {
-            var baseSuggestions = _coTagSuggestionBaseLoaded ? _coTagSuggestionBase : GetImmediateTagSuggestions(_getTagSearchText());
+            var baseSuggestions = _coTagSuggestionBaseLoaded ? _coTagSuggestionBase : GetImmediateTagSuggestions(string.Empty);
             filtered = string.IsNullOrWhiteSpace(value)
                 ? baseSuggestions
                 : baseSuggestions.Where(tag => tag.Name.Contains(value, StringComparison.OrdinalIgnoreCase)).ToList();

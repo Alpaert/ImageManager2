@@ -1,20 +1,21 @@
 using System.Reflection;
 using CommunityToolkit.Mvvm.Messaging;
 using ImageManager.Core.Models;
+using ImageManager.Core.Search;
 using ImageManager.Core.Services;
 using ImageManager.Infrastructure.Services;
 
 var tests = new (string Name, Func<Task> Run)[]
 {
-    ("typed suggestions use active token, prefix priority, count order, and 300 limit", TypedSuggestions),
+    ("typed suggestions use prefix priority, count order, and 300 limit", TypedSuggestions),
     ("typed suggestions return empty for blank input or counts", TypedSuggestionsEmpty),
     ("clearing search state preserves loaded autocomplete counts", ClearSearchPreservesCounts),
-    ("co-tag suggestions exclude expression, pass filter, and limit results", CoTagSuggestions),
+    ("co-tag suggestions exclude query tags, pass filter, and limit results", CoTagSuggestions),
     ("co-tag suggestions skip repository for empty files", CoTagSuggestionsEmptyFiles),
     ("typed co-tag lookup uses the complete search result set", TypedCoTagLookupUsesCompleteResults),
     ("changed search result scope rebuilds typed co-tag session", ChangedScopeRebuildsCoTagSession),
     ("tag search does not implicitly query co-tags", SearchDoesNotImplicitlyQueryCoTags),
-    ("selecting a typed suggestion waits for Enter", SelectSuggestionWaitsForEnter)
+    ("pending input parser preserves spaces, parentheses, and hyphens", PendingInputPreservesSpecialChars)
 };
 
 var failures = new List<string>();
@@ -57,11 +58,11 @@ static Task TypedSuggestions()
     counts.Add(new TagCount { Name = "cater", Count = 999 });
     engine.SetAllTagCounts(counts);
 
-    var results = engine.GetTypedSuggestions("cats a ca");
+    var results = engine.GetTypedSuggestions("ca");
     Assert(results.Count == 300, "typed suggestions should be capped at 300");
     Assert(results[0].Name == "cater", "starts-with matches should precede contains matches");
     Assert(results[1].Name == "cat", "starts-with matches should be count ordered");
-    Assert(results.All(t => t.Name.Contains("ca", StringComparison.OrdinalIgnoreCase)), "active token was not used");
+    Assert(results.All(t => t.Name.Contains("ca", StringComparison.OrdinalIgnoreCase)), "typed token was not used");
     return Task.CompletedTask;
 }
 
@@ -95,18 +96,18 @@ static async Task CoTagSuggestions()
         .Select(i => new TagCount { Name = $"co-{i:000}", Count = 305 - i })
         .ToList();
 
-    var results = await engine.GetCoTagSuggestionsAsync(new[] { "a.jpg", "b.jpg" }, "cat a dog o bird", "co-");
+    var results = await engine.GetCoTagSuggestionsAsync(new[] { "a.jpg", "b.jpg" }, new[] { "cat", "dog", "bird" }, "co-");
     Assert(results.Count == 300, "co-tag suggestions should be capped at 300");
     Assert(repository.Calls == 1, "co-tag repository should be called once");
     Assert(repository.Paths.SequenceEqual(new[] { "a.jpg", "b.jpg" }), "file paths were not passed through");
-    Assert(repository.Excludes.SequenceEqual(new[] { "cat", "dog", "bird" }), "expression tags were not excluded");
+    Assert(repository.Excludes.SequenceEqual(new[] { "cat", "dog", "bird" }), "query tags were not excluded");
     Assert(repository.NameFilter == "co-", "name filter was not passed through");
 }
 
 static async Task CoTagSuggestionsEmptyFiles()
 {
     var engine = CreateEngine(out var repository);
-    var results = await engine.GetCoTagSuggestionsAsync(Array.Empty<string>(), "cat", "c");
+    var results = await engine.GetCoTagSuggestionsAsync(Array.Empty<string>(), new[] { "cat" }, "c");
     Assert(results.Count == 0, "empty files should return empty");
     Assert(repository.Calls == 0, "empty files should not query repository");
 }
@@ -119,7 +120,7 @@ static async Task TypedCoTagLookupUsesCompleteResults()
         .ToList();
     repository.Results = new List<TagCount> { new() { Name = "common", Count = 5000 } };
 
-    await engine.SearchByTagAsync("base", repository.SearchResults, false, _ => { });
+    await engine.SearchByTagAsync(TagSearchQuery.FromSingleTag("base"), repository.SearchResults);
     await engine.RefreshCurrentCoTagSuggestionsAsync();
     Assert(repository.Paths.Count == 5000, "blank co-tag overview should keep its bounded sample");
 
@@ -136,7 +137,7 @@ static async Task ChangedScopeRebuildsCoTagSession()
     repository.SearchResults = new List<string> { "a.jpg", "b.jpg" };
     repository.Results = new List<TagCount> { new() { Name = "rare", Count = 1 } };
 
-    await engine.SearchByTagAsync("base", repository.SearchResults, false, _ => { });
+    await engine.SearchByTagAsync(TagSearchQuery.FromSingleTag("base"), repository.SearchResults);
     await engine.QueryCurrentCoTagSuggestionsAsync("rare");
     Assert(repository.Paths.SequenceEqual(new[] { "a.jpg", "b.jpg" }), "initial session scope was incorrect");
 
@@ -153,30 +154,23 @@ static async Task SearchDoesNotImplicitlyQueryCoTags()
     var engine = CreateEngine(out var repository);
     repository.SearchResults = new List<string> { "a.jpg" };
 
-    await engine.SearchByTagAsync("cat", new List<string> { "a.jpg" }, false, _ => { });
+    await engine.SearchByTagAsync(TagSearchQuery.FromSingleTag("cat"), new List<string> { "a.jpg" });
 
     Assert(repository.SearchCalls == 1, "tag search should query matching files once");
     Assert(repository.Calls == 0, "tag search must not implicitly query co-tags");
 }
 
-static Task SelectSuggestionWaitsForEnter()
+static Task PendingInputPreservesSpecialChars()
 {
-    var engine = CreateEngine(out _);
-    var selectedText = string.Empty;
-    var searched = false;
-    engine.SelectSuggestion(
-        new TagCount { Name = "cat", Count = 1 },
-        "ca",
-        text => selectedText = text,
-        _ => { },
-        () =>
-        {
-            searched = true;
-            return Task.CompletedTask;
-        });
-
-    Assert(selectedText == "cat", "selecting a suggestion should replace the active token");
-    Assert(!searched, "selecting a suggestion must not execute the image search");
+    Assert(TagSearchQuery.TryParsePendingInput("anon (画师)", out var artistPill, out var untagged) &&
+           !untagged && artistPill == new TagFilterPill("anon (画师)", TagFilterKind.IncludeAll),
+        "spaces and parentheses must be preserved intact");
+    Assert(TagSearchQuery.TryParsePendingInput("R-18", out var ratingPill, out untagged) &&
+           !untagged && ratingPill == new TagFilterPill("R-18", TagFilterKind.IncludeAll),
+        "internal hyphens must not be treated as exclude");
+    Assert(TagSearchQuery.TryParsePendingInput("-模糊", out var excludePill, out untagged) &&
+           !untagged && excludePill == new TagFilterPill("模糊", TagFilterKind.Exclude),
+        "leading hyphen should create exclude pill");
     return Task.CompletedTask;
 }
 

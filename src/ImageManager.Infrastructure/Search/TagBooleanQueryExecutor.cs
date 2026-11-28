@@ -317,7 +317,7 @@ internal sealed class TagBooleanQueryExecutor
             var baseWhereOrAnd = baseTable != null ? "WHERE" : "AND";
 
             var sql = $@"
-                SELECT im.FilePath
+                SELECT {(requireAllBase ? "im.FilePath" : "DISTINCT im.FilePath")}
                 FROM ImageMeta im
                 INNER JOIN ImageTag it ON im.Id = it.ImageMetaId
                 INNER JOIN Tag t ON it.TagId = t.Id

@@ -206,8 +206,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public bool IsSuggestionCoTagMode => SearchWorkspace.TagSuggestions.IsSuggestionCoTagMode;
 
-    public int GetCoTagState(string tagName) => SearchWorkspace.TagSearch.GetCoTagState(tagName);
-    public string SearchBoxBorderColor => SearchWorkspace.TagSearch.SearchBoxBorderColor(TagSearchText);
+    public int GetCoTagState(string tagName) => SearchWorkspace.TagPills.GetChipState(tagName);
 
     // ==================== Core Collaborators & Sub-Workspaces ====================
     private readonly PageManager _pageManager;
@@ -400,9 +399,8 @@ public partial class MainWindowViewModel : ViewModelBase
             () => TagSearchText, text => TagSearchText = text,
             () => CoTagFilterText, text => CoTagFilterText = text,
             list => TagSearchSuggestions = list, open => IsTagSearchPopupOpen = open,
-            ApplyTagSearchDisplayAsync, () => SearchByTagCommand.ExecuteAsync(null),
-            () => OnPropertyChanged(nameof(IsSuggestionCoTagMode)),
-            () => OnPropertyChanged(nameof(SearchBoxBorderColor)));
+            ApplyTagSearchDisplayAsync,
+            () => OnPropertyChanged(nameof(IsSuggestionCoTagMode)));
 
         TagCatalog = new ImageTagCatalogCoordinator(
             metaRepo: _metaRepo,
@@ -649,7 +647,8 @@ public partial class MainWindowViewModel : ViewModelBase
     public async Task JumpToTagSearchAsync(string tagName)
     {
         if (string.IsNullOrWhiteSpace(tagName)) return;
-        TagSearchText = tagName.Trim();
+        SearchWorkspace.TagPills.SetSingleTag(tagName);
+        SearchWorkspace.TagSuggestions.SetTagSearchTextWithoutRefresh(string.Empty);
         await SearchByTagCommand.ExecuteAsync(null);
     }
 

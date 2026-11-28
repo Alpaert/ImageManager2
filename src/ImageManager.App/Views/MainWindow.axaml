@@ -3,6 +3,7 @@
         xmlns:vm="using:ImageManager.App.ViewModels"
         xmlns:appmodels="using:ImageManager.App.Models"
         xmlns:models="using:ImageManager.Core.Models"
+        xmlns:search="using:ImageManager.App.Search"
         xmlns:controls="using:ImageManager.App.Controls"
         xmlns:conv="using:ImageManager.App.Converters"
         xmlns:avconv="using:Avalonia.Data.Converters"
@@ -555,25 +556,74 @@
                     </StackPanel>
                     <Grid x:Name="WorkspaceSearchBodyA" Grid.Column="1" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
                         <StackPanel>
-                            <Border BorderBrush="{Binding SearchBoxBorderColor}" BorderThickness="1" CornerRadius="5">
-                                <TextBox x:Name="TxtTagSearchA" Classes="toolbar-compact workspace-query" Text="{Binding TagSearchText, UpdateSourceTrigger=PropertyChanged}"
-                                         PlaceholderText="输入 Tag，例如：自然 a 森林" AutomationProperties.Name="标签搜索" Height="32"
-                                         BorderThickness="0"
-                                         KeyDown="TxtTagSearch_KeyDown" GotFocus="TxtTagSearch_GotFocus">
-                                    <TextBox.InnerLeftContent>
-                                        <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" Classes="workspace-meta" Margin="10,0,2,0"/>
-                                    </TextBox.InnerLeftContent>
-                                </TextBox>
+                            <Border x:Name="TagSearchBoxBorderA"
+                                    Background="{DynamicResource SurfaceBrush}"
+                                    BorderBrush="{DynamicResource WorkspaceLineBrush}"
+                                    BorderThickness="1" CornerRadius="5" Height="34" Padding="8,0,4,0">
+                                <Grid ColumnDefinitions="Auto,*">
+                                    <TextBlock Grid.Column="0" Text="&#xE721;" FontFamily="Segoe MDL2 Assets"
+                                               Classes="workspace-meta" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <ScrollViewer x:Name="TagPillScrollViewerA" Grid.Column="1"
+                                                  HorizontalScrollBarVisibility="Hidden"
+                                                  VerticalScrollBarVisibility="Disabled">
+                                        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                            <ItemsControl ItemsSource="{Binding SearchWorkspace.TagPills.Chips}">
+                                                <ItemsControl.ItemsPanel>
+                                                    <ItemsPanelTemplate>
+                                                        <StackPanel Orientation="Horizontal" Spacing="4"/>
+                                                    </ItemsPanelTemplate>
+                                                </ItemsControl.ItemsPanel>
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="search:TagFilterChipItem">
+                                                        <Border Classes="tag-pill"
+                                                                Classes.tag-pill-and="{Binding IsIncludeAll}"
+                                                                Classes.tag-pill-or="{Binding IsIncludeAny}"
+                                                                Classes.tag-pill-not="{Binding IsExclude}"
+                                                                Classes.tag-pill-untagged="{Binding IsOnlyUntagged}"
+                                                                ToolTip.Tip="{Binding ToolTipText}">
+                                                            <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                                                                <Button Classes="tag-pill-body" Click="TagPill_Click" Tag="{Binding}">
+                                                                    <TextBlock Text="{Binding TagName}"/>
+                                                                </Button>
+                                                                <Button Classes="tag-pill-close" Content="×" Click="TagPillRemove_Click"
+                                                                        Tag="{Binding}" ToolTip.Tip="移除此标签条件"/>
+                                                            </StackPanel>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                            <TextBox x:Name="TxtTagSearchA"
+                                                     Classes="toolbar-compact tag-pill-input"
+                                                     Text="{Binding TagSearchText, UpdateSourceTrigger=PropertyChanged}"
+                                                     PlaceholderText="{Binding SearchWorkspace.TagPills.InputPlaceholderText}"
+                                                     AutomationProperties.Name="标签搜索"
+                                                     MinWidth="150" Height="30"
+                                                     KeyDown="TxtTagSearch_KeyDown" GotFocus="TxtTagSearch_GotFocus"/>
+                                        </StackPanel>
+                                    </ScrollViewer>
+                                </Grid>
                             </Border>
                             <Popup x:Name="TagSearchSuggestionsPopupA"
                                    IsOpen="{Binding IsTagSearchPopupOpen}"
-                                   Placement="Bottom"
+                                   PlacementTarget="{Binding #TagSearchBoxBorderA}"
+                                   Placement="BottomEdgeAlignedLeft"
+                                   VerticalOffset="4"
                                    TakesFocusFromNativeControl="False">
-                                <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource CtrlBorderBrush}"
-                                        BorderThickness="1" CornerRadius="8" Padding="6" MaxWidth="300">
-                                    <StackPanel>
-                                        <TextBox Classes="toolbar-compact" PlaceholderText="输入以联想共现 Tag..." Text="{Binding CoTagFilterText, UpdateSourceTrigger=PropertyChanged}"
-                                                 IsVisible="{Binding IsSuggestionCoTagMode}" Margin="0,0,0,4"/>
+                                <Border x:Name="TagSearchSuggestionsBorderA"
+                                        Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource CtrlBorderBrush}"
+                                        BorderThickness="1" CornerRadius="8" Padding="6" MaxWidth="320">
+                                    <StackPanel Spacing="4">
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" IsVisible="{Binding IsSuggestionCoTagMode}">
+                                            <TextBox x:Name="TxtCoTagFilterA" Classes="toolbar-compact"
+                                                     PlaceholderText="输入以筛选共现 Tag..."
+                                                     Text="{Binding CoTagFilterText, UpdateSourceTrigger=PropertyChanged}"/>
+                                            <Button Grid.Column="1" Classes="toolbar-compact" Content="无标签"
+                                                    Padding="8,3" Click="TagUntaggedShortcut_Click"
+                                                    ToolTip.Tip="筛选无任何标签的文件"/>
+                                        </Grid>
+                                        <TextBlock Text="点击循环：绿 必含 · 蓝 任选(与绿交集) · 红 排除"
+                                                   FontSize="10.5" Opacity="0.65"
+                                                   IsVisible="{Binding IsSuggestionCoTagMode}"/>
                                         <ScrollViewer MaxHeight="400">
                                             <ItemsControl ItemsSource="{Binding TagSearchSuggestions}">
                                                 <ItemsControl.ItemsPanel>
@@ -599,7 +649,7 @@
                             <ComboBoxItem><TextBlock Text="{Binding CurrentSearchScopeText}"/></ComboBoxItem>
                             <ComboBoxItem><TextBlock Text="{Binding RecursiveSearchScopeText}"/></ComboBoxItem>
                         </ComboBox>
-                        <Button Grid.Column="3" Content="标签联想" Width="60" Height="34" Padding="0"
+                        <Button x:Name="BtnWorkspaceSuggestionsA" Grid.Column="3" Content="标签联想" Width="60" Height="34" Padding="0"
                                 Classes="workspace-quiet" Click="WorkspaceSuggestions_Click"/>
                     </Grid>
                 </Grid>

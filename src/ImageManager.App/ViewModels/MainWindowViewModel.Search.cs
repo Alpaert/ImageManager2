@@ -16,7 +16,24 @@ public partial class MainWindowViewModel
     // ==================== Tag Search & Autocomplete ====================
 
     [RelayCommand]
-    private Task SearchByTag() => SearchCoordinator.SearchByTagAsync(TagSearchText);
+    private async Task SearchByTag()
+    {
+        if (!string.IsNullOrWhiteSpace(TagSearchText))
+        {
+            SearchWorkspace.TagPills.CommitPendingInput(TagSearchText);
+            SearchWorkspace.TagSuggestions.SetTagSearchTextWithoutRefresh(string.Empty);
+        }
+
+        var query = SearchWorkspace.TagPills.BuildQuery();
+        if (query.IsEmpty)
+        {
+            if (IsShowingSearchResult)
+                await ClearFilter();
+            return;
+        }
+
+        await SearchCoordinator.SearchByTagAsync(query);
+    }
 
     [RelayCommand]
     private Task SelectTagSuggestion(TagCount tag) => SearchWorkspace.TagSuggestions.SelectSuggestion(tag);
@@ -318,7 +335,8 @@ public partial class MainWindowViewModel
         InvalidateSearchRequest();
         ResetTagSuggestionContext();
         SearchWorkspace.TagSearch.ClearSearchResults();
-        TagSearchText = string.Empty;
+        SearchWorkspace.TagPills.Clear();
+        SearchWorkspace.TagSuggestions.SetTagSearchTextWithoutRefresh(string.Empty);
         CurrentTagFilter = string.Empty;
         DisplayFilter = new();
         IsShowingSearchResult = false;
