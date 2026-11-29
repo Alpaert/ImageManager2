@@ -55,6 +55,8 @@ public class AppSettings
     public PerceptualSearchResultMode PerceptualSearchResultMode { get; set; } = PerceptualSearchResultMode.Ranked;
     public int SimilaritySearchResultLimit { get; set; } = 50;
     public bool UseRegionSearchOnImageDrop { get; set; }
+    /// <summary>Serialized unified search scope selection (CurrentDirect / CurrentRecursive / AllLibrary / Custom).</summary>
+    public string SearchScopeSelectionJson { get; set; } = string.Empty;
 
     /// <summary>Hash algorithm version — bump to force re-computation of all perceptual hashes</summary>
     public string HashVersion { get; set; } = "1";

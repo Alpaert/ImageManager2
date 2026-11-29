@@ -25,6 +25,7 @@ public partial class SearchWorkspaceViewModel : ViewModelBase
     private readonly ISimilarImageService _similarService;
     private readonly IRegionSearchService? _regionSearchService;
     private readonly ISearchScopeResolver? _scopeResolver;
+    private bool _syncingLegacyScope;
 
     private HostCallbacks _host = HostCallbacks.Default;
     private SimilarityAndTextSearchCoordinator? _coordinator;
@@ -118,7 +119,9 @@ public partial class SearchWorkspaceViewModel : ViewModelBase
         IDispatcher dispatcher,
         ISimilarImageService? similarService = null,
         IRegionSearchService? regionSearchService = null,
-        ISearchScopeResolver? scopeResolver = null)
+        ISearchScopeResolver? scopeResolver = null,
+        IFolderRepository? folderRepository = null,
+        IVirtualFolderRepository? virtualFolderRepository = null)
     {
         _tagSearch = tagSearch;
         _messenger = messenger;
@@ -126,10 +129,13 @@ public partial class SearchWorkspaceViewModel : ViewModelBase
         _similarService = similarService!;
         _regionSearchService = regionSearchService;
         _scopeResolver = scopeResolver;
+        ScopePicker = new SearchScopePickerViewModel(folderRepository, virtualFolderRepository);
+        ScopePicker.SelectionChanged += OnScopePickerSelectionChanged;
     }
 
     public ITagSearchEngine TagSearch => _tagSearch;
     public TagPillCollectionState TagPills { get; } = new();
+    public SearchScopePickerViewModel ScopePicker { get; }
     public SimilarityAndTextSearchCoordinator Coordinator => _coordinator!;
     public TagSuggestionCoordinator TagSuggestions => _tagSuggestions!;
     public SearchResultNavigator ResultNavigator => _resultNavigator!;
@@ -146,8 +152,53 @@ public partial class SearchWorkspaceViewModel : ViewModelBase
 
     partial void OnRegionSearchRecursiveChanged(bool value)
     {
+        if (!_syncingLegacyScope && !ScopePicker.IsCrossLocationLocked)
+            ScopePicker.SelectMode(value ? SearchScopeMode.CurrentRecursive : SearchScopeMode.CurrentDirect);
+
         if (IsRegionSearchActive && _regionInput is { } input)
             _ = QueueRegionSearchAsync(input.Path, input.Region, input.Mode);
+    }
+
+    public void LoadSavedSearchScope(AppSettings settings)
+    {
+        var saved = SearchScopeSelection.Deserialize(settings?.SearchScopeSelectionJson);
+        ScopePicker.LoadFromSelection(saved, notify: false);
+        _syncingLegacyScope = true;
+        try { RegionSearchRecursive = saved.Mode != SearchScopeMode.CurrentDirect; }
+        finally { _syncingLegacyScope = false; }
+    }
+
+    public void SyncLegacySearchScope(int legacyIndex)
+    {
+        var targetMode = legacyIndex != 0 ? SearchScopeMode.CurrentRecursive : SearchScopeMode.CurrentDirect;
+        if (ScopePicker.CurrentSelection.Mode == targetMode)
+            return;
+        ScopePicker.SelectMode(targetMode);
+    }
+
+    public void NotifyLocationChanged(BrowseLocation? location, string? displayName = null)
+        => ScopePicker.UpdateCurrentLocation(location, displayName);
+
+    private void OnScopePickerSelectionChanged(SearchScopeSelection selection)
+    {
+        var settings = _host.GetAppSettings();
+        settings.SearchScopeSelectionJson = selection.Serialize();
+        _ = SaveScopePreferenceSafeAsync();
+
+        _coordinator?.InvalidateSearchRequest();
+
+        _syncingLegacyScope = true;
+        try { RegionSearchRecursive = selection.Mode != SearchScopeMode.CurrentDirect; }
+        finally { _syncingLegacyScope = false; }
+
+        if (IsRegionSearchActive && _regionInput is { } input)
+            _ = QueueRegionSearchAsync(input.Path, input.Region, input.Mode, immediate: true);
+    }
+
+    private async Task SaveScopePreferenceSafeAsync()
+    {
+        try { await _host.SaveSettingsAsync(); }
+        catch (Exception ex) { AppLogger.Warn($"[SearchScope] 保存搜索范围失败: {ex.Message}"); }
     }
 
     partial void OnUseRegionSearchOnImageDropChanged(bool value) =>
@@ -203,7 +254,8 @@ public partial class SearchWorkspaceViewModel : ViewModelBase
             () => _resultNavigator.NavigateToResultAsync(forcePageReload: true),
             schedulePerceptualHashRepair,
             _scopeResolver,
-            host.GetCurrentLocation);
+            host.GetCurrentLocation,
+            () => ScopePicker.CurrentSelection);
 
         _tagSuggestions = new TagSuggestionCoordinator(
             _tagSearch, _messenger, _dispatcher, TagPills,
@@ -242,7 +294,9 @@ public partial class SearchWorkspaceViewModel : ViewModelBase
             _host.GetCurrentLocation(),
             _host.GetSearchScopeSnapshot());
         RegionSearchRestoreOffset = scrollOffset;
-        RegionSearchRecursive = _host.GetSearchScope() != 0;
+        _syncingLegacyScope = true;
+        try { RegionSearchRecursive = ScopePicker.CurrentSelection.Mode != SearchScopeMode.CurrentDirect; }
+        finally { _syncingLegacyScope = false; }
         _regionInput = null;
         HasRegionSearchResults = false;
         RegionSearchResultCount = 0;
@@ -313,9 +367,11 @@ public partial class SearchWorkspaceViewModel : ViewModelBase
         var token = cts.Token;
         var requestWatch = Stopwatch.StartNew();
         var location = _host.GetCurrentLocation();
+        var selection = ScopePicker.CurrentSelection;
+        var recursive = selection.Mode != SearchScopeMode.CurrentDirect;
         bool IsCurrent() => IsRegionSearchActive && version == _regionRequestVersion &&
-            !token.IsCancellationRequested && _host.SameLocation(location, _host.GetCurrentLocation());
-        var recursive = RegionSearchRecursive;
+            !token.IsCancellationRequested &&
+            (selection.IsLockedCrossLocation || _host.SameLocation(location, _host.GetCurrentLocation()));
         var limit = Math.Clamp(_host.GetAppSettings().SimilaritySearchResultLimit, 1, 500);
         IsRegionSearchBusy = true;
         RegionSearchStatus = immediate ? "正在搜索…" : "等待框选稳定…";
@@ -333,18 +389,19 @@ public partial class SearchWorkspaceViewModel : ViewModelBase
                 {
                     token.ThrowIfCancellationRequested();
                     var enumerationWatch = Stopwatch.StartNew();
-                    AppLogger.Info($"RegionSearch.WorkerReady request={version} mode={mode} waitMs={requestWatch.ElapsedMilliseconds}");
+                    AppLogger.Info($"RegionSearch.WorkerReady request={version} mode={mode} scopeMode={selection.Mode} waitMs={requestWatch.ElapsedMilliseconds}");
                     var service = _regionSearchService ?? throw new InvalidOperationException("局部搜图服务未配置。");
                     if (_scopeResolver is not null &&
                         service.SupportsIdScopeSearch &&
-                        location is { Kind: BrowseLocationKind.Physical })
+                        (selection.IsLockedCrossLocation || location is { Kind: BrowseLocationKind.Physical }))
                     {
-                        var idScope = await _scopeResolver.ResolveIdScopeAsync(location, recursive, token).ConfigureAwait(false);
-                        AppLogger.Info($"RegionSearch.IdScopeReady request={version} scopedIds={idScope.EffectiveCount} resolveMs={enumerationWatch.ElapsedMilliseconds}");
+                        var idScope = await _scopeResolver.ResolveSelectionAsync(selection, location, token).ConfigureAwait(false);
+                        AppLogger.Info($"RegionSearch.IdScopeReady request={version} scopeMode={selection.Mode} scopedIds={idScope.EffectiveCount} resolveMs={enumerationWatch.ElapsedMilliseconds}");
                         token.ThrowIfCancellationRequested();
                         var idResponse = await service.SearchInScopeAsync(path, region, idScope, mode, limit, token)
                             .ConfigureAwait(false);
-                        return (idResponse, new MediaScopeSnapshot(location, recursive, 0, []));
+                        var snapshot = location is not null ? new MediaScopeSnapshot(location, recursive, 0, []) : null;
+                        return (idResponse, snapshot);
                     }
 
                     var scope = await _host.ResolveSearchScopeAsync(location, recursive, token).ConfigureAwait(false);

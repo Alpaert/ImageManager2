@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.Input;
 using ImageManager.App.Catalog;
 using ImageManager.App.Models;
+using ImageManager.App.Search;
 using ImageManager.Common.Helpers;
 using ImageManager.Core.Catalog;
 using ImageManager.Core.Models;
@@ -367,8 +368,14 @@ public partial class MainWindowViewModel
     [RelayCommand]
     private void StopSearch() => SearchCoordinator.StopSearch();
 
+    public SearchScopePickerViewModel ScopePicker => SearchWorkspace.ScopePicker;
+
     private void InvalidateSearchRequest() => SearchCoordinator.InvalidateSearchRequest();
-    partial void OnSearchScopeChanged(int value) => InvalidateSearchRequest();
+    partial void OnSearchScopeChanged(int value)
+    {
+        SearchWorkspace.SyncLegacySearchScope(value);
+        InvalidateSearchRequest();
+    }
 
     private static List<string> ScopePaths(MediaScopeSnapshot? scope) =>
         scope?.Members.Select(member => member.FilePath).ToList() ?? new();

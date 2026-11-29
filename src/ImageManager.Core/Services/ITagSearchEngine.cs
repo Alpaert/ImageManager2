@@ -9,6 +9,7 @@ namespace ImageManager.Core.Services;
 
 public interface ITagSearchEngine : IDisposable
 {
+    bool SupportsIdScopeSearch => false;
     bool IsSuggestionCoTagMode { get; }
     TagSearchQuery LastExecutedQuery { get; }
     List<string> SearchResultFiles { get; set; }
@@ -26,6 +27,11 @@ public interface ITagSearchEngine : IDisposable
         TagSearchQuery query,
         List<string> allFiles,
         CancellationToken cancellationToken = default);
+    Task SearchByTagInScopeAsync(
+        TagSearchQuery query,
+        SearchIdScope scope,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("ID-scope tag search is not supported by this implementation.");
     Task SearchCoTagsAsync(string keyword);
     Task RefreshCurrentCoTagSuggestionsAsync();
     Task<IReadOnlyList<TagCount>> QueryCurrentCoTagSuggestionsAsync(

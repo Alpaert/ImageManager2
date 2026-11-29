@@ -1,4 +1,5 @@
 using ImageManager.Core.Models;
+using ImageManager.Core.Search;
 using ImageManager.Core.Services;
 using ImageManager.Infrastructure.Catalog;
 using ImageManager.Infrastructure.Media;
@@ -107,6 +108,9 @@ public class ImageMetaRepository : IImageMetaRepository
 
     // ==================== IImageTagRepository ====================
 
+    public bool SupportsScopedTagQuery => _tag.SupportsScopedTagQuery;
+    public Task<List<string>> ExecuteScopedTagQueryAsync(TagSearchQuery query, SearchIdScope scope, CancellationToken ct = default)
+        => _tag.ExecuteScopedTagQueryAsync(query, scope, ct);
     public Task SetTagsAsync(long imageId, List<string> tags) => _tag.SetTagsAsync(imageId, tags);
     public Task AddAutoTagsAsync(long imageId, List<string> tagNames) => _tag.AddAutoTagsAsync(imageId, tagNames);
     public Task AddAutoTagsBatchAsync(IReadOnlyList<(long ImageId, IReadOnlyList<string> TagNames)> items)

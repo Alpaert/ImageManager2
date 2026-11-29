@@ -1,9 +1,17 @@
 using ImageManager.Core.Models;
+using ImageManager.Core.Search;
 
 namespace ImageManager.Core.Services;
 
 public interface IImageTagRepository
 {
+    bool SupportsScopedTagQuery => false;
+
+    Task<List<string>> ExecuteScopedTagQueryAsync(
+        TagSearchQuery query,
+        SearchIdScope scope,
+        CancellationToken ct = default)
+        => throw new NotSupportedException("Scoped tag query is not supported by this implementation.");
     // Tag associations
     Task SetTagsAsync(long imageId, List<string> tags);
     Task AddAutoTagsAsync(long imageId, List<string> tagNames);

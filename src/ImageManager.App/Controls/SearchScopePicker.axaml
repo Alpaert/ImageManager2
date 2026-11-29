@@ -1,0 +1,329 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:search="using:ImageManager.App.Search"
+             x:Class="ImageManager.App.Controls.SearchScopePicker"
+             x:DataType="search:SearchScopePickerViewModel">
+    <UserControl.Styles>
+        <Style Selector="Border.scope-trigger">
+            <Setter Property="Background" Value="{DynamicResource InputBgBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource CtrlBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Height" Value="34"/>
+        </Style>
+        <Style Selector="Border.scope-trigger.locked">
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+        </Style>
+        <Style Selector="Button.scope-trigger-btn">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="9,0"/>
+            <Setter Property="MinHeight" Value="32"/>
+            <Setter Property="Foreground" Value="{DynamicResource AppFgBrush}"/>
+            <Setter Property="FontSize" Value="12"/>
+        </Style>
+        <Style Selector="Button.scope-trigger-btn:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource HoverBgBrush}"/>
+        </Style>
+        <Style Selector="Button.scope-mode-card">
+            <Setter Property="Background" Value="{DynamicResource InputBgBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource CtrlBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Padding" Value="9,7"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+        </Style>
+        <Style Selector="Button.scope-mode-card.active">
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource SelectedBgBrush}"/>
+        </Style>
+        <Style Selector="Button.scope-mini-btn">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource CtrlBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="Padding" Value="6,2"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="MinHeight" Value="22"/>
+        </Style>
+    </UserControl.Styles>
+
+    <Panel>
+        <Border x:Name="TriggerContainer"
+                Classes="scope-trigger"
+                Classes.locked="{Binding IsCrossLocationLocked}"
+                ToolTip.Tip="{Binding ButtonTooltip}">
+            <StackPanel Orientation="Horizontal" Spacing="0">
+                <Button Classes="scope-trigger-btn"
+                        Click="TriggerButton_Click"
+                        AutomationProperties.Name="搜索范围">
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <Path Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center"
+                              Stroke="{DynamicResource AppFgBrush}" StrokeThickness="1.5"
+                              Data="M2,5 H8 L10,7 H18 V16 H2 Z"/>
+                        <TextBlock Text="{Binding ButtonLabel}"
+                                   VerticalAlignment="Center"
+                                   MaxWidth="112"
+                                   TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Text="▾" FontSize="10" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource SecondaryFgBrush}"/>
+                    </StackPanel>
+                </Button>
+                <Button Classes="scope-trigger-btn"
+                        Padding="6,0"
+                        Content="×"
+                        FontSize="12"
+                        IsVisible="{Binding IsCrossLocationLocked}"
+                        ToolTip.Tip="解除跨目录锁定，恢复跟随当前及子项"
+                        Command="{Binding UnlockToCurrentRecursiveCommand}"/>
+            </StackPanel>
+        </Border>
+
+        <Popup x:Name="ScopePopup"
+               PlacementTarget="{Binding #TriggerContainer}"
+               Placement="BottomEdgeAlignedRight"
+               VerticalOffset="4"
+               IsLightDismissEnabled="True">
+            <Border Width="388"
+                    Background="{DynamicResource SurfaceBrush}"
+                    BorderBrush="{DynamicResource CtrlBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    BoxShadow="0 10 28 0 #55000000">
+                <StackPanel Spacing="0">
+                    <!-- 顶部 4 档快速模式 -->
+                    <StackPanel Margin="12,12,12,10" Spacing="8">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Text="选择搜索范围" FontSize="13" FontWeight="SemiBold"/>
+                            <TextBlock Grid.Column="1" Text="全搜索入口同步生效" FontSize="11"
+                                       Foreground="{DynamicResource MutedFgBrush}" VerticalAlignment="Center"/>
+                        </Grid>
+
+                        <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="6" RowSpacing="6">
+                            <Button Grid.Row="0" Grid.Column="0"
+                                    Classes="scope-mode-card"
+                                    Classes.active="{Binding IsCurrentDirectMode}"
+                                    Command="{Binding SelectCurrentDirectCommand}">
+                                <StackPanel Spacing="2">
+                                    <TextBlock Text="当前直属" FontSize="12" FontWeight="SemiBold"/>
+                                    <TextBlock Text="{Binding CurrentDirectSubtitle}" FontSize="11"
+                                               Foreground="{DynamicResource SecondaryFgBrush}"
+                                               TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Button>
+
+                            <Button Grid.Row="0" Grid.Column="1"
+                                    Classes="scope-mode-card"
+                                    Classes.active="{Binding IsCurrentRecursiveMode}"
+                                    Command="{Binding SelectCurrentRecursiveCommand}">
+                                <StackPanel Spacing="2">
+                                    <TextBlock Text="当前及子项" FontSize="12" FontWeight="SemiBold"/>
+                                    <TextBlock Text="{Binding CurrentRecursiveSubtitle}" FontSize="11"
+                                               Foreground="{DynamicResource SecondaryFgBrush}"
+                                               TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Button>
+
+                            <Button Grid.Row="1" Grid.Column="0"
+                                    Classes="scope-mode-card"
+                                    Classes.active="{Binding IsAllLibraryMode}"
+                                    Command="{Binding SelectAllLibraryCommand}">
+                                <StackPanel Spacing="2">
+                                    <TextBlock Text="全图库" FontSize="12" FontWeight="SemiBold"/>
+                                    <TextBlock Text="跨所有已导入文件夹" FontSize="11"
+                                               Foreground="{DynamicResource SecondaryFgBrush}"/>
+                                </StackPanel>
+                            </Button>
+
+                            <Button Grid.Row="1" Grid.Column="1"
+                                    Classes="scope-mode-card"
+                                    Classes.active="{Binding IsCustomMode}"
+                                    Command="{Binding SelectCustomModeCommand}">
+                                <StackPanel Spacing="2">
+                                    <TextBlock Text="自定义多选" FontSize="12" FontWeight="SemiBold"/>
+                                    <TextBlock Text="{Binding CustomSubtitle}" FontSize="11"
+                                               Foreground="{DynamicResource SecondaryFgBrush}"
+                                               TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+
+                        <!-- 全图库专属归档开关 -->
+                        <Border IsVisible="{Binding IsAllLibraryMode}"
+                                Padding="8,5" CornerRadius="5"
+                                Background="{DynamicResource InputBgBrush}"
+                                BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <CheckBox Content="包含已归档文件夹"
+                                          FontSize="12"
+                                          IsChecked="{Binding IncludeArchivedFolders}"/>
+                                <TextBlock Grid.Column="1"
+                                           Text="{Binding ArchivedFoldersHint}"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource MutedFgBrush}"
+                                           VerticalAlignment="Center"
+                                           IsVisible="{Binding HasArchivedFolders}"/>
+                            </Grid>
+                        </Border>
+                    </StackPanel>
+
+                    <Separator Margin="0"/>
+
+                    <!-- 自定义多选目录树（点选任意复选框自动切入自定义多选） -->
+                    <StackPanel Margin="12,10" Spacing="8">
+                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                            <TextBox Text="{Binding FilterText}"
+                                     PlaceholderText="筛选文件夹或合集名…"
+                                     FontSize="12"
+                                     MinHeight="28"
+                                     Padding="8,4"/>
+                            <Button Grid.Column="1" Content="全选根目录" Classes="scope-mini-btn"
+                                    Command="{Binding SelectAllActiveRootsCommand}"/>
+                            <Button Grid.Column="2" Content="清空" Classes="scope-mini-btn"
+                                    Command="{Binding ClearCustomSelectionCommand}"/>
+                        </Grid>
+
+                        <ScrollViewer MaxHeight="240" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                            <StackPanel Spacing="8" Margin="0,0,4,0">
+                                <StackPanel Spacing="3" IsVisible="{Binding HasPhysicalNodes}">
+                                    <TextBlock Text="物理文件夹（可展开勾选子目录）" FontSize="11" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource MutedFgBrush}"/>
+                                    <ItemsControl ItemsSource="{Binding VisiblePhysicalNodes}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="search:ScopePickerNodeItem">
+                                                <Grid ColumnDefinitions="Auto,*,Auto"
+                                                      Margin="{Binding IndentMargin}"
+                                                      Opacity="{Binding NodeOpacity}"
+                                                      MinHeight="26">
+                                                    <Button Grid.Column="0"
+                                                            Width="20" Height="22" Padding="0"
+                                                            Background="Transparent" BorderThickness="0"
+                                                            Content="{Binding ExpanderGlyph}"
+                                                            FontSize="11"
+                                                            IsVisible="{Binding HasChildren}"
+                                                            Click="ExpandNode_Click" Tag="{Binding}"/>
+                                                    <Border Grid.Column="0" Width="20" IsVisible="{Binding !HasChildren}"/>
+
+                                                    <Button Grid.Column="1"
+                                                            Background="Transparent" BorderThickness="0"
+                                                            Padding="2,0" HorizontalAlignment="Stretch"
+                                                            HorizontalContentAlignment="Left"
+                                                            IsEnabled="{Binding IsCheckboxEnabled}"
+                                                            Click="NodeCheckBox_Click"
+                                                            Tag="{Binding}">
+                                                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                            <CheckBox IsChecked="{Binding IsChecked, Mode=OneWay}"
+                                                                      IsHitTestVisible="False"
+                                                                      Focusable="False"
+                                                                      MinHeight="0" Padding="0"/>
+                                                            <TextBlock Text="{Binding DisplayName}" FontSize="12"
+                                                                       VerticalAlignment="Center"
+                                                                       TextTrimming="CharacterEllipsis" MaxWidth="178"/>
+                                                            <Border IsVisible="{Binding IsArchived}"
+                                                                    Padding="4,1" CornerRadius="3"
+                                                                    VerticalAlignment="Center"
+                                                                    Background="{DynamicResource CtrlBgBrush}">
+                                                                <TextBlock Text="归档" FontSize="10"
+                                                                           Foreground="{DynamicResource SecondaryFgBrush}"/>
+                                                            </Border>
+                                                        </StackPanel>
+                                                    </Button>
+
+                                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                                        <Button Classes="scope-mini-btn"
+                                                                Content="{Binding RecursiveToggleText}"
+                                                                IsVisible="{Binding ShowRecursiveToggle}"
+                                                                ToolTip.Tip="点击切换该节点包含子目录 / 仅直属"
+                                                                Click="ToggleRecursive_Click" Tag="{Binding}"/>
+                                                        <Border IsVisible="{Binding IsCoveredByAncestor}"
+                                                                Padding="5,1" CornerRadius="3"
+                                                                Background="{DynamicResource CtrlBgBrush}">
+                                                            <TextBlock Text="已包含于上级" FontSize="10"
+                                                                       Foreground="{DynamicResource MutedFgBrush}"/>
+                                                        </Border>
+                                                    </StackPanel>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+
+                                <StackPanel Spacing="3" IsVisible="{Binding HasVirtualNodes}">
+                                    <Separator Margin="0,2"/>
+                                    <TextBlock Text="虚拟合集（支持与物理文件夹混选并集）" FontSize="11" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource MutedFgBrush}"/>
+                                    <ItemsControl ItemsSource="{Binding VisibleVirtualNodes}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="search:ScopePickerNodeItem">
+                                                <Grid ColumnDefinitions="Auto,*,Auto"
+                                                      Margin="{Binding IndentMargin}"
+                                                      Opacity="{Binding NodeOpacity}"
+                                                      MinHeight="26">
+                                                    <Button Grid.Column="0"
+                                                            Width="20" Height="22" Padding="0"
+                                                            Background="Transparent" BorderThickness="0"
+                                                            Content="{Binding ExpanderGlyph}"
+                                                            FontSize="11"
+                                                            IsVisible="{Binding HasChildren}"
+                                                            Click="ExpandNode_Click" Tag="{Binding}"/>
+                                                    <Border Grid.Column="0" Width="20" IsVisible="{Binding !HasChildren}"/>
+
+                                                    <Button Grid.Column="1"
+                                                            Background="Transparent" BorderThickness="0"
+                                                            Padding="2,0" HorizontalAlignment="Stretch"
+                                                            HorizontalContentAlignment="Left"
+                                                            IsEnabled="{Binding IsCheckboxEnabled}"
+                                                            Click="NodeCheckBox_Click"
+                                                            Tag="{Binding}">
+                                                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                            <CheckBox IsChecked="{Binding IsChecked, Mode=OneWay}"
+                                                                      IsHitTestVisible="False"
+                                                                      Focusable="False"
+                                                                      MinHeight="0" Padding="0"/>
+                                                            <TextBlock Text="{Binding DisplayName}" FontSize="12"
+                                                                       VerticalAlignment="Center"
+                                                                       TextTrimming="CharacterEllipsis" MaxWidth="190"/>
+                                                        </StackPanel>
+                                                    </Button>
+
+                                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                                        <Button Classes="scope-mini-btn"
+                                                                Content="{Binding RecursiveToggleText}"
+                                                                IsVisible="{Binding ShowRecursiveToggle}"
+                                                                ToolTip.Tip="点击切换该合集包含子合集 / 仅直属"
+                                                                Click="ToggleRecursive_Click" Tag="{Binding}"/>
+                                                        <Border IsVisible="{Binding IsCoveredByAncestor}"
+                                                                Padding="5,1" CornerRadius="3"
+                                                                Background="{DynamicResource CtrlBgBrush}">
+                                                            <TextBlock Text="已包含于上级" FontSize="10"
+                                                                       Foreground="{DynamicResource MutedFgBrush}"/>
+                                                        </Border>
+                                                    </StackPanel>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </StackPanel>
+
+                    <Separator Margin="0"/>
+
+                    <!-- 底部汇总与关闭 -->
+                    <Grid ColumnDefinitions="*,Auto" Margin="12,8" ColumnSpacing="8">
+                        <TextBlock Text="{Binding FooterSummaryText}"
+                                   FontSize="11"
+                                   Foreground="{DynamicResource SecondaryFgBrush}"
+                                   VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis"/>
+                        <Button Grid.Column="1" Content="完成" Classes="workspace-primary"
+                                Padding="12,4" FontSize="12" MinHeight="26"
+                                Click="DoneButton_Click"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+        </Popup>
+    </Panel>
+</UserControl>

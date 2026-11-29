@@ -357,6 +357,14 @@ public sealed class ImageTagRepository : IImageTagRepository
     }
 
 
+    public bool SupportsScopedTagQuery => true;
+
+    public Task<List<string>> ExecuteScopedTagQueryAsync(
+        TagSearchQuery query,
+        SearchIdScope scope,
+        CancellationToken ct = default)
+        => _booleanQueries.ExecuteScopedTagQueryAsync(query, scope, ct);
+
     public Task<List<string>> GetFilePathsByTagAsync(string tagName)
         => _booleanQueries.GetFilePathsByTagAsync(tagName);
 

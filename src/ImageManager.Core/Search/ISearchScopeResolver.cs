@@ -159,6 +159,21 @@ public interface ISearchScopeResolver
         bool recursive,
         CancellationToken ct = default);
 
+    Task<SearchIdScope> ResolveSelectionAsync(
+        SearchScopeSelection selection,
+        BrowseLocation? currentLocation,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(selection);
+        return selection.Mode switch
+        {
+            SearchScopeMode.CurrentDirect => ResolveIdScopeAsync(currentLocation, recursive: false, ct),
+            SearchScopeMode.CurrentRecursive => ResolveIdScopeAsync(currentLocation, recursive: true, ct),
+            SearchScopeMode.AllLibrary => Task.FromResult(SearchIdScope.Unrestricted),
+            _ => Task.FromResult(SearchIdScope.Empty)
+        };
+    }
+
     Task<Dictionary<long, string>> GetPathsByIdsAsync(
         IReadOnlyCollection<long> imageMetaIds,
         CancellationToken ct = default);

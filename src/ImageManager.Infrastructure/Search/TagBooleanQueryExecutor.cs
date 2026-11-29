@@ -119,6 +119,72 @@ internal sealed class TagBooleanQueryExecutor
         return result.AsList();
     }
 
+    /// <summary>
+    /// 直接在整型 SearchIdScope 范围内执行强类型 TagSearchQuery：
+    /// 优先通过 TagInvertedBitmapCache + CompressedIdBitmap.And 毫秒级求交集，仅对最终命中 ID 回表取路径。
+    /// </summary>
+    public async Task<List<string>> ExecuteScopedTagQueryAsync(
+        TagSearchQuery query,
+        SearchIdScope scope,
+        CancellationToken ct = default)
+    {
+        if (query is null || query.IsEmpty || scope is null || scope.IsEmpty)
+            return [];
+
+        using var conn = _dbFactory.CreateConnection();
+        if (query.OnlyUntagged)
+        {
+            const string untaggedSql = """
+                SELECT im.Id, im.FilePath
+                FROM ImageMeta im
+                WHERE NOT EXISTS (
+                    SELECT 1
+                    FROM ImageTag it
+                    WHERE it.ImageMetaId = im.Id
+                )
+                """;
+            var rows = await conn.QueryAsync<(long Id, string FilePath)>(
+                new CommandDefinition(untaggedSql, cancellationToken: ct)).ConfigureAwait(false);
+            var matched = new List<string>();
+            foreach (var row in rows)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (scope.Contains(row.Id))
+                    matched.Add(row.FilePath);
+            }
+            return matched;
+        }
+
+        var includeAll = TagBooleanPlanner.NormalizeDistinctNames(query.IncludeAllTags);
+        var includeAny = TagBooleanPlanner.NormalizeDistinctNames(query.IncludeAnyTags);
+        var exclude = TagBooleanPlanner.NormalizeDistinctNames(query.ExcludeTags);
+        if (includeAll.Count == 0 && includeAny.Count == 0 && exclude.Count == 0)
+            return [];
+
+        var allNames = TagBooleanPlanner.NormalizeDistinctNames(
+            includeAll.Concat(includeAny).Concat(exclude));
+
+        var preferBitmap = _bitmapEvaluator is not null && allNames.Count <= 32 &&
+            (includeAll.Count > 0 || includeAny.Count > 0 || (!scope.IsUnrestricted && scope.AllowedBitmap is not null));
+        var lookup = await ResolveTagGroupsAsync(
+            conn,
+            allNames,
+            countTagsForOrdering: !preferBitmap && includeAll.Count >= 2,
+            namesToCount: includeAll);
+
+        var plan = TagBooleanPlanner.BuildPlan(includeAll, includeAny, exclude, lookup);
+        if (plan.Kind == TagBooleanPlanKind.Empty)
+            return [];
+
+        if (_bitmapEvaluator is not null && TagBitmapQueryEvaluator.CanEvaluatePlan(plan, scope))
+            return await _bitmapEvaluator.ExecutePlanAsync(conn, plan, scope, ct).ConfigureAwait(false);
+
+        if (scope.IsUnrestricted)
+            return await ExecutePlanAsync(conn, plan).ConfigureAwait(false);
+
+        return await ExecutePlanScopedSqlAsync(conn, plan, scope, ct).ConfigureAwait(false);
+    }
+
     private async Task<List<string>> ExecuteBooleanQueryAsync(
         IEnumerable<string> includeAllTags,
         IEnumerable<string> includeAnyTags,
@@ -206,6 +272,20 @@ internal sealed class TagBooleanQueryExecutor
     }
 
     private static async Task<List<string>> ExecutePlanAsync(SqliteConnection conn, TagBooleanExecutionPlan plan)
+        => await ExecutePlanCoreAsync(conn, plan, scope: null, CancellationToken.None);
+
+    private static async Task<List<string>> ExecutePlanScopedSqlAsync(
+        SqliteConnection conn,
+        TagBooleanExecutionPlan plan,
+        SearchIdScope scope,
+        CancellationToken ct)
+        => await ExecutePlanCoreAsync(conn, plan, scope, ct);
+
+    private static async Task<List<string>> ExecutePlanCoreAsync(
+        SqliteConnection conn,
+        TagBooleanExecutionPlan plan,
+        SearchIdScope? scope,
+        CancellationToken ct)
     {
         if (plan.Kind == TagBooleanPlanKind.Empty)
             return [];
@@ -215,13 +295,14 @@ internal sealed class TagBooleanQueryExecutor
         {
             var parameters = new DynamicParameters();
             var sql = new StringBuilder();
+            var includeId = scope is { IsUnrestricted: false };
 
             switch (plan.Kind)
             {
                 case TagBooleanPlanKind.DriveByIncludeAll:
                 {
                     var driverIds = plan.DriverGroup!.TagIds;
-                    await AppendIdSetDriverAsync(conn, sql, parameters, driverIds, "Drv", tempTables);
+                    await AppendIdSetDriverAsync(conn, sql, parameters, driverIds, "Drv", tempTables, includeId);
                     sql.AppendLine("INNER JOIN ImageMeta im ON im.Id = d.ImageMetaId");
                     sql.AppendLine("WHERE 1=1");
 
@@ -244,7 +325,7 @@ internal sealed class TagBooleanQueryExecutor
 
                 case TagBooleanPlanKind.DriveByIncludeAny:
                 {
-                    await AppendIdSetDriverAsync(conn, sql, parameters, plan.IncludeAnyTagIds, "Any", tempTables);
+                    await AppendIdSetDriverAsync(conn, sql, parameters, plan.IncludeAnyTagIds, "Any", tempTables, includeId);
                     sql.AppendLine("INNER JOIN ImageMeta im ON im.Id = d.ImageMetaId");
                     if (plan.ExcludeTagIds.Count > 0)
                     {
@@ -257,7 +338,7 @@ internal sealed class TagBooleanQueryExecutor
 
                 case TagBooleanPlanKind.ExcludeOnly:
                 {
-                    sql.AppendLine("SELECT im.FilePath FROM ImageMeta im");
+                    sql.AppendLine(includeId ? "SELECT im.Id, im.FilePath FROM ImageMeta im" : "SELECT im.FilePath FROM ImageMeta im");
                     if (plan.ExcludeTagIds.Count > 0)
                     {
                         sql.AppendLine("WHERE 1=1");
@@ -268,8 +349,22 @@ internal sealed class TagBooleanQueryExecutor
                 }
             }
 
-            var rows = await conn.QueryAsync<string>(sql.ToString(), parameters);
-            return rows.AsList();
+            if (!includeId)
+            {
+                var rows = await conn.QueryAsync<string>(new CommandDefinition(sql.ToString(), parameters, cancellationToken: ct));
+                return rows.AsList();
+            }
+
+            var idRows = await conn.QueryAsync<(long Id, string FilePath)>(
+                new CommandDefinition(sql.ToString(), parameters, cancellationToken: ct));
+            var filtered = new List<string>();
+            foreach (var row in idRows)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (scope!.Contains(row.Id))
+                    filtered.Add(row.FilePath);
+            }
+            return filtered;
         }
         finally
         {
@@ -345,13 +440,15 @@ internal sealed class TagBooleanQueryExecutor
         DynamicParameters parameters,
         IReadOnlyList<long> tagIds,
         string prefix,
-        List<string> tempTables)
+        List<string> tempTables,
+        bool includeId = false)
     {
+        var selectClause = includeId ? "SELECT im.Id, im.FilePath" : "SELECT im.FilePath";
         if (tagIds.Count == 1)
         {
             var paramName = $"{prefix}_Single";
             parameters.Add(paramName, tagIds[0]);
-            sql.AppendLine("SELECT im.FilePath");
+            sql.AppendLine(selectClause);
             sql.AppendLine($"FROM (SELECT ImageMetaId FROM ImageTag WHERE TagId = @{paramName}) d");
             return;
         }
@@ -360,13 +457,13 @@ internal sealed class TagBooleanQueryExecutor
         {
             var paramName = $"{prefix}_Ids";
             parameters.Add(paramName, tagIds.ToArray());
-            sql.AppendLine("SELECT im.FilePath");
+            sql.AppendLine(selectClause);
             sql.AppendLine($"FROM (SELECT DISTINCT ImageMetaId FROM ImageTag WHERE TagId IN @{paramName}) d");
             return;
         }
 
         var tableName = await CreateIntIdTempTableAsync(conn, tagIds, prefix, tempTables);
-        sql.AppendLine("SELECT im.FilePath");
+        sql.AppendLine(selectClause);
         sql.AppendLine($"FROM (SELECT DISTINCT it.ImageMetaId FROM {tableName} k INNER JOIN ImageTag it ON it.TagId = k.TagId) d");
     }
 

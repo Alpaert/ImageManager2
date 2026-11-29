@@ -11,7 +11,8 @@ namespace ImageManager.Infrastructure.Search;
 /// 基于 SQLite 覆盖索引的轻量整型范围解析器：
 /// - 物理目录（已纳管根目录 + 递归）优先走 idx_imagemeta_folderid_id(FolderId, Id) 覆盖索引，零磁盘扫盘、零路径拷贝；
 /// - 非递归或未独立纳管子目录走 idx_imagemeta_filepath_nocase 索引前缀过滤；
-/// - 虚拟合集直接走 VirtualFolderMember 递归 CTE 生成压缩位图（百万图仅约 130 KB）。
+/// - 虚拟合集直接走 VirtualFolderMember 递归 CTE 生成压缩位图（百万图仅约 130 KB）；
+/// - 支持全图库（含/排除归档）与多目标自由混选（物理 + 虚拟合集自动父子去重并集 OrMany）。
 /// </summary>
 public sealed class DatabaseSearchScopeResolver(IDbContextFactory dbFactory) : ISearchScopeResolver
 {
@@ -28,12 +29,38 @@ public sealed class DatabaseSearchScopeResolver(IDbContextFactory dbFactory) : I
 
         using var conn = _dbFactory.CreateConnection();
         if (location.Kind == BrowseLocationKind.Virtual && location.VirtualFolderId is { } virtualId)
-            return await ResolveVirtualScopeAsync(conn, virtualId, recursive, ct).ConfigureAwait(false);
+            return SearchIdScope.FromBitmap(await ResolveVirtualBitmapAsync(conn, virtualId, recursive, ct).ConfigureAwait(false));
 
         if (location.PhysicalPath is { Length: > 0 } physicalPath)
-            return await ResolvePhysicalScopeAsync(conn, physicalPath, recursive, ct).ConfigureAwait(false);
+            return SearchIdScope.FromBitmap(await ResolvePhysicalBitmapAsync(conn, physicalPath, recursive, ct).ConfigureAwait(false));
 
         return SearchIdScope.Empty;
+    }
+
+    public async Task<SearchIdScope> ResolveSelectionAsync(
+        SearchScopeSelection selection,
+        BrowseLocation? currentLocation,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(selection);
+
+        switch (selection.Mode)
+        {
+            case SearchScopeMode.CurrentDirect:
+                return await ResolveIdScopeAsync(currentLocation, recursive: false, ct).ConfigureAwait(false);
+
+            case SearchScopeMode.CurrentRecursive:
+                return await ResolveIdScopeAsync(currentLocation, recursive: true, ct).ConfigureAwait(false);
+
+            case SearchScopeMode.AllLibrary:
+                return await ResolveAllLibraryScopeAsync(selection.IncludeArchivedFolders, ct).ConfigureAwait(false);
+
+            case SearchScopeMode.Custom:
+                return await ResolveCustomTargetsScopeAsync(selection.EffectiveCustomTargets, ct).ConfigureAwait(false);
+
+            default:
+                return SearchIdScope.Empty;
+        }
     }
 
     public async Task<Dictionary<long, string>> GetPathsByIdsAsync(
@@ -74,7 +101,87 @@ public sealed class DatabaseSearchScopeResolver(IDbContextFactory dbFactory) : I
                 cancellationToken: ct)).ConfigureAwait(false);
     }
 
-    private static async Task<SearchIdScope> ResolvePhysicalScopeAsync(
+    private async Task<SearchIdScope> ResolveAllLibraryScopeAsync(bool includeArchived, CancellationToken ct)
+    {
+        using var conn = _dbFactory.CreateConnection();
+        var archivedCount = includeArchived
+            ? 0
+            : await conn.ExecuteScalarAsync<int>(
+                new CommandDefinition("SELECT COUNT(*) FROM Folder WHERE IsArchived <> 0", cancellationToken: ct))
+                .ConfigureAwait(false);
+
+        if (includeArchived || archivedCount == 0)
+        {
+            var totalCount = await conn.ExecuteScalarAsync<int>(
+                new CommandDefinition("SELECT COUNT(*) FROM ImageMeta", cancellationToken: ct))
+                .ConfigureAwait(false);
+            return new SearchIdScope(IsUnrestricted: true, AllowedImageMetaIds: null, AllowedBitmap: null, EstimatedCandidateCount: totalCount);
+        }
+
+        var activeFolderIds = (await conn.QueryAsync<long>(
+            new CommandDefinition("SELECT Id FROM Folder WHERE IsArchived = 0 ORDER BY Id", cancellationToken: ct))
+            .ConfigureAwait(false)).AsList();
+
+        var bitmaps = new List<CompressedIdBitmap>(activeFolderIds.Count + 1);
+        foreach (var folderId in activeFolderIds)
+        {
+            ct.ThrowIfCancellationRequested();
+            var bmp = await StreamSortedIdsAsync(
+                conn,
+                "SELECT Id FROM ImageMeta WHERE FolderId = $fid ORDER BY Id",
+                cmd =>
+                {
+                    var p = cmd.CreateParameter();
+                    p.ParameterName = "$fid";
+                    p.Value = folderId;
+                    cmd.Parameters.Add(p);
+                },
+                ct).ConfigureAwait(false);
+            if (!bmp.IsEmpty)
+                bitmaps.Add(bmp);
+        }
+
+        // 保留未归属具体 FolderId 的历史记录（不属于任何已归档目录）。
+        var unassigned = await StreamSortedIdsAsync(
+            conn,
+            "SELECT Id FROM ImageMeta WHERE FolderId IS NULL ORDER BY Id",
+            static _ => { },
+            ct).ConfigureAwait(false);
+        if (!unassigned.IsEmpty)
+            bitmaps.Add(unassigned);
+
+        return SearchIdScope.FromBitmap(CompressedIdBitmap.OrMany(bitmaps));
+    }
+
+    private async Task<SearchIdScope> ResolveCustomTargetsScopeAsync(
+        IReadOnlyList<SearchScopeTarget> targets,
+        CancellationToken ct)
+    {
+        var normalized = SearchScopeSelection.NormalizeCustomTargets(targets);
+        if (normalized.Count == 0)
+            return SearchIdScope.Empty;
+
+        using var conn = _dbFactory.CreateConnection();
+        var bitmaps = new List<CompressedIdBitmap>(normalized.Count);
+        foreach (var target in normalized)
+        {
+            ct.ThrowIfCancellationRequested();
+            CompressedIdBitmap bmp;
+            if (target.Kind == BrowseLocationKind.Virtual && target.VirtualFolderId is { } virtualId)
+                bmp = await ResolveVirtualBitmapAsync(conn, virtualId, target.Recursive, ct).ConfigureAwait(false);
+            else if (target.Kind == BrowseLocationKind.Physical && !string.IsNullOrWhiteSpace(target.PhysicalPath))
+                bmp = await ResolvePhysicalBitmapAsync(conn, target.PhysicalPath!, target.Recursive, ct).ConfigureAwait(false);
+            else
+                continue;
+
+            if (!bmp.IsEmpty)
+                bitmaps.Add(bmp);
+        }
+
+        return SearchIdScope.FromBitmap(CompressedIdBitmap.OrMany(bitmaps));
+    }
+
+    private static async Task<CompressedIdBitmap> ResolvePhysicalBitmapAsync(
         SqliteConnection conn,
         string folderPath,
         bool recursive,
@@ -138,14 +245,14 @@ public sealed class DatabaseSearchScopeResolver(IDbContextFactory dbFactory) : I
                 if (!unassigned.IsEmpty)
                     bitmaps.Add(unassigned);
 
-                return SearchIdScope.FromBitmap(CompressedIdBitmap.OrMany(bitmaps));
+                return CompressedIdBitmap.OrMany(bitmaps);
             }
         }
 
         // 非递归目录或未单独纳管的物理子目录：使用统一路径边界谓词直出有序 ID 位图。
         var (predicate, _) = SqlPathHelper.CreateFolderPredicate("FilePath", fullPath, recursive);
         var sql = $"SELECT Id FROM ImageMeta WHERE {predicate} ORDER BY Id";
-        var pathBitmap = await StreamSortedIdsAsync(
+        return await StreamSortedIdsAsync(
             conn,
             sql,
             cmd =>
@@ -164,11 +271,9 @@ public sealed class DatabaseSearchScopeResolver(IDbContextFactory dbFactory) : I
                 }
             },
             ct).ConfigureAwait(false);
-
-        return SearchIdScope.FromBitmap(pathBitmap);
     }
 
-    private static async Task<SearchIdScope> ResolveVirtualScopeAsync(
+    private static async Task<CompressedIdBitmap> ResolveVirtualBitmapAsync(
         SqliteConnection conn,
         long virtualFolderId,
         bool recursive,
@@ -195,7 +300,7 @@ public sealed class DatabaseSearchScopeResolver(IDbContextFactory dbFactory) : I
               ORDER BY ImageMetaId
               """;
 
-        var bitmap = await StreamSortedIdsAsync(
+        return await StreamSortedIdsAsync(
             conn,
             sql,
             cmd =>
@@ -206,8 +311,6 @@ public sealed class DatabaseSearchScopeResolver(IDbContextFactory dbFactory) : I
                 cmd.Parameters.Add(p);
             },
             ct).ConfigureAwait(false);
-
-        return SearchIdScope.FromBitmap(bitmap);
     }
 
     private static async Task<CompressedIdBitmap> StreamSortedIdsAsync(

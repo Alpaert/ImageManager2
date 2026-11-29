@@ -17,8 +17,15 @@ internal sealed class TagBitmapQueryEvaluator(TagInvertedBitmapCache cache)
 
     private readonly TagInvertedBitmapCache _cache = cache ?? throw new ArgumentNullException(nameof(cache));
 
-    public static bool CanEvaluatePlan(TagBooleanExecutionPlan plan)
+    public static bool CanEvaluatePlan(TagBooleanExecutionPlan plan, SearchIdScope? scope = null)
     {
+        if (plan.Kind == TagBooleanPlanKind.ExcludeOnly)
+        {
+            return scope is { IsUnrestricted: false, AllowedBitmap: not null } &&
+                   plan.ExcludeTagIds.Count > 0 &&
+                   plan.ExcludeTagIds.Count <= MaxBitmapDistinctTagIds;
+        }
+
         if (plan.Kind is not (TagBooleanPlanKind.DriveByIncludeAll or TagBooleanPlanKind.DriveByIncludeAny))
             return false;
 
@@ -36,15 +43,22 @@ internal sealed class TagBitmapQueryEvaluator(TagInvertedBitmapCache cache)
     public async Task<List<string>> ExecutePlanAsync(
         SqliteConnection conn,
         TagBooleanExecutionPlan plan,
+        SearchIdScope? scope = null,
         CancellationToken ct = default)
     {
-        if (plan.Kind == TagBooleanPlanKind.Empty)
+        if (plan.Kind == TagBooleanPlanKind.Empty || scope is { IsEmpty: true })
             return [];
 
         await _cache.EnsureFreshAsync(conn, ct).ConfigureAwait(false);
 
         CompressedIdBitmap result;
-        if (plan.Kind == TagBooleanPlanKind.DriveByIncludeAll)
+        if (plan.Kind == TagBooleanPlanKind.ExcludeOnly)
+        {
+            result = scope?.AllowedBitmap ?? CompressedIdBitmap.Empty;
+            if (result.IsEmpty)
+                return [];
+        }
+        else if (plan.Kind == TagBooleanPlanKind.DriveByIncludeAll)
         {
             var groups = new List<ResolvedTagGroup>(1 + plan.AdditionalIncludeAllGroups.Count)
             {
@@ -84,6 +98,29 @@ internal sealed class TagBitmapQueryEvaluator(TagInvertedBitmapCache cache)
             result = await LoadGroupUnionAsync(conn, plan.IncludeAnyTagIds, ct).ConfigureAwait(false);
             if (result.IsEmpty)
                 return [];
+        }
+
+        // 若有界搜索范围自带压缩位图，先与范围求交再做排除与回表，大幅减少中间集合。
+        if (scope is { IsUnrestricted: false } && plan.Kind != TagBooleanPlanKind.ExcludeOnly)
+        {
+            if (scope.AllowedBitmap is not null)
+            {
+                result = result.And(scope.AllowedBitmap);
+                if (result.IsEmpty)
+                    return [];
+            }
+            else if (scope.AllowedImageMetaIds is not null)
+            {
+                var filtered = new List<long>();
+                foreach (var id in result.EnumerateIds())
+                {
+                    if (scope.AllowedImageMetaIds.Contains(id))
+                        filtered.Add(id);
+                }
+                if (filtered.Count == 0)
+                    return [];
+                result = CompressedIdBitmap.FromSortedIds(filtered);
+            }
         }
 
         if (plan.ExcludeTagIds.Count > 0)

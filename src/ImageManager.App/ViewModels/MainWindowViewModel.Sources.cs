@@ -35,6 +35,7 @@ public partial class MainWindowViewModel
         _preferredVirtualDetailFolderId = null;
         OnPropertyChanged(nameof(CurrentLocation));
         OnPropertyChanged(nameof(IsVirtualLocation));
+        SearchWorkspace.NotifyLocationChanged(location, location?.Kind == BrowseLocationKind.Virtual ? _virtualAncestors.LastOrDefault()?.Name : null);
         NotifyWorkspaceLocationChanged();
     }
 

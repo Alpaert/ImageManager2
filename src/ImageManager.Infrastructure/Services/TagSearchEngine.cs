@@ -27,6 +27,7 @@ public class TagSearchEngine : ITagSearchEngine, IDisposable
     private CancellationTokenSource _coTagSessionCts = new();
     private bool _disposed;
 
+    public bool SupportsIdScopeSearch => _metaRepo.SupportsScopedTagQuery;
     public bool IsSuggestionCoTagMode => _coTagMode;
     public TagSearchQuery LastExecutedQuery => _lastQuery;
     public List<string> SearchResultFiles { get; set; } = new();
@@ -177,6 +178,37 @@ public class TagSearchEngine : ITagSearchEngine, IDisposable
         _lastQuery = query;
         _coTagMode = taggedMatches.Count > 0;
 
+        SendSearchCompleted(statusText: "", opName: "");
+    }
+
+    public async Task SearchByTagInScopeAsync(
+        TagSearchQuery query,
+        SearchIdScope scope,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Interlocked.Increment(ref _coTagContextVersion);
+        _coTagMode = false;
+        _lastQuery = TagSearchQuery.Empty;
+        InvalidateCoTagQuerySession();
+        _fullCoTags.Clear();
+
+        if (query is null || query.IsEmpty || scope is null || scope.IsEmpty)
+        {
+            SearchResultFiles = new();
+            SendSearchCompleted(statusText: "", opName: "");
+            return;
+        }
+
+        var matched = await Task.Run(
+            () => _metaRepo.ExecuteScopedTagQueryAsync(query, scope, cancellationToken),
+            cancellationToken);
+        matched.Sort(StringComparer.OrdinalIgnoreCase);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        SearchResultFiles = matched;
+        _lastQuery = query;
+        _coTagMode = !query.OnlyUntagged && matched.Count > 0;
         SendSearchCompleted(statusText: "", opName: "");
     }
 

@@ -474,6 +474,7 @@ public partial class MainWindowViewModel : ViewModelBase
     public async Task InitializeAsync()
     {
         AppSettings = await _settingsRepo.LoadAsync();
+        SearchWorkspace.LoadSavedSearchScope(AppSettings);
         _pageManager.InitializeDecodeWidth(0);
         AppSettings.ImagesPerPage = ImagePaging.Clamp(AppSettings.ImagesPerPage);
         _pageManager.PageSize = AppSettings.ImagesPerPage;

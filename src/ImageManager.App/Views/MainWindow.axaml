@@ -628,11 +628,7 @@
                         </StackPanel>
                         <Button Grid.Column="1" Content="搜索" Width="48" Height="34" Padding="0"
                                 Classes="workspace-primary" Command="{Binding SearchByTagCommand}" ToolTip.Tip="按 Tag 搜索"/>
-                        <ComboBox Grid.Column="2" Classes="toolbar-compact" Width="118" Height="34" Padding="6,4"
-                                  SelectedIndex="{Binding SearchScope}" AutomationProperties.Name="搜索范围">
-                            <ComboBoxItem><TextBlock Text="{Binding CurrentSearchScopeText}"/></ComboBoxItem>
-                            <ComboBoxItem><TextBlock Text="{Binding RecursiveSearchScopeText}"/></ComboBoxItem>
-                        </ComboBox>
+                        <controls:SearchScopePicker Grid.Column="2" DataContext="{Binding ScopePicker}"/>
                         <Button x:Name="BtnWorkspaceSuggestionsA" Grid.Column="3" Content="标签联想" Width="60" Height="34" Padding="0"
                                 Classes="workspace-quiet" Click="WorkspaceSuggestions_Click"/>
                     </Grid>
@@ -676,7 +672,7 @@
                                ToolTip.Tip="{Binding RegionSearchStatus}"/>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                    <CheckBox Content="{Binding IncludeChildrenText}" IsChecked="{Binding RegionSearchRecursive}"/>
+                    <controls:SearchScopePicker DataContext="{Binding ScopePicker}"/>
                     <Button Content="停止" Classes="workspace-quiet" IsVisible="{Binding IsRegionSearchBusy}" Click="RegionStop_Click"/>
                     <Button Content="返回图库" Classes="workspace-quiet" Click="RegionExit_Click"/>
                 </StackPanel>
