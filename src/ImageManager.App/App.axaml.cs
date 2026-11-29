@@ -75,6 +75,8 @@ public partial class App : Application
         catch (Exception ex) { AppLogger.Warn($"Folder scan shutdown failed: {ex.Message}"); }
         try { (Services.GetService<FolderTreeCacheService>() as IDisposable)?.Dispose(); }
         catch (Exception ex) { AppLogger.Warn($"Folder tree cache shutdown failed: {ex.Message}"); }
+        try { Services.GetService<ISidecarVectorStore>()?.Dispose(); }
+        catch (Exception ex) { AppLogger.Warn($"Sidecar vector store shutdown failed: {ex.Message}"); }
     }
 
     public static Task<bool> ShutdownMediaProcessesAsync(TimeSpan timeout)
@@ -157,20 +159,23 @@ public partial class App : Application
         services.AddSingleton<IHashService, HashService>();
         services.AddSingleton(new Qwen3VlEmbeddingService(cacheDir));
         services.AddSingleton<ISemanticEmbeddingService>(sp => sp.GetRequiredService<Qwen3VlEmbeddingService>());
+        services.AddSingleton<ISidecarVectorStore>(_ =>
+            new SidecarVectorStore(System.IO.Path.Combine(cacheDir, "vectors"), dbFactory));
         services.AddSingleton<ISimilarImageService, SimilarImageService>();
         var modelsRoot = System.IO.Path.Combine(cacheDir, "models");
         var onnxWorker = new OnnxWorkerClient(modelsRoot);
         services.AddSingleton(onnxWorker);
         services.AddSingleton(new SscdEmbeddingService(modelsRoot, onnxWorker));
         services.AddSingleton<SscdIndexWriter>();
-        services.AddSingleton(_ => new RegionCandidateSnapshotCache(dbPath));
         services.AddSingleton<IRegionSearchService>(sp => new RegionSearchService(
             sp.GetRequiredService<IImageEmbeddingRepository>(),
             sp.GetRequiredService<ImageEmbeddingRepository>(),
             sp.GetRequiredService<SscdEmbeddingService>(),
             sp.GetRequiredService<PixaiTagService>(),
             modelsRoot,
-            sp.GetRequiredService<RegionCandidateSnapshotCache>()));
+            snapshots: null,
+            sidecarStore: sp.GetRequiredService<ISidecarVectorStore>(),
+            metaRepository: sp.GetRequiredService<IImageMetaReadRepository>()));
         services.AddSingleton<IScreenCaptureService, WindowsScreenCaptureService>();
         services.AddSingleton<ScreenCaptureCoordinator>();
         services.AddSingleton<IVectorIndexService, VectorIndexService>();

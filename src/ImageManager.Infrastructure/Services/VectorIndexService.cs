@@ -19,6 +19,7 @@ public sealed class VectorIndexService : IVectorIndexService
     private readonly ISimilarImageService _similarImageService;
     private readonly SscdEmbeddingService? _sscd;
     private readonly SscdIndexWriter? _sscdWriter;
+    private readonly ISidecarVectorStore? _sidecarStore;
     private readonly object _stateLock = new();
     private CancellationTokenSource? _runCancellation;
     private volatile bool _paused;
@@ -30,7 +31,8 @@ public sealed class VectorIndexService : IVectorIndexService
         ISemanticEmbeddingService semanticEmbedding,
         ISimilarImageService similarImageService,
         SscdEmbeddingService? sscd = null,
-        SscdIndexWriter? sscdWriter = null)
+        SscdIndexWriter? sscdWriter = null,
+        ISidecarVectorStore? sidecarStore = null)
     {
         _repository = repository;
         _metaRepository = metaRepository;
@@ -38,6 +40,7 @@ public sealed class VectorIndexService : IVectorIndexService
         _similarImageService = similarImageService;
         _sscd = sscd;
         _sscdWriter = sscdWriter;
+        _sidecarStore = sidecarStore;
     }
 
     public bool IsRunning => Volatile.Read(ref _running) != 0;
@@ -101,7 +104,11 @@ public sealed class VectorIndexService : IVectorIndexService
             {
                 var candidateIds = candidates.Select(item => item.ImageMetaId).ToArray();
                 if (scope.IsAll)
+                {
                     await _repository.DeleteModelAsync(modelKey, modelVersion);
+                    if (_sidecarStore is not null)
+                        await _sidecarStore.DeleteModelAsync(modelKey, modelVersion, token);
+                }
                 else
                     await _repository.DeleteModelForImagesAsync(modelKey, modelVersion, candidateIds);
 

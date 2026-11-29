@@ -4,6 +4,7 @@ using ImageManager.Common.Helpers;
 using ImageManager.Core.Models;
 using ImageManager.Core.Search;
 using ImageManager.Core.Services;
+using ImageManager.Infrastructure.Data.Repositories;
 using ImageManager.Infrastructure.Hashing;
 
 namespace ImageManager.Infrastructure.Services;
@@ -14,6 +15,8 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
 
     private readonly ISemanticEmbeddingService _semanticEmbedding;
     private readonly SimilaritySnapshotManager _snapshotManager;
+    private readonly IImageMetaReadRepository? _metaRepository;
+    private readonly ISidecarVectorStore? _sidecarStore;
 
     internal int PerceptualSnapshotBuildCount => _snapshotManager.PerceptualSnapshotBuildCount;
     internal Action? PerceptualSnapshotBuildingHook
@@ -31,17 +34,26 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
         IImageMetaRepository metaRepository,
         IImageEmbeddingRepository embeddingRepository,
         ISemanticEmbeddingService semanticEmbedding,
-        IHashDataVersionTracker? versionTracker = null)
-        : this(new SimilaritySnapshotManager(metaRepository, embeddingRepository, versionTracker), semanticEmbedding)
+        IHashDataVersionTracker? versionTracker = null,
+        ISidecarVectorStore? sidecarStore = null)
+        : this(
+            new SimilaritySnapshotManager(metaRepository, embeddingRepository, versionTracker),
+            semanticEmbedding,
+            metaRepository,
+            sidecarStore)
     {
     }
 
     internal SimilarImageService(
         SimilaritySnapshotManager snapshotManager,
-        ISemanticEmbeddingService semanticEmbedding)
+        ISemanticEmbeddingService semanticEmbedding,
+        IImageMetaReadRepository? metaRepository = null,
+        ISidecarVectorStore? sidecarStore = null)
     {
         _snapshotManager = snapshotManager ?? throw new ArgumentNullException(nameof(snapshotManager));
         _semanticEmbedding = semanticEmbedding ?? throw new ArgumentNullException(nameof(semanticEmbedding));
+        _metaRepository = metaRepository;
+        _sidecarStore = sidecarStore;
         AppLogger.MemAlways("SimilarSearch.");
         AppLogger.MemAlways("VectorSearch.");
     }
@@ -152,6 +164,12 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
 
         var candidatePaths = candidateSet.ToArray();
         var (modelKey, modelVersion) = GetModel(mode);
+        if (mode == SimilaritySearchMode.Semantic && _sidecarStore is not null && _metaRepository is not null)
+        {
+            return await SearchSemanticViaSidecarAsync(
+                queryVector, candidatePaths, modelKey, modelVersion, excludedPath, limit, ct);
+        }
+
         _snapshotManager.OnVectorSearchStarted();
         VectorSnapshotLoadResult snapshotLoad;
         try
@@ -214,6 +232,79 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
             AppLogger.Memory($"VectorSearch.End mode={mode} candidates={candidatePaths.Length} batches={snapshotLoad.BatchCount} queued={queue.Count} cacheHit={snapshotLoad.CacheHit} cacheBuild={snapshotLoad.CacheBuilt}");
             _snapshotManager.OnVectorSearchEnded();
         }
+    }
+
+    private async Task<List<SimilaritySearchResult>> SearchSemanticViaSidecarAsync(
+        float[] queryVector,
+        string[] candidatePaths,
+        string modelKey,
+        string modelVersion,
+        string? excludedPath,
+        int limit,
+        CancellationToken ct)
+    {
+        var watch = Stopwatch.StartNew();
+        var filteredPaths = excludedPath is null
+            ? candidatePaths.ToList()
+            : candidatePaths.Where(p => !string.Equals(p, excludedPath, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        var pathToId = await _metaRepository!.GetIdsByPathsAsync(filteredPaths);
+        ct.ThrowIfCancellationRequested();
+        if (pathToId.Count == 0)
+            return [];
+
+        var idToPath = new Dictionary<long, string>(pathToId.Count);
+        var allowedIds = new HashSet<long>(pathToId.Count);
+        foreach (var pair in pathToId)
+        {
+            idToPath[pair.Value] = pair.Key;
+            allowedIds.Add(pair.Value);
+        }
+
+        await _sidecarStore!.EnsureSyncedFromDatabaseAsync(modelKey, modelVersion, queryVector.Length, ct);
+
+        var fetchLimit = Math.Min(allowedIds.Count, Math.Max(limit * 4, 200));
+        SidecarVectorSearchResult searchResult;
+        List<SimilaritySearchResult> results;
+        var checkedFiles = 0;
+
+        while (true)
+        {
+            searchResult = await _sidecarStore.SearchTopKAsync(
+                modelKey, modelVersion, queryVector.Length, queryVector, allowedIds, fetchLimit, ct);
+
+            results = new List<SimilaritySearchResult>(Math.Min(limit, searchResult.Matches.Count));
+            checkedFiles = 0;
+            foreach (var match in searchResult.Matches)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!idToPath.TryGetValue(match.ImageMetaId, out var path))
+                    continue;
+
+                checkedFiles++;
+                if (!ImageEmbeddingRepository.MatchesSearchFileState(path, match.SourceFileSize, match.SourceLastWriteTicks))
+                    continue;
+
+                results.Add(new SimilaritySearchResult(path, match.Score));
+                if (results.Count >= limit)
+                    break;
+            }
+
+            if (results.Count >= limit ||
+                searchResult.Matches.Count < fetchLimit ||
+                fetchLimit >= allowedIds.Count)
+            {
+                break;
+            }
+
+            fetchLimit = Math.Min(allowedIds.Count, fetchLimit * 4);
+        }
+
+        AppLogger.Memory(
+            $"VectorSearch.End mode=Semantic backend=sidecar twoStage={searchResult.UsedTwoStageBq1} " +
+            $"candidates={candidatePaths.Length} evaluated={searchResult.EvaluatedCount} checkedFiles={checkedFiles} " +
+            $"returned={results.Count} elapsedMs={watch.ElapsedMilliseconds}");
+        return results;
     }
 
     public void InvalidateVectorSnapshots()

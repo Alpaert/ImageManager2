@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using ImageManager.Common.Helpers;
 using ImageManager.Core.Models;
+using ImageManager.Core.Search;
 using ImageManager.Core.Services;
 using ImageManager.Infrastructure.Data.Repositories;
 using ImageManager.Infrastructure.Imaging;
@@ -15,7 +16,9 @@ public sealed class RegionSearchService(
     SscdEmbeddingService sscd,
     PixaiTagService pixai,
     string modelsRoot,
-    RegionCandidateSnapshotCache? snapshots = null) : IRegionSearchService
+    RegionCandidateSnapshotCache? snapshots = null,
+    ISidecarVectorStore? sidecarStore = null,
+    IImageMetaReadRepository? metaRepository = null) : IRegionSearchService
 {
     private const int PixaiDimension = 1024;
     private const long MaximumRegionSourcePixels = 32_000_000;
@@ -50,6 +53,12 @@ public sealed class RegionSearchService(
         {
             AppLogger.Info($"RegionSearch.Ranked mode={mode} rankMs=0 totalMs={watch.ElapsedMilliseconds}");
             return new RegionSearchResponse([], 0, 0);
+        }
+
+        if (sidecarStore is not null && metaRepository is not null)
+        {
+            return await SearchViaSidecarAsync(
+                imagePath, region, paths, excludedPath, candidateCount, model, mode, isOriginal, limit, watch, ct);
         }
 
         Task<List<ImageEmbeddingRecord>> LoadRowsAsync(CancellationToken token) => isOriginal
@@ -107,6 +116,116 @@ public sealed class RegionSearchService(
             .Take(limit).ToArray(), ct);
         AppLogger.Info($"RegionSearch.Ranked mode={mode} rankMs={rankWatch.ElapsedMilliseconds} totalMs={watch.ElapsedMilliseconds}");
         return new RegionSearchResponse(results, usable.Count, candidateCount);
+    }
+
+    private async Task<RegionSearchResponse> SearchViaSidecarAsync(
+        string imagePath,
+        ImageRegion? region,
+        HashSet<string> candidatePaths,
+        string? excludedPath,
+        int candidateCount,
+        RegionCandidateModel model,
+        RegionSearchMode mode,
+        bool isOriginal,
+        int limit,
+        Stopwatch totalWatch,
+        CancellationToken ct)
+    {
+        var prepWatch = Stopwatch.StartNew();
+        var filteredPaths = excludedPath is null
+            ? candidatePaths.ToList()
+            : candidatePaths.Where(p => !string.Equals(p, excludedPath, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        var pathToId = await metaRepository!.GetIdsByPathsAsync(filteredPaths);
+        ct.ThrowIfCancellationRequested();
+
+        var idToPath = new Dictionary<long, string>(pathToId.Count);
+        var allowedIds = new HashSet<long>(pathToId.Count);
+        foreach (var pair in pathToId)
+        {
+            idToPath[pair.Value] = pair.Key;
+            allowedIds.Add(pair.Value);
+        }
+
+        await sidecarStore!.EnsureSyncedFromDatabaseAsync(model.Key, model.Version, model.Dimension, ct);
+        var syncMs = prepWatch.ElapsedMilliseconds;
+        AppLogger.Info($"RegionSearch.SidecarReady mode={mode} candidates={candidateCount} mappedIds={allowedIds.Count} syncMs={syncMs}");
+
+        if (allowedIds.Count == 0 || limit == 0)
+            return new RegionSearchResponse([], 0, candidateCount);
+
+        if (isOriginal && !sscd.IsAvailable)
+            throw new InvalidOperationException("SSCD 模型不可用，请先安装模型。");
+
+        float[] query;
+        if (isOriginal)
+        {
+            using var bitmap = await Task.Run(() => region is null
+                ? InferenceImageLoader.DecodeForInference(imagePath) ?? throw new InvalidDataException("无法解码查询图片。")
+                : DecodeRegion(imagePath, region), ct);
+            AppLogger.Info($"RegionSearch.QueryDecoded mode={mode} ms={totalWatch.ElapsedMilliseconds}");
+            query = await sscd.EncodeAsync(bitmap, ct);
+        }
+        else
+        {
+            using var bitmap = await Task.Run(() => DecodePixaiQuery(imagePath, region), ct);
+            AppLogger.Info($"RegionSearch.QueryDecoded mode={mode} ms={totalWatch.ElapsedMilliseconds}");
+            query = await pixai.EncodeSearchRegionAsync(bitmap, Path.Combine(modelsRoot, "pixai"), ct);
+        }
+
+        AppLogger.Info($"RegionSearch.QueryEncoded mode={mode} ms={totalWatch.ElapsedMilliseconds}");
+        if (!IsUsableVector(query, model.Dimension))
+            throw new InvalidOperationException("无法提取查询图片的有效向量。");
+
+        // Lazy File Validation: 仅对侧车召回的 Top (limit × 4) 候选验证磁盘文件状态，避免全盘 FileInfo 扫盘。
+        var rankWatch = Stopwatch.StartNew();
+        var fetchLimit = Math.Min(allowedIds.Count, Math.Max(limit * 4, 200));
+        SidecarVectorSearchResult searchResult;
+        List<SimilaritySearchResult> validatedResults;
+        long fileCheckMs;
+        int checkedFiles;
+
+        while (true)
+        {
+            searchResult = await sidecarStore.SearchTopKAsync(
+                model.Key, model.Version, model.Dimension, query, allowedIds, fetchLimit, ct);
+
+            var fileCheckWatch = Stopwatch.StartNew();
+            validatedResults = new List<SimilaritySearchResult>(Math.Min(limit, searchResult.Matches.Count));
+            checkedFiles = 0;
+
+            foreach (var match in searchResult.Matches)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!idToPath.TryGetValue(match.ImageMetaId, out var path))
+                    continue;
+
+                checkedFiles++;
+                if (!MatchesFileState(path, match.SourceFileSize, match.SourceLastWriteTicks))
+                    continue;
+
+                validatedResults.Add(new SimilaritySearchResult(path, match.Score));
+                if (validatedResults.Count >= limit)
+                    break;
+            }
+
+            fileCheckMs = fileCheckWatch.ElapsedMilliseconds;
+            if (validatedResults.Count >= limit ||
+                searchResult.Matches.Count < fetchLimit ||
+                fetchLimit >= allowedIds.Count)
+            {
+                break;
+            }
+
+            fetchLimit = Math.Min(allowedIds.Count, fetchLimit * 4);
+        }
+
+        AppLogger.Info(
+            $"RegionSearch.Ranked mode={mode} backend=sidecar twoStage={searchResult.UsedTwoStageBq1} " +
+            $"evaluated={searchResult.EvaluatedCount} checkedFiles={checkedFiles} " +
+            $"rankMs={rankWatch.ElapsedMilliseconds} fileCheckMs={fileCheckMs} totalMs={totalWatch.ElapsedMilliseconds}");
+
+        return new RegionSearchResponse(validatedResults, searchResult.EvaluatedCount, candidateCount);
     }
 
     internal static List<ImageEmbeddingRecord> FilterCurrentCandidates(
