@@ -22,12 +22,14 @@
             BorderBrush="{DynamicResource WorkspaceLineBrush}" BorderThickness="1"
             CornerRadius="8" Padding="11" ClipToBounds="True">
         <Grid RowDefinitions="Auto,Auto,*,Auto,Auto,Auto" RowSpacing="8">
-            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="4">
+            <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="4">
                 <TextBlock Text="搜索图片" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"
                            Foreground="{DynamicResource WorkspaceTextBrush}"/>
                 <Button x:Name="ChangeButton" Grid.Column="1" Classes="workspace-quiet region-tool"
                         Content="换图" IsVisible="False" Click="Choose_Click"/>
-                <Button Grid.Column="2" Classes="workspace-quiet region-tool" Content="粘贴图片"
+                <Button x:Name="CaptureButton" Grid.Column="2" Classes="workspace-quiet region-tool" Content="截图"
+                        ToolTip.Tip="框选桌面任意区域并立即搜图" Click="Capture_Click"/>
+                <Button Grid.Column="3" Classes="workspace-quiet region-tool" Content="粘贴图片"
                         ToolTip.Tip="从剪贴板粘贴图片文件或位图" Click="Paste_Click"/>
             </Grid>
             <Border Grid.Row="1" HorizontalAlignment="Left" Background="{DynamicResource WorkspaceCanvasBrush}"
@@ -56,9 +58,14 @@
                               Stroke="{DynamicResource WorkspaceMutedBrush}" Opacity="0.75"
                               Data="M2,3 H20 V17 H2 Z M2,14 L7,9 L12,14 L15,11 L20,16 M14,7 H15"
                               HorizontalAlignment="Center"/>
-                        <Button Content="选择图片" Classes="workspace-quiet workspace-preview-active"
-                                HorizontalAlignment="Center" Click="Choose_Click"/>
-                        <TextBlock Text="也可拖入或粘贴图片" Classes="region-muted" TextAlignment="Center"/>
+                        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+                            <Button Content="选择图片" Classes="workspace-quiet workspace-preview-active"
+                                    Click="Choose_Click"/>
+                            <Button Content="屏幕截图" Classes="workspace-quiet"
+                                    ToolTip.Tip="框选桌面任意区域并立即搜图"
+                                    Click="Capture_Click"/>
+                        </StackPanel>
+                        <TextBlock Text="也可拖入、粘贴或直接截屏搜索" Classes="region-muted" TextAlignment="Center"/>
                     </StackPanel>
                 </Panel>
             </Border>

@@ -171,6 +171,8 @@ public partial class App : Application
             sp.GetRequiredService<PixaiTagService>(),
             modelsRoot,
             sp.GetRequiredService<RegionCandidateSnapshotCache>()));
+        services.AddSingleton<IScreenCaptureService, WindowsScreenCaptureService>();
+        services.AddSingleton<ScreenCaptureCoordinator>();
         services.AddSingleton<IVectorIndexService, VectorIndexService>();
         services.AddSingleton<IDuplicateService, DuplicateService>();
         services.AddSingleton<IVideoService, VideoService>();
@@ -377,7 +379,11 @@ public partial class App : Application
             {
                 vm.StatusText = startupRecoveryNotice;
             }
-            desktop.MainWindow = new MainWindow { DataContext = vm };
+            desktop.MainWindow = new MainWindow
+            {
+                DataContext = vm,
+                ScreenCaptureCoordinator = Services.GetRequiredService<ScreenCaptureCoordinator>()
+            };
             desktop.MainWindow.Closed += (_, _) => desktop.Shutdown();
             // MainWindow closes after bounded background inference cleanup.
             // Repeating it here would put the native wait back on the UI thread.

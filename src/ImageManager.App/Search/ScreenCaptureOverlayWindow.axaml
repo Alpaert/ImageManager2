@@ -1,0 +1,78 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:search="using:ImageManager.App.Search"
+        x:Class="ImageManager.App.Search.ScreenCaptureOverlayWindow"
+        Title="屏幕截图"
+        WindowDecorations="None"
+        Topmost="True"
+        ShowInTaskbar="False"
+        CanResize="False"
+        Focusable="True"
+        Background="Black"
+        WindowStartupLocation="Manual">
+    <Window.Styles>
+        <Style Selector="Button.capture-action">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="#F0F2F7"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="CornerRadius" Value="5"/>
+            <Setter Property="Padding" Value="10,5"/>
+            <Setter Property="MinHeight" Value="28"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style Selector="Button.capture-action:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#323846"/>
+        </Style>
+        <Style Selector="Button.capture-confirm">
+            <Setter Property="Background" Value="#3D7CC9"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="CornerRadius" Value="5"/>
+            <Setter Property="Padding" Value="12,5"/>
+            <Setter Property="MinHeight" Value="28"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style Selector="Button.capture-confirm:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#4A89D6"/>
+        </Style>
+    </Window.Styles>
+    <Panel>
+        <search:ScreenCaptureCanvas x:Name="CaptureCanvas"
+                                    Focusable="True"
+                                    PointerPressed="Canvas_PointerPressed"
+                                    PointerMoved="Canvas_PointerMoved"
+                                    PointerReleased="Canvas_PointerReleased"
+                                    PointerCaptureLost="Canvas_PointerCaptureLost"
+                                    PointerExited="Canvas_PointerExited"/>
+        <Canvas x:Name="OverlayHudLayer">
+            <Border x:Name="ActionBar"
+                    IsVisible="False"
+                    Background="#E6191C24"
+                    BorderBrush="#59FFFFFF"
+                    BorderThickness="1"
+                    CornerRadius="7"
+                    Padding="5,4"
+                    BoxShadow="0 6 20 0 #66000000"
+                    PointerEntered="ActionBar_PointerEntered"
+                    PointerExited="ActionBar_PointerExited">
+                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                    <Button Classes="capture-action" Content="重选"
+                            ToolTip.Tip="清除当前选区并重新框选 (右键)"
+                            Click="Reselect_Click"/>
+                    <Button Classes="capture-action" Content="取消"
+                            ToolTip.Tip="退出截图 (Esc)"
+                            Click="Cancel_Click"/>
+                    <Border Width="1" Height="16" Background="#38FFFFFF" Margin="2,0"/>
+                    <Button Classes="capture-confirm" Content="✓ 搜图"
+                            ToolTip.Tip="使用当前截图立即搜索 (Enter / 双击选区)"
+                            Click="Confirm_Click"/>
+                </StackPanel>
+            </Border>
+        </Canvas>
+    </Panel>
+</Window>

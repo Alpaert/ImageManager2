@@ -277,6 +277,8 @@
 		</Style>
 	</Window.Styles>
     <Grid x:Name="RootGrid" Focusable="True" ColumnDefinitions="210,*,0,0" RowDefinitions="Auto,Auto,*,Auto">
+        <!-- 1x1 透明无交互 GPU 缓存清理钩子：仅在截图覆盖窗退出后触发单帧 GRContext.PurgeUnlockedResources -->
+        <search:SkiaGpuCachePurger x:Name="GpuCachePurger" HorizontalAlignment="Left" VerticalAlignment="Top"/>
 
         <!-- Left Sidebar -->
         <Border x:Name="WorkspaceSidebar" Grid.Column="0" Grid.RowSpan="4"
@@ -521,11 +523,14 @@
                                         </Border>
                                         <StackPanel Orientation="Horizontal" Spacing="8">
                                             <Button Content="框选搜图…" Classes="workspace-quiet" Click="ExternalRegionSearch_Click"/>
-                                            <CheckBox x:Name="ImageDropRegionCheckBox" Content="拖入时框选" FontSize="12"
-                                                      IsChecked="{Binding UseRegionSearchOnImageDrop, Mode=TwoWay}"
-                                                      Click="ImageDropRegionOption_Click"
-                                                      ToolTip.Tip="勾选后拖入图片进入框选；取消勾选按上方所选模式搜索"/>
+                                            <Button Content="截图搜图" Classes="workspace-quiet"
+                                                    ToolTip.Tip="框选桌面任意区域并立即搜图"
+                                                    Click="CaptureRegionSearch_Click"/>
                                         </StackPanel>
+                                        <CheckBox x:Name="ImageDropRegionCheckBox" Content="拖入时框选" FontSize="12"
+                                                  IsChecked="{Binding UseRegionSearchOnImageDrop, Mode=TwoWay}"
+                                                  Click="ImageDropRegionOption_Click"
+                                                  ToolTip.Tip="勾选后拖入图片进入框选；取消勾选按上方所选模式搜索"/>
                                         <Button Content="停止搜索" Classes="workspace-quiet" HorizontalAlignment="Left"
                                                 Click="BtnStopSearch_Click"/>
                                     </StackPanel>
@@ -815,7 +820,7 @@
             </StackPanel>
         </DockPanel>
         <TextBlock x:Name="RegionEmptyState" Grid.Column="1" Grid.Row="1" IsVisible="False"
-                   Text="选择或拖入图片后，搜索结果会显示在这里" TextWrapping="Wrap"
+                   Text="选择、拖入、粘贴或截图后，搜索结果会显示在这里" TextWrapping="Wrap"
                    HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24" Classes="workspace-meta"/>
             <!-- A single content surface: folders and media scroll together. -->
         <ScrollViewer x:Name="ThumbnailScrollViewer" Grid.Column="1" Grid.Row="1">

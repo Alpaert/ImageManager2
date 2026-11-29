@@ -4,6 +4,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using ImageManager.App.Controls;
+using ImageManager.App.Search;
 using ImageManager.App.ViewModels;
 using ImageManager.Common.Constants;
 using ImageManager.Common.Helpers;
@@ -13,6 +14,7 @@ namespace ImageManager.App.Views;
 public partial class MainWindow
 {
     private MainWindowViewModel? _regionViewModel;
+    internal ScreenCaptureCoordinator? ScreenCaptureCoordinator { get; set; }
     private bool _regionUiWasActive;
     private bool _regionDetailsWasOpen;
     private int _regionOpenVersion;
@@ -26,6 +28,7 @@ public partial class MainWindow
             StopWheelAnimation();
             AppLogger.Info("[RegionSearch.PickerPrepared]");
         };
+        RegionSearchEditor.CaptureRequested += RegionCapture_Click;
         RegionSearchEditor.InputChanging += (_, _) =>
         {
             if (DataContext is MainWindowViewModel vm && vm.IsRegionSearchActive)
@@ -190,5 +193,117 @@ public partial class MainWindow
         CloseHoverPreview();
         Vm.SetRegionDetailsPaneOpen(open);
         ApplyWorkspaceGeometry(ClientSize.Width, ClientSize.Height);
+    }
+
+    private async void CaptureRegionSearch_Click(object? sender, RoutedEventArgs e) =>
+        await CaptureAndSearchRegionAsync(fromToolbar: true);
+
+    private async void RegionCapture_Click(object? sender, EventArgs e) =>
+        await CaptureAndSearchRegionAsync(fromToolbar: false);
+
+    private async Task CaptureAndSearchRegionAsync(bool fromToolbar)
+    {
+        if (_windowCloseStarted || !IsVisible)
+            return;
+
+        var coordinator = ScreenCaptureCoordinator;
+        if (coordinator is null)
+        {
+            const string unavailable = "桌面截图服务尚未初始化。";
+            if (!fromToolbar && Vm.IsRegionSearchActive)
+                RegionSearchEditor.ShowFeedbackMessage(unavailable);
+            else
+                Vm.StatusText = unavailable;
+            return;
+        }
+
+        if (Vm.IsRegionSearchActive)
+            RegionSearchEditor.CancelInteraction();
+
+        var result = await coordinator.CaptureRegionAsync(
+            this,
+            prepareBeforeCapture: () =>
+            {
+                ImageSearchButtonA.Flyout?.Hide();
+                CloseHoverPreview();
+                StopWheelAnimation();
+                return Task.CompletedTask;
+            },
+            gpuCachePurger: GpuCachePurger);
+
+        if (result.Status == ScreenCaptureStatus.Cancelled)
+            return;
+
+        if (result.Status == ScreenCaptureStatus.Failed || string.IsNullOrWhiteSpace(result.SavedImagePath))
+        {
+            var error = result.ErrorMessage ?? "屏幕截图失败。";
+            if (!fromToolbar && Vm.IsRegionSearchActive)
+                RegionSearchEditor.ShowFeedbackMessage(error);
+            else
+                Vm.StatusText = error;
+            return;
+        }
+
+        if (_windowCloseStarted || !IsVisible)
+        {
+            TryDeleteCaptureFile(result.SavedImagePath);
+            return;
+        }
+
+        if (Vm.IsRegionSearchActive)
+        {
+            await RegionSearchEditor.LoadTemporaryImageAsync(
+                result.SavedImagePath,
+                RegionSearchInputBehavior.SearchWholeImage);
+            return;
+        }
+
+        await OpenRegionSearchWithCapturedImageAsync(result.SavedImagePath);
+    }
+
+    private async Task OpenRegionSearchWithCapturedImageAsync(string capturedPath)
+    {
+        var version = ++_regionOpenVersion;
+        var folder = Vm.CurrentFolder;
+        ImageSearchButtonA.Flyout?.Hide();
+        CloseHoverPreview();
+        if (Vm.SearchByTagCommand.ExecutionTask is { IsCompleted: false } tagSearch)
+        {
+            try { await tagSearch; }
+            catch (Exception ex) { AppLogger.Warn($"等待标签搜索完成: {ex.Message}"); }
+        }
+
+        await Dispatcher.Yield(DispatcherPriority.Background);
+        if (_windowCloseStarted || !IsVisible || version != _regionOpenVersion || folder != Vm.CurrentFolder)
+        {
+            TryDeleteCaptureFile(capturedPath);
+            return;
+        }
+
+        RegionSearchEditor.CancelInteraction();
+        RegionSearchEditor.InputBehavior = RegionSearchInputBehavior.AwaitSelection;
+        if (!Vm.IsRegionSearchActive)
+        {
+            Vm.BeginRegionSearchSession(ThumbnailScrollViewer.Offset.Y);
+            UpdateRegionSearchPresentation();
+            RegionSearchEditor.Mode = ImageManager.Core.Models.RegionSearchMode.SimilarContent;
+        }
+
+        await RegionSearchEditor.LoadTemporaryImageAsync(
+            capturedPath,
+            RegionSearchInputBehavior.SearchWholeImage);
+    }
+
+    private static void TryDeleteCaptureFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ScreenCapture] 清理未使用的临时截图失败: {ex.Message}");
+        }
     }
 }

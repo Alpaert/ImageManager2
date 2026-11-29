@@ -274,7 +274,7 @@ public partial class SearchWorkspaceViewModel : ViewModelBase
     public void UpdateRegionSearchInputState(string? path, ImageRegion? region, RegionSearchMode mode, bool awaitingSelection)
     {
         if (!IsRegionSearchActive) return;
-        RegionSearchInputName = path is null ? "尚未选择图片" : Path.GetFileName(path);
+        RegionSearchInputName = ScreenCaptureGeometry.FormatInputDisplayName(path);
         RegionSearchConditionText = (mode == RegionSearchMode.FindOriginal ? "找原图 · " : "相似内容 · ") +
             (awaitingSelection ? "等待框选" : region is null ? "整图" : "框选区域");
         if (path is null || awaitingSelection)
@@ -299,7 +299,7 @@ public partial class SearchWorkspaceViewModel : ViewModelBase
         if (!IsRegionSearchActive) return;
         SuspendRegionSearch();
         _regionInput = (path, region, mode);
-        RegionSearchInputName = Path.GetFileName(path);
+        RegionSearchInputName = ScreenCaptureGeometry.FormatInputDisplayName(path);
         RegionSearchConditionText = (mode == RegionSearchMode.FindOriginal ? "找原图 · " : "相似内容 · ") +
                                     (region is null ? "整图" : "框选区域");
         var version = _regionRequestVersion;
