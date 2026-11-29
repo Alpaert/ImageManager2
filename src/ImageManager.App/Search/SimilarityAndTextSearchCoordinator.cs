@@ -18,6 +18,8 @@ public sealed class SimilarityAndTextSearchCoordinator
     private readonly IRegionSearchService? _regionSearchService;
     private readonly ITagSearchEngine _tagSearch;
     private readonly PageManager _pageManager;
+    private readonly ISearchScopeResolver? _scopeResolver;
+    private readonly Func<BrowseLocation?>? _getCurrentLocation;
 
     private readonly Func<AppSettings> _getAppSettings;
     private readonly Func<int> _getCurrentPage;
@@ -72,12 +74,16 @@ public sealed class SimilarityAndTextSearchCoordinator
         Func<Func<bool>, bool, Task<bool>> rebuildSearchDisplayAsync,
         Action notifyFolderSectionSearchStateChanged,
         Func<Task> navigateToFirstResultAsync,
-        Action<string[]> schedulePerceptualHashRepair)
+        Action<string[]> schedulePerceptualHashRepair,
+        ISearchScopeResolver? scopeResolver = null,
+        Func<BrowseLocation?>? getCurrentLocation = null)
     {
         _similarService = similarService;
         _regionSearchService = regionSearchService;
         _tagSearch = tagSearch;
         _pageManager = pageManager;
+        _scopeResolver = scopeResolver;
+        _getCurrentLocation = getCurrentLocation;
         _getAppSettings = getAppSettings;
         _getCurrentPage = getCurrentPage;
         _getSearchScope = getSearchScope;
@@ -200,13 +206,32 @@ public sealed class SimilarityAndTextSearchCoordinator
             _setStatusText("正在搜索相似图片...");
             if (!_getIsShowingSearchResult()) _pageManager.SavePreSearchState(_getCurrentPage());
 
+            var resultLimit = Math.Clamp(_getAppSettings().SimilaritySearchResultLimit, 1, 500);
+            var location = _getCurrentLocation?.Invoke();
+            var recursive = _getSearchScope() != 0;
+            if (_scopeResolver is not null &&
+                _similarService.SupportsIdScopeSearch &&
+                location is { Kind: BrowseLocationKind.Physical })
+            {
+                var idScope = await _scopeResolver.ResolveIdScopeAsync(location, recursive, cts.Token);
+                if (!idScope.IsEmpty || mode != SimilaritySearchMode.Perceptual)
+                {
+                    cts.Token.ThrowIfCancellationRequested();
+                    if (!IsCurrent()) return;
+                    AppLogger.Info($"SimilarSearch backend=idScope scope={_getSearchScope()} scopedIds={idScope.EffectiveCount} mode={mode} file={filePath}");
+                    var idResults = await Task.Run(() => _similarService.SearchByImageInScopeAsync(
+                        filePath, idScope, mode, resultLimit, cts.Token), cts.Token);
+                    await ApplySimilarityResultsAsync(idResults, mode, IsCurrent, cts.Token, new MediaScopeSnapshot(location, recursive, 0, []));
+                    return;
+                }
+            }
+
             var searchScope = await _getSearchScopeAsync(cts.Token);
             var candidates = ScopePaths(searchScope);
             cts.Token.ThrowIfCancellationRequested();
             if (!IsCurrent()) return;
 
             AppLogger.Info($"SimilarSearch scope={_getSearchScope()} candidates={candidates.Count} mode={mode} file={filePath}");
-            var resultLimit = Math.Clamp(_getAppSettings().SimilaritySearchResultLimit, 1, 500);
             var results = await Task.Run(() => _similarService.SearchByImageAsync(
                 filePath, candidates, mode, resultLimit, cts.Token), cts.Token);
             await ApplySimilarityResultsAsync(results, mode, IsCurrent, cts.Token, searchScope);
@@ -235,13 +260,29 @@ public sealed class SimilarityAndTextSearchCoordinator
 
         try
         {
-            var searchScope = await _getSearchScopeAsync(token);
-            var candidates = ScopePaths(searchScope).Where(FileTypeConstants.IsImageFile).ToArray();
-            token.ThrowIfCancellationRequested();
             var service = _regionSearchService ?? throw new InvalidOperationException("局部搜图服务未配置。");
             var limit = Math.Clamp(_getAppSettings().SimilaritySearchResultLimit, 1, 500);
-            AppLogger.Info($"RegionSearch.Start request={version} mode={mode} candidates={candidates.Length}");
-            worker = Task.Run(() => service.SearchAsync(path, region, candidates, mode, limit, token), token);
+            var location = _getCurrentLocation?.Invoke();
+            var recursive = _getSearchScope() != 0;
+            MediaScopeSnapshot? searchScope;
+            if (_scopeResolver is not null &&
+                service.SupportsIdScopeSearch &&
+                location is { Kind: BrowseLocationKind.Physical })
+            {
+                var idScope = await _scopeResolver.ResolveIdScopeAsync(location, recursive, token);
+                token.ThrowIfCancellationRequested();
+                searchScope = new MediaScopeSnapshot(location, recursive, 0, []);
+                AppLogger.Info($"RegionSearch.Start request={version} backend=idScope mode={mode} scopedIds={idScope.EffectiveCount}");
+                worker = Task.Run(() => service.SearchInScopeAsync(path, region, idScope, mode, limit, token), token);
+            }
+            else
+            {
+                searchScope = await _getSearchScopeAsync(token);
+                var candidates = ScopePaths(searchScope).Where(FileTypeConstants.IsImageFile).ToArray();
+                token.ThrowIfCancellationRequested();
+                AppLogger.Info($"RegionSearch.Start request={version} mode={mode} candidates={candidates.Length}");
+                worker = Task.Run(() => service.SearchAsync(path, region, candidates, mode, limit, token), token);
+            }
             var result = await worker.WaitAsync(TimeSpan.FromMinutes(5), token);
             token.ThrowIfCancellationRequested();
 
@@ -295,10 +336,24 @@ public sealed class SimilarityAndTextSearchCoordinator
 
         try
         {
+            var resultLimit = Math.Clamp(_getAppSettings().SimilaritySearchResultLimit, 1, 500);
+            var location = _getCurrentLocation?.Invoke();
+            var recursive = _getSearchScope() != 0;
+            if (_scopeResolver is not null &&
+                _similarService.SupportsIdScopeSearch &&
+                location is { Kind: BrowseLocationKind.Physical })
+            {
+                var idScope = await _scopeResolver.ResolveIdScopeAsync(location, recursive, cts.Token);
+                cts.Token.ThrowIfCancellationRequested();
+                var idResults = await _similarService.SearchByTextInScopeAsync(query, idScope, resultLimit, cts.Token);
+                await ApplySimilarityResultsAsync(idResults, SimilaritySearchMode.Semantic,
+                    () => IsCurrentSearchRequest(version, cts), cts.Token, new MediaScopeSnapshot(location, recursive, 0, []));
+                return;
+            }
+
             var searchScope = await _getSearchScopeAsync(cts.Token);
             var candidates = ScopePaths(searchScope);
             cts.Token.ThrowIfCancellationRequested();
-            var resultLimit = Math.Clamp(_getAppSettings().SimilaritySearchResultLimit, 1, 500);
             var results = await _similarService.SearchByTextAsync(query, candidates, resultLimit, cts.Token);
             await ApplySimilarityResultsAsync(results, SimilaritySearchMode.Semantic,
                 () => IsCurrentSearchRequest(version, cts), cts.Token, searchScope);

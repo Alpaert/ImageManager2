@@ -20,6 +20,7 @@ public sealed class AiWorkspaceDialogFactory
     private readonly ISemanticEmbeddingService? _semanticEmbeddingService;
     private readonly IKaloscopeArtistService? _kaloscopeArtistService;
     private readonly IImageEmbeddingRepository? _imageEmbeddingRepo;
+    private readonly IVectorStorageMaintenanceService? _vectorStorageMaintenance;
 
     public AiWorkspaceDialogFactory(
         IArtistEmbeddingStore artistStore,
@@ -35,7 +36,8 @@ public sealed class AiWorkspaceDialogFactory
         IImageEmbeddingRepository? imageEmbeddingRepository = null,
         IArtistTagSuppressionRepository? artistTagSuppressionRepo = null,
         ICharacterTagSuppressionRepository? characterTagSuppressionRepo = null,
-        IChineseTagLibrary? chineseLib = null)
+        IChineseTagLibrary? chineseLib = null,
+        IVectorStorageMaintenanceService? vectorStorageMaintenance = null)
     {
         _artistStore = artistStore;
         _characterStore = characterStore;
@@ -48,6 +50,7 @@ public sealed class AiWorkspaceDialogFactory
         _kaloscopeArtistService = kaloscopeArtistService;
         RecognitionLibraryRepository = recognitionLibraryRepository;
         _imageEmbeddingRepo = imageEmbeddingRepository;
+        _vectorStorageMaintenance = vectorStorageMaintenance;
         ArtistTagSuppressionRepository = artistTagSuppressionRepo;
         RecognitionTagSync = new RecognitionTagSyncService(
             characterTagSuppressionRepo,
@@ -71,6 +74,11 @@ public sealed class AiWorkspaceDialogFactory
     public VectorIndexViewModel CreateVectorIndexViewModel() => new(
         _vectorIndexService ?? throw new InvalidOperationException("IVectorIndexService is not registered."),
         _semanticEmbeddingService ?? throw new InvalidOperationException("ISemanticEmbeddingService is not registered."));
+
+    public VectorStorageHealthViewModel? CreateVectorStorageHealthViewModel(Func<Task>? onStorageChangedAsync = null) =>
+        _vectorStorageMaintenance is not null
+            ? new VectorStorageHealthViewModel(_vectorStorageMaintenance, onStorageChangedAsync)
+            : null;
 
     public void ReleaseKaloscopeSession(Action<string> setStatus)
     {

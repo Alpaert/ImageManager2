@@ -30,7 +30,11 @@ public partial class SettingsCenterWindow : Window
     private void OnWindowOpened(object? sender, EventArgs e)
     {
         if (Vm is { } vm)
+        {
             _ = vm.AiAndStorage.RefreshDiskUsageHintAsync();
+            if (vm.IsStorageSection && vm.VectorStorageHealth is { HasLoaded: false } health)
+                _ = health.RefreshAsync();
+        }
     }
 
     private void OnWindowClosed(object? sender, EventArgs e)
@@ -44,6 +48,8 @@ public partial class SettingsCenterWindow : Window
         {
             vm.SelectSection(section);
             ContentScroller.Offset = Vector.Zero;
+            if (section == SettingsCenterSection.Storage && vm.VectorStorageHealth is { HasLoaded: false } health)
+                _ = health.RefreshAsync();
         }
     }
 

@@ -24,6 +24,7 @@ public partial class SearchWorkspaceViewModel : ViewModelBase
     private readonly IDispatcher _dispatcher;
     private readonly ISimilarImageService _similarService;
     private readonly IRegionSearchService? _regionSearchService;
+    private readonly ISearchScopeResolver? _scopeResolver;
 
     private HostCallbacks _host = HostCallbacks.Default;
     private SimilarityAndTextSearchCoordinator? _coordinator;
@@ -116,13 +117,15 @@ public partial class SearchWorkspaceViewModel : ViewModelBase
         IMessenger messenger,
         IDispatcher dispatcher,
         ISimilarImageService? similarService = null,
-        IRegionSearchService? regionSearchService = null)
+        IRegionSearchService? regionSearchService = null,
+        ISearchScopeResolver? scopeResolver = null)
     {
         _tagSearch = tagSearch;
         _messenger = messenger;
         _dispatcher = dispatcher;
         _similarService = similarService!;
         _regionSearchService = regionSearchService;
+        _scopeResolver = scopeResolver;
     }
 
     public ITagSearchEngine TagSearch => _tagSearch;
@@ -198,7 +201,9 @@ public partial class SearchWorkspaceViewModel : ViewModelBase
             (isCurrent, renderPage) => host.RebuildSearchDisplayAsync(isCurrent, renderPage, 0, true),
             host.NotifyFolderSectionSearchStateChanged,
             () => _resultNavigator.NavigateToResultAsync(forcePageReload: true),
-            schedulePerceptualHashRepair);
+            schedulePerceptualHashRepair,
+            _scopeResolver,
+            host.GetCurrentLocation);
 
         _tagSuggestions = new TagSuggestionCoordinator(
             _tagSearch, _messenger, _dispatcher, TagPills,
@@ -329,12 +334,24 @@ public partial class SearchWorkspaceViewModel : ViewModelBase
                     token.ThrowIfCancellationRequested();
                     var enumerationWatch = Stopwatch.StartNew();
                     AppLogger.Info($"RegionSearch.WorkerReady request={version} mode={mode} waitMs={requestWatch.ElapsedMilliseconds}");
+                    var service = _regionSearchService ?? throw new InvalidOperationException("局部搜图服务未配置。");
+                    if (_scopeResolver is not null &&
+                        service.SupportsIdScopeSearch &&
+                        location is { Kind: BrowseLocationKind.Physical })
+                    {
+                        var idScope = await _scopeResolver.ResolveIdScopeAsync(location, recursive, token).ConfigureAwait(false);
+                        AppLogger.Info($"RegionSearch.IdScopeReady request={version} scopedIds={idScope.EffectiveCount} resolveMs={enumerationWatch.ElapsedMilliseconds}");
+                        token.ThrowIfCancellationRequested();
+                        var idResponse = await service.SearchInScopeAsync(path, region, idScope, mode, limit, token)
+                            .ConfigureAwait(false);
+                        return (idResponse, new MediaScopeSnapshot(location, recursive, 0, []));
+                    }
+
                     var scope = await _host.ResolveSearchScopeAsync(location, recursive, token).ConfigureAwait(false);
                     var candidates = (scope?.Members.Select(m => m.FilePath) ?? [])
                         .Where(FileTypeConstants.IsImageFile).ToArray();
                     AppLogger.Info($"RegionSearch.ScopeReady request={version} candidates={candidates.Length} enumerateMs={enumerationWatch.ElapsedMilliseconds}");
                     token.ThrowIfCancellationRequested();
-                    var service = _regionSearchService ?? throw new InvalidOperationException("局部搜图服务未配置。");
                     var response = await service.SearchAsync(path, region, candidates, mode, limit, token)
                         .ConfigureAwait(false);
                     return (response, scope);

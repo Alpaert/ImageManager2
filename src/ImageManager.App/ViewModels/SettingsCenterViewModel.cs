@@ -45,6 +45,8 @@ public sealed partial class SettingsCenterViewModel : ViewModelBase, IDisposable
     public SearchSettingViewModel Search { get; }
     public MemorySettingViewModel AiAndStorage { get; }
     public ShortcutSettingViewModel Shortcuts { get; }
+    public VectorStorageHealthViewModel? VectorStorageHealth { get; }
+    public bool HasVectorStorageHealth => VectorStorageHealth is not null;
 
     public IReadOnlyList<SettingsCenterNavItem> Sections { get; }
 
@@ -76,7 +78,8 @@ public sealed partial class SettingsCenterViewModel : ViewModelBase, IDisposable
         double startupHeight,
         double previewWidth,
         double previewHeight,
-        SettingsCenterSection initialSection = SettingsCenterSection.Appearance)
+        SettingsCenterSection initialSection = SettingsCenterSection.Appearance,
+        VectorStorageHealthViewModel? vectorStorageHealth = null)
     {
         Appearance = appearance;
         Wallpaper = wallpaper;
@@ -84,6 +87,7 @@ public sealed partial class SettingsCenterViewModel : ViewModelBase, IDisposable
         Search = search;
         AiAndStorage = aiAndStorage;
         Shortcuts = shortcuts;
+        VectorStorageHealth = vectorStorageHealth;
 
         Sections =
         [

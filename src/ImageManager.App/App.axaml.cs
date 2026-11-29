@@ -166,8 +166,10 @@ public partial class App : Application
         services.AddSingleton(new Qwen3VlEmbeddingService(cacheDir));
         services.AddSingleton<ISemanticEmbeddingService>(sp => sp.GetRequiredService<Qwen3VlEmbeddingService>());
         var vectorsRoot = System.IO.Path.Combine(cacheDir, "vectors");
+        services.AddSingleton<ISearchScopeResolver, DatabaseSearchScopeResolver>();
         services.AddSingleton<ISidecarVectorStore>(_ => new SidecarVectorStore(vectorsRoot, dbFactory));
         services.AddSingleton<ILightweightFeatureSidecarStore>(_ => new LightweightFeatureSidecarStore(vectorsRoot, dbFactory));
+        services.AddSingleton<IVectorStorageMaintenanceService, VectorStorageMaintenanceService>();
         services.AddSingleton<ISimilarImageService, SimilarImageService>();
         var modelsRoot = System.IO.Path.Combine(cacheDir, "models");
         var onnxWorker = new OnnxWorkerClient(modelsRoot);
@@ -182,7 +184,8 @@ public partial class App : Application
             modelsRoot,
             snapshots: null,
             sidecarStore: sp.GetRequiredService<ISidecarVectorStore>(),
-            metaRepository: sp.GetRequiredService<IImageMetaReadRepository>()));
+            metaRepository: sp.GetRequiredService<IImageMetaReadRepository>(),
+            scopeResolver: sp.GetRequiredService<ISearchScopeResolver>()));
         services.AddSingleton<IScreenCaptureService, WindowsScreenCaptureService>();
         services.AddSingleton<ScreenCaptureCoordinator>();
         services.AddSingleton<IVectorIndexService, VectorIndexService>();

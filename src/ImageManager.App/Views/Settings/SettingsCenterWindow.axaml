@@ -549,6 +549,97 @@
                             </StackPanel>
                         </Border>
 
+                        <Border Classes="settings-card" IsVisible="{Binding HasVectorStorageHealth}">
+                            <StackPanel Spacing="12">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="检索引擎与侧车索引健康" Classes="section-heading"/>
+                                        <TextBlock Text="高维向量与轻量特征独立存放于侧车二进制库，通过 mmap 按需检索，零常驻托管内存。"
+                                                   Classes="field-hint"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Content="刷新状态" VerticalAlignment="Center"
+                                            Command="{Binding VectorStorageHealth.RefreshCommand}"
+                                            IsEnabled="{Binding VectorStorageHealth.CanExecuteActions}"/>
+                                </Grid>
+
+                                <Grid ColumnDefinitions="*,*,*" ColumnSpacing="10">
+                                    <Border Grid.Column="0" Padding="10,8" CornerRadius="6"
+                                            Background="{DynamicResource SettingsNoticeBg}"
+                                            BorderBrush="{DynamicResource SettingsNoticeBorder}" BorderThickness="1">
+                                        <StackPanel Spacing="2">
+                                            <TextBlock Text="主库体积 (data.db)" Classes="field-hint"/>
+                                            <TextBlock Text="{Binding VectorStorageHealth.MainDatabaseSizeText}" FontSize="14" FontWeight="SemiBold"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Grid.Column="1" Padding="10,8" CornerRadius="6"
+                                            Background="{DynamicResource SettingsNoticeBg}"
+                                            BorderBrush="{DynamicResource SettingsNoticeBorder}" BorderThickness="1">
+                                        <StackPanel Spacing="2">
+                                            <TextBlock Text="侧车索引总占用 (vectors/)" Classes="field-hint"/>
+                                            <TextBlock Text="{Binding VectorStorageHealth.SidecarTotalSizeText}" FontSize="14" FontWeight="SemiBold"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Grid.Column="2" Padding="10,8" CornerRadius="6"
+                                            Background="{DynamicResource SettingsNoticeBg}"
+                                            BorderBrush="{DynamicResource SettingsNoticeBorder}" BorderThickness="1">
+                                        <StackPanel Spacing="2">
+                                            <TextBlock Text="热点 Tag 位图缓存" Classes="field-hint"/>
+                                            <TextBlock Text="{Binding VectorStorageHealth.TagCacheUsageText}" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+
+                                <Border CornerRadius="6"
+                                        Background="{DynamicResource InputBgBrush}"
+                                        BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1"
+                                        Padding="10,8">
+                                    <StackPanel Spacing="6">
+                                        <Grid ColumnDefinitions="*,110,76,92,96" ColumnSpacing="8">
+                                            <TextBlock Grid.Column="0" Text="索引模块" Classes="field-hint" FontWeight="SemiBold"/>
+                                            <TextBlock Grid.Column="1" Text="侧车 / 库内" Classes="field-hint" FontWeight="SemiBold"/>
+                                            <TextBlock Grid.Column="2" Text="磁盘占用" Classes="field-hint" FontWeight="SemiBold"/>
+                                            <TextBlock Grid.Column="3" Text="碎片率" Classes="field-hint" FontWeight="SemiBold"/>
+                                            <TextBlock Grid.Column="4" Text="同步状态" Classes="field-hint" FontWeight="SemiBold"/>
+                                        </Grid>
+                                        <Separator/>
+                                        <ItemsControl ItemsSource="{Binding VectorStorageHealth.Items}">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <StackPanel Spacing="5"/>
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate x:DataType="vm:SidecarIndexHealthRow">
+                                                    <Grid ColumnDefinitions="*,110,76,92,96" ColumnSpacing="8">
+                                                        <TextBlock Grid.Column="0" Text="{Binding DisplayName}" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                                                        <TextBlock Grid.Column="1" Text="{Binding CountSummary}" FontSize="12"/>
+                                                        <TextBlock Grid.Column="2" Text="{Binding DiskSizeText}" FontSize="12"/>
+                                                        <TextBlock Grid.Column="3" Text="{Binding FragmentationText}" FontSize="12"/>
+                                                        <TextBlock Grid.Column="4" Text="{Binding StatusBadge}" FontSize="11" Foreground="{DynamicResource SecondaryFgBrush}"/>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </Border>
+
+                                <TextBlock Text="{Binding VectorStorageHealth.LegacyCleanupHint}" Classes="field-hint"/>
+
+                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                    <Button Content="紧缩侧车索引"
+                                            Command="{Binding VectorStorageHealth.CompactSidecarsCommand}"
+                                            IsEnabled="{Binding VectorStorageHealth.CanExecuteActions}"/>
+                                    <Button Content="清理废弃向量并压缩主库 (VACUUM)"
+                                            Command="{Binding VectorStorageHealth.CleanupAndVacuumCommand}"
+                                            IsEnabled="{Binding VectorStorageHealth.CanExecuteActions}"/>
+                                </StackPanel>
+
+                                <TextBlock Text="{Binding VectorStorageHealth.OperationStatusText}"
+                                           Classes="field-label" TextWrapping="Wrap"
+                                           IsVisible="{Binding VectorStorageHealth.OperationStatusText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                            </StackPanel>
+                        </Border>
+
                         <Border Classes="settings-card">
                             <StackPanel Spacing="12">
                                 <TextBlock Text="图库数据维护（快捷入口）" Classes="section-heading"/>

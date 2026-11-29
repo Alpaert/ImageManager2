@@ -364,6 +364,9 @@ internal sealed class SettingsDialogCoordinator
                 await vm.SaveSettingsAsync();
             });
 
+        var storageHealthVm = vm.AiWorkspace.CreateVectorStorageHealthViewModel(
+            () => aiStorageVm.RefreshDiskUsageHintAsync());
+
         var centerVm = new SettingsCenterViewModel(
             appearanceVm,
             wallpaperVm,
@@ -375,7 +378,8 @@ internal sealed class SettingsDialogCoordinator
             vm.AppSettings.StartupHeight,
             vm.AppSettings.PreviewWidth,
             vm.AppSettings.PreviewHeight,
-            initialSection);
+            initialSection,
+            storageHealthVm);
 
         win = new SettingsCenterWindow
         {

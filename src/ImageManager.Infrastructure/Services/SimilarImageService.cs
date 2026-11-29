@@ -18,6 +18,10 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
     private readonly IImageMetaReadRepository? _metaRepository;
     private readonly ISidecarVectorStore? _sidecarStore;
     private readonly ILightweightFeatureSidecarStore? _lightweightSidecarStore;
+    private readonly ISearchScopeResolver? _scopeResolver;
+
+    public bool SupportsIdScopeSearch =>
+        _scopeResolver is not null && (_sidecarStore is not null || _lightweightSidecarStore is not null);
 
     internal int PerceptualSnapshotBuildCount => _snapshotManager.PerceptualSnapshotBuildCount;
     internal Action? PerceptualSnapshotBuildingHook
@@ -37,13 +41,15 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
         ISemanticEmbeddingService semanticEmbedding,
         IHashDataVersionTracker? versionTracker = null,
         ISidecarVectorStore? sidecarStore = null,
-        ILightweightFeatureSidecarStore? lightweightSidecarStore = null)
+        ILightweightFeatureSidecarStore? lightweightSidecarStore = null,
+        ISearchScopeResolver? scopeResolver = null)
         : this(
             new SimilaritySnapshotManager(metaRepository, embeddingRepository, versionTracker),
             semanticEmbedding,
             metaRepository,
             sidecarStore,
-            lightweightSidecarStore)
+            lightweightSidecarStore,
+            scopeResolver)
     {
     }
 
@@ -52,13 +58,15 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
         ISemanticEmbeddingService semanticEmbedding,
         IImageMetaReadRepository? metaRepository = null,
         ISidecarVectorStore? sidecarStore = null,
-        ILightweightFeatureSidecarStore? lightweightSidecarStore = null)
+        ILightweightFeatureSidecarStore? lightweightSidecarStore = null,
+        ISearchScopeResolver? scopeResolver = null)
     {
         _snapshotManager = snapshotManager ?? throw new ArgumentNullException(nameof(snapshotManager));
         _semanticEmbedding = semanticEmbedding ?? throw new ArgumentNullException(nameof(semanticEmbedding));
         _metaRepository = metaRepository;
         _sidecarStore = sidecarStore;
         _lightweightSidecarStore = lightweightSidecarStore;
+        _scopeResolver = scopeResolver;
         AppLogger.MemAlways("SimilarSearch.");
         AppLogger.MemAlways("VectorSearch.");
     }
@@ -131,6 +139,198 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
         {
             AppLogger.Memory($"SimilarSearch.End kind=text mode={SimilaritySearchMode.Semantic} elapsedMs={watch.ElapsedMilliseconds} results={results?.Count ?? -1} managedMB={GetManagedMemoryMb():F1}");
         }
+    }
+
+    public async Task<List<SimilaritySearchResult>> SearchByImageInScopeAsync(
+        string baseFilePath,
+        SearchIdScope scope,
+        SimilaritySearchMode mode,
+        int limit = 50,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        if (limit <= 0 || scope.IsEmpty)
+            return [];
+        if (_scopeResolver is null)
+            throw new InvalidOperationException("ID-scope search requires ISearchScopeResolver.");
+
+        var watch = Stopwatch.StartNew();
+        var excludedId = await _scopeResolver.GetImageIdByPathAsync(baseFilePath, ct);
+        var effectiveScope = excludedId is { } id ? scope.Excluding(id) : scope;
+        if (effectiveScope.IsEmpty)
+            return [];
+
+        if (mode == SimilaritySearchMode.Perceptual)
+            return await SearchPerceptualByIdScopeAsync(baseFilePath, effectiveScope, limit, watch, ct);
+
+        var queryVector = mode switch
+        {
+            SimilaritySearchMode.Semantic => await _semanticEmbedding.GetImageEmbeddingAsync(baseFilePath, ct),
+            SimilaritySearchMode.Atmosphere => await Task.Run(() => ImageSignatureService.ComputeAtmosphere(baseFilePath), ct),
+            SimilaritySearchMode.Color => await Task.Run(() => ImageSignatureService.ComputeColor(baseFilePath), ct),
+            _ => []
+        };
+        if (queryVector.Length == 0)
+            return [];
+
+        return await SearchVectorByIdScopeAsync(queryVector, effectiveScope, mode, limit, watch, ct);
+    }
+
+    public async Task<List<SimilaritySearchResult>> SearchByTextInScopeAsync(
+        string query,
+        SearchIdScope scope,
+        int limit = 50,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        if (limit <= 0 || scope.IsEmpty)
+            return [];
+        if (_scopeResolver is null)
+            throw new InvalidOperationException("ID-scope search requires ISearchScopeResolver.");
+
+        var watch = Stopwatch.StartNew();
+        var queryVector = await _semanticEmbedding.GetTextEmbeddingAsync(query, ct);
+        if (queryVector.Length == 0)
+            return [];
+
+        return await SearchVectorByIdScopeAsync(queryVector, scope, SimilaritySearchMode.Semantic, limit, watch, ct);
+    }
+
+    private async Task<List<SimilaritySearchResult>> SearchVectorByIdScopeAsync(
+        float[] queryVector,
+        SearchIdScope scope,
+        SimilaritySearchMode mode,
+        int limit,
+        Stopwatch watch,
+        CancellationToken ct)
+    {
+        var (modelKey, modelVersion) = GetModel(mode);
+        var allowedSet = scope.ToAllowedSet();
+        var maxCap = allowedSet is not null ? allowedSet.Count : int.MaxValue;
+        var fetchLimit = Math.Min(maxCap, Math.Max(limit * 4, 200));
+
+        if (mode == SimilaritySearchMode.Semantic)
+        {
+            if (_sidecarStore is null)
+                throw new InvalidOperationException("Semantic ID-scope search requires ISidecarVectorStore.");
+            await _sidecarStore.EnsureSyncedFromDatabaseAsync(modelKey, modelVersion, queryVector.Length, ct);
+
+            while (true)
+            {
+                var res = await _sidecarStore.SearchTopKAsync(
+                    modelKey, modelVersion, queryVector.Length, queryVector, allowedSet, fetchLimit, ct);
+                var paths = await _scopeResolver!.GetPathsByIdsAsync(res.Matches.Select(m => m.ImageMetaId).ToArray(), ct);
+                var results = ValidateScoredMatches(res.Matches, paths, limit, ct);
+                if (results.Count >= limit || res.Matches.Count < fetchLimit || fetchLimit >= maxCap)
+                {
+                    AppLogger.Memory($"VectorSearch.End mode=Semantic backend=idScope twoStage={res.UsedTwoStageBq1} evaluated={res.EvaluatedCount} returned={results.Count} elapsedMs={watch.ElapsedMilliseconds}");
+                    return results;
+                }
+                fetchLimit = (int)Math.Min(maxCap, (long)fetchLimit * 4);
+            }
+        }
+
+        if (_lightweightSidecarStore is null)
+            throw new InvalidOperationException("Signature ID-scope search requires ILightweightFeatureSidecarStore.");
+        var kind = mode == SimilaritySearchMode.Color ? LightweightSignatureKind.Color : LightweightSignatureKind.Atmosphere;
+        await _lightweightSidecarStore.EnsureSignatureSyncedAsync(kind, modelKey, modelVersion, queryVector.Length, ct);
+
+        while (true)
+        {
+            var res = await _lightweightSidecarStore.SearchSignatureTopKAsync(
+                kind, modelKey, modelVersion, queryVector, allowedSet, fetchLimit, ct);
+            var paths = await _scopeResolver!.GetPathsByIdsAsync(res.Matches.Select(m => m.ImageMetaId).ToArray(), ct);
+            var results = new List<SimilaritySearchResult>(Math.Min(limit, res.Matches.Count));
+            foreach (var match in res.Matches)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!paths.TryGetValue(match.ImageMetaId, out var path))
+                    continue;
+                if (!ImageEmbeddingRepository.MatchesSearchFileState(path, match.SourceFileSize, match.SourceLastWriteTicks))
+                    continue;
+                results.Add(new SimilaritySearchResult(path, match.Score));
+                if (results.Count >= limit)
+                    break;
+            }
+            if (results.Count >= limit || res.Matches.Count < fetchLimit || fetchLimit >= maxCap)
+            {
+                AppLogger.Memory($"VectorSearch.End mode={mode} backend=idScope evaluated={res.EvaluatedCount} returned={results.Count} elapsedMs={watch.ElapsedMilliseconds}");
+                return results;
+            }
+            fetchLimit = (int)Math.Min(maxCap, (long)fetchLimit * 4);
+        }
+    }
+
+    private async Task<List<SimilaritySearchResult>> SearchPerceptualByIdScopeAsync(
+        string baseFilePath,
+        SearchIdScope scope,
+        int limit,
+        Stopwatch watch,
+        CancellationToken ct)
+    {
+        if (_lightweightSidecarStore is null)
+            throw new InvalidOperationException("Perceptual ID-scope search requires ILightweightFeatureSidecarStore.");
+
+        var baseHashValue = await Task.Run(() => HashService.ComputeCombinedPerceptualHashFromFile(baseFilePath), ct);
+        if (!SimilarImageScorer.TryParsePerceptualHash(baseHashValue, out var baseHash))
+            return [];
+
+        await _lightweightSidecarStore.EnsurePerceptualSyncedAsync(ct);
+        var allowedSet = scope.ToAllowedSet();
+        var maxCap = allowedSet is not null ? allowedSet.Count : int.MaxValue;
+        var fetchLimit = Math.Min(maxCap, Math.Max(limit * 4, 200));
+
+        while (true)
+        {
+            var res = await _lightweightSidecarStore.SearchPerceptualTopKAsync(
+                baseHash.Average, baseHash.Difference, baseHash.Perceptual, baseHash.Histogram, allowedSet, fetchLimit, ct);
+            var paths = await _scopeResolver!.GetPathsByIdsAsync(res.Matches.Select(m => m.ImageMetaId).ToArray(), ct);
+            var results = new List<SimilaritySearchResult>(Math.Min(limit, res.Matches.Count));
+            foreach (var match in res.Matches)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!paths.TryGetValue(match.ImageMetaId, out var path))
+                    continue;
+                var isFresh = match.FileSize > 0 && match.LastWriteTicks > 0
+                    ? ImageEmbeddingRepository.MatchesSearchFileState(path, match.FileSize, match.LastWriteTicks)
+                    : File.Exists(path);
+                if (!isFresh)
+                    continue;
+                results.Add(new SimilaritySearchResult(
+                    path,
+                    match.Score,
+                    match.IsStrict ? SimilarityMatchKind.PerceptualStrict : SimilarityMatchKind.PerceptualFallback));
+                if (results.Count >= limit)
+                    break;
+            }
+            if (results.Count >= limit || res.Matches.Count < fetchLimit || fetchLimit >= maxCap)
+            {
+                AppLogger.Memory($"PerceptualSearch.End backend=idScope evaluated={res.EvaluatedCount} histEvaluated={res.HistogramEvaluatedCount} returned={results.Count} elapsedMs={watch.ElapsedMilliseconds}");
+                return results;
+            }
+            fetchLimit = (int)Math.Min(maxCap, (long)fetchLimit * 4);
+        }
+    }
+
+    private static List<SimilaritySearchResult> ValidateScoredMatches(
+        IReadOnlyList<SidecarVectorMatch> matches,
+        Dictionary<long, string> idToPath,
+        int limit,
+        CancellationToken ct)
+    {
+        var results = new List<SimilaritySearchResult>(Math.Min(limit, matches.Count));
+        foreach (var match in matches)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!idToPath.TryGetValue(match.ImageMetaId, out var path))
+                continue;
+            if (!ImageEmbeddingRepository.MatchesSearchFileState(path, match.SourceFileSize, match.SourceLastWriteTicks))
+                continue;
+            results.Add(new SimilaritySearchResult(path, match.Score));
+            if (results.Count >= limit)
+                break;
+        }
+        return results;
     }
 
     private async Task<List<SimilaritySearchResult>> SearchVectorByImageAsync(
