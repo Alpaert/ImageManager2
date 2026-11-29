@@ -98,4 +98,24 @@ public sealed class DuplicateServiceTests : IDisposable
         Assert.Equal(0, exact);
         Assert.Equal(0, fuzzy);
     }
+
+    [Fact]
+    public async Task DetectAndMoveDuplicatesAsync_SkipsUniqueSizedFilesAndReusesDatabaseHashes()
+    {
+        var targetDir = Path.Combine(_testRoot, "dup_size_prune");
+        var dupA = CreateImageWithColor("same_a.png", SkiaSharp.SKColors.Green);
+        var dupB = CreateImageWithColor("same_b.png", SkiaSharp.SKColors.Green);
+
+        // Create a file of distinct byte length that should be pruned before MD5/dimension decoding
+        var uniquePath = Path.Combine(_testRoot, "unique_len.bin");
+        await File.WriteAllBytesAsync(uniquePath, new byte[] { 1, 2, 3, 4, 5, 6, 7 });
+
+        var (exact, _) = await _duplicateService.DetectAndMoveDuplicatesAsync(
+            new[] { dupA, dupB, uniquePath }, targetDir);
+
+        Assert.Equal(1, exact);
+        Assert.True(File.Exists(uniquePath));
+        Assert.True(File.Exists(dupA));
+        Assert.False(File.Exists(dupB));
+    }
 }

@@ -187,7 +187,7 @@ public sealed class VirtualFolderTests : IDisposable
         await c.ExecuteAsync("DROP TABLE VirtualFolderMember; DROP TABLE VirtualFolder; PRAGMA user_version=2;");
         DatabaseInitializer.Initialize(c);
         DatabaseInitializer.Initialize(c);
-        Assert.Equal(5, await c.ExecuteScalarAsync<int>("PRAGMA user_version"));
+        Assert.Equal(6, await c.ExecuteScalarAsync<int>("PRAGMA user_version"));
         Assert.Equal(5, (await _media.GetByPathAsync(path))!.PersonalRating);
         Assert.Empty(await _folders.GetChildrenAsync(null));
     }

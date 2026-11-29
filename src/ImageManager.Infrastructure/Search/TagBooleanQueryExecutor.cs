@@ -1,11 +1,22 @@
+using System.Text;
 using Dapper;
+using ImageManager.Common.Helpers;
+using ImageManager.Core.Search;
 using ImageManager.Infrastructure.Data;
 using Microsoft.Data.Sqlite;
 
 namespace ImageManager.Infrastructure.Search;
 
+/// <summary>
+/// 高性能 ID-First 标签布尔查询执行器：
+/// 先将标签名解析为整型 TagId 与频次，再由最稀有必含标签走覆盖索引驱动，其余条件走整型 EXISTS/NOT EXISTS，
+/// 最后仅对最终命中的 ImageMetaId 回表一次取 FilePath，彻底避免长路径字符串分组与多级子查询临时 B-Tree。
+/// </summary>
 internal sealed class TagBooleanQueryExecutor
 {
+    private const int InlineParameterThreshold = 400;
+    private const int MaxDirectExistsGroups = 12;
+
     private readonly IDbContextFactory _dbFactory;
 
     public TagBooleanQueryExecutor(IDbContextFactory dbFactory)
@@ -13,471 +24,608 @@ internal sealed class TagBooleanQueryExecutor
         _dbFactory = dbFactory;
     }
 
-    public async Task<List<string>> GetFilePathsByTagAsync(string tagName)
+    public Task<List<string>> GetFilePathsByTagAsync(string tagName)
     {
-        using var conn = _dbFactory.CreateConnection();
-        var results = await conn.QueryAsync<string>(@"
-            SELECT DISTINCT im.FilePath
-            FROM ImageMeta im
-            INNER JOIN ImageTag it ON im.Id = it.ImageMetaId
-            INNER JOIN Tag t ON it.TagId = t.Id
-            WHERE t.Name = @TagName COLLATE NOCASE",
-            new { TagName = tagName });
-        return results.ToList();
+        if (string.IsNullOrWhiteSpace(tagName))
+            return Task.FromResult(new List<string>());
+
+        return ExecuteBooleanQueryAsync([tagName], [], []);
     }
 
-    public async Task<List<string>> GetFilePathsByTagsAsync(List<string> tagNames, bool requireAll)
+    public Task<List<string>> GetFilePathsByTagsAsync(List<string> tagNames, bool requireAll)
     {
         if (tagNames == null || tagNames.Count == 0)
-            return [];
+            return Task.FromResult(new List<string>());
 
-        var distinctTags = tagNames
-            .Where(t => !string.IsNullOrWhiteSpace(t))
-            .Select(t => t.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        if (distinctTags.Count == 0)
-            return [];
-
-        using var conn = _dbFactory.CreateConnection();
-        if (distinctTags.Count <= 500)
-        {
-            if (requireAll)
-            {
-                // AND: files that have ALL specified tags
-                var results = await conn.QueryAsync<string>(@"
-                    SELECT im.FilePath
-                    FROM ImageMeta im
-                    INNER JOIN ImageTag it ON im.Id = it.ImageMetaId
-                    INNER JOIN Tag t ON it.TagId = t.Id
-                    WHERE t.Name IN @TagNames COLLATE NOCASE
-                    GROUP BY im.FilePath
-                    HAVING COUNT(DISTINCT t.Name) = @TagCount",
-                    new { TagNames = distinctTags, TagCount = distinctTags.Count });
-                return results.ToList();
-            }
-            else
-            {
-                // OR: files that have ANY of the specified tags
-                var results = await conn.QueryAsync<string>(@"
-                    SELECT DISTINCT im.FilePath
-                    FROM ImageMeta im
-                    INNER JOIN ImageTag it ON im.Id = it.ImageMetaId
-                    INNER JOIN Tag t ON it.TagId = t.Id
-                    WHERE t.Name IN @TagNames COLLATE NOCASE",
-                    new { TagNames = distinctTags });
-                return results.ToList();
-            }
-        }
-        else
-        {
-            var tempTable = $"temp.TagInc_{Guid.NewGuid():N}";
-            try
-            {
-                await conn.ExecuteAsync($"CREATE TEMP TABLE {tempTable.Replace("temp.", "")} (Name TEXT COLLATE NOCASE PRIMARY KEY) WITHOUT ROWID;");
-                foreach (var chunk in distinctTags.Chunk(500))
-                {
-                    await conn.ExecuteAsync(
-                        $"INSERT OR IGNORE INTO {tempTable} (Name) VALUES (@Name)",
-                        chunk.Select(n => new { Name = n }));
-                }
-
-                if (requireAll)
-                {
-                    var results = await conn.QueryAsync<string>($@"
-                        SELECT im.FilePath
-                        FROM ImageMeta im
-                        INNER JOIN ImageTag it ON im.Id = it.ImageMetaId
-                        INNER JOIN Tag t ON it.TagId = t.Id
-                        INNER JOIN {tempTable} inc ON t.Name = inc.Name COLLATE NOCASE
-                        GROUP BY im.FilePath
-                        HAVING COUNT(DISTINCT t.Name) = @TagCount",
-                        new { TagCount = distinctTags.Count });
-                    return results.ToList();
-                }
-                else
-                {
-                    var results = await conn.QueryAsync<string>($@"
-                        SELECT DISTINCT im.FilePath
-                        FROM ImageMeta im
-                        INNER JOIN ImageTag it ON im.Id = it.ImageMetaId
-                        INNER JOIN Tag t ON it.TagId = t.Id
-                        INNER JOIN {tempTable} inc ON t.Name = inc.Name COLLATE NOCASE");
-                    return results.ToList();
-                }
-            }
-            finally
-            {
-                try { await conn.ExecuteAsync($"DROP TABLE IF EXISTS {tempTable};"); } catch { }
-            }
-        }
+        return requireAll
+            ? ExecuteBooleanQueryAsync(tagNames, [], [])
+            : ExecuteBooleanQueryAsync([], tagNames, []);
     }
 
-    public async Task<List<string>> GetFilePathsByTagsExcludingAsync(
-        List<string> includeTags, bool requireAll, List<string> excludeTags)
+    public Task<List<string>> GetFilePathsByTagsExcludingAsync(
+        List<string> includeTags,
+        bool requireAll,
+        List<string> excludeTags)
     {
         if (includeTags == null || includeTags.Count == 0)
-            return [];
+            return Task.FromResult(new List<string>());
 
-        var distinctInclude = includeTags
-            .Where(t => !string.IsNullOrWhiteSpace(t))
-            .Select(t => t.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        if (distinctInclude.Count == 0)
-            return [];
-
-        var distinctExclude = (excludeTags ?? [])
-            .Where(t => !string.IsNullOrWhiteSpace(t))
-            .Select(t => t.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        if (distinctExclude.Count == 0)
-            return await GetFilePathsByTagsAsync(distinctInclude, requireAll);
-
-        using var conn = _dbFactory.CreateConnection();
-        if (distinctInclude.Count <= 500 && distinctExclude.Count <= 500)
-        {
-            if (requireAll)
-            {
-                var results = await conn.QueryAsync<string>(@"
-                    SELECT im.FilePath
-                    FROM ImageMeta im
-                    INNER JOIN ImageTag it ON im.Id = it.ImageMetaId
-                    INNER JOIN Tag t ON it.TagId = t.Id
-                    WHERE t.Name IN @IncludeTags COLLATE NOCASE
-                      AND im.FilePath NOT IN (
-                        SELECT DISTINCT im2.FilePath
-                        FROM ImageMeta im2
-                        INNER JOIN ImageTag it2 ON im2.Id = it2.ImageMetaId
-                        INNER JOIN Tag t2 ON it2.TagId = t2.Id
-                        WHERE t2.Name IN @ExcludeTags COLLATE NOCASE
-                      )
-                    GROUP BY im.FilePath
-                    HAVING COUNT(DISTINCT t.Name) = @IncludeCount",
-                    new { IncludeTags = distinctInclude, ExcludeTags = distinctExclude, IncludeCount = distinctInclude.Count });
-                return results.ToList();
-            }
-            else
-            {
-                var results = await conn.QueryAsync<string>(@"
-                    SELECT DISTINCT im.FilePath
-                    FROM ImageMeta im
-                    INNER JOIN ImageTag it ON im.Id = it.ImageMetaId
-                    INNER JOIN Tag t ON it.TagId = t.Id
-                    WHERE t.Name IN @IncludeTags COLLATE NOCASE
-                      AND im.FilePath NOT IN (
-                        SELECT DISTINCT im2.FilePath
-                        FROM ImageMeta im2
-                        INNER JOIN ImageTag it2 ON im2.Id = it2.ImageMetaId
-                        INNER JOIN Tag t2 ON it2.TagId = t2.Id
-                        WHERE t2.Name IN @ExcludeTags COLLATE NOCASE
-                      )",
-                    new { IncludeTags = distinctInclude, ExcludeTags = distinctExclude });
-                return results.ToList();
-            }
-        }
-        else
-        {
-            var incTable = distinctInclude.Count > 500 ? $"temp.TagInc_{Guid.NewGuid():N}" : null;
-            var excTable = distinctExclude.Count > 500 ? $"temp.TagExc_{Guid.NewGuid():N}" : null;
-            try
-            {
-                if (incTable != null)
-                {
-                    await conn.ExecuteAsync($"CREATE TEMP TABLE {incTable.Replace("temp.", "")} (Name TEXT COLLATE NOCASE PRIMARY KEY) WITHOUT ROWID;");
-                    foreach (var chunk in distinctInclude.Chunk(500))
-                    {
-                        await conn.ExecuteAsync(
-                            $"INSERT OR IGNORE INTO {incTable} (Name) VALUES (@Name)",
-                            chunk.Select(n => new { Name = n }));
-                    }
-                }
-
-                if (excTable != null)
-                {
-                    await conn.ExecuteAsync($"CREATE TEMP TABLE {excTable.Replace("temp.", "")} (Name TEXT COLLATE NOCASE PRIMARY KEY) WITHOUT ROWID;");
-                    foreach (var chunk in distinctExclude.Chunk(500))
-                    {
-                        await conn.ExecuteAsync(
-                            $"INSERT OR IGNORE INTO {excTable} (Name) VALUES (@Name)",
-                            chunk.Select(n => new { Name = n }));
-                    }
-                }
-
-                var incJoin = incTable != null
-                    ? $"INNER JOIN {incTable} inc ON t.Name = inc.Name COLLATE NOCASE"
-                    : "WHERE t.Name IN @IncludeTags COLLATE NOCASE";
-                var excFilter = excTable != null
-                    ? $"INNER JOIN {excTable} exc ON t2.Name = exc.Name COLLATE NOCASE"
-                    : "WHERE t2.Name IN @ExcludeTags COLLATE NOCASE";
-
-                var incWhereOrAnd = incTable != null ? "WHERE" : "AND";
-
-                var sql = $@"
-                    SELECT {(requireAll ? "im.FilePath" : "DISTINCT im.FilePath")}
-                    FROM ImageMeta im
-                    INNER JOIN ImageTag it ON im.Id = it.ImageMetaId
-                    INNER JOIN Tag t ON it.TagId = t.Id
-                    {incJoin}
-                    {incWhereOrAnd} im.FilePath NOT IN (
-                        SELECT DISTINCT im2.FilePath
-                        FROM ImageMeta im2
-                        INNER JOIN ImageTag it2 ON im2.Id = it2.ImageMetaId
-                        INNER JOIN Tag t2 ON it2.TagId = t2.Id
-                        {excFilter}
-                    )";
-
-                if (requireAll)
-                {
-                    sql += @"
-                    GROUP BY im.FilePath
-                    HAVING COUNT(DISTINCT t.Name) = @IncludeCount";
-                }
-
-                var results = await conn.QueryAsync<string>(sql, new
-                {
-                    IncludeTags = distinctInclude,
-                    ExcludeTags = distinctExclude,
-                    IncludeCount = distinctInclude.Count
-                });
-                return results.ToList();
-            }
-            finally
-            {
-                if (incTable != null)
-                    try { await conn.ExecuteAsync($"DROP TABLE IF EXISTS {incTable};"); } catch { }
-                if (excTable != null)
-                    try { await conn.ExecuteAsync($"DROP TABLE IF EXISTS {excTable};"); } catch { }
-            }
-        }
+        return requireAll
+            ? ExecuteBooleanQueryAsync(includeTags, [], excludeTags ?? [])
+            : ExecuteBooleanQueryAsync([], includeTags, excludeTags ?? []);
     }
 
-    public async Task<List<string>> GetFilePathsByTagAndEachAsync(List<string> baseTags, bool requireAllBase, List<string> eachTags, List<string>? excludeTags = null)
+    public Task<List<string>> GetFilePathsByTagAndEachAsync(
+        List<string> baseTags,
+        bool requireAllBase,
+        List<string> eachTags,
+        List<string>? excludeTags = null)
     {
         if (baseTags == null || baseTags.Count == 0 || eachTags == null || eachTags.Count == 0)
-            return [];
+            return Task.FromResult(new List<string>());
 
-        var distinctBase = baseTags
-            .Where(t => !string.IsNullOrWhiteSpace(t))
-            .Select(t => t.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        var distinctEach = eachTags
-            .Where(t => !string.IsNullOrWhiteSpace(t))
-            .Select(t => t.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        var distinctExclude = (excludeTags ?? [])
-            .Where(t => !string.IsNullOrWhiteSpace(t))
-            .Select(t => t.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        if (requireAllBase)
+            return ExecuteBooleanQueryAsync(baseTags, eachTags, excludeTags ?? []);
 
-        if (distinctBase.Count == 0 || distinctEach.Count == 0)
-            return [];
-
-        using var conn = _dbFactory.CreateConnection();
-        var baseTable = distinctBase.Count > 500 ? $"temp.TagBase_{Guid.NewGuid():N}" : null;
-        var eachTable = distinctEach.Count > 500 ? $"temp.TagEach_{Guid.NewGuid():N}" : null;
-        var excTable = distinctExclude.Count > 500 ? $"temp.TagExc_{Guid.NewGuid():N}" : null;
-
-        try
-        {
-            if (baseTable != null)
-            {
-                await conn.ExecuteAsync($"CREATE TEMP TABLE {baseTable.Replace("temp.", "")} (Name TEXT COLLATE NOCASE PRIMARY KEY) WITHOUT ROWID;");
-                foreach (var chunk in distinctBase.Chunk(500))
-                    await conn.ExecuteAsync($"INSERT OR IGNORE INTO {baseTable} (Name) VALUES (@Name)", chunk.Select(n => new { Name = n }));
-            }
-            if (eachTable != null)
-            {
-                await conn.ExecuteAsync($"CREATE TEMP TABLE {eachTable.Replace("temp.", "")} (Name TEXT COLLATE NOCASE PRIMARY KEY) WITHOUT ROWID;");
-                foreach (var chunk in distinctEach.Chunk(500))
-                    await conn.ExecuteAsync($"INSERT OR IGNORE INTO {eachTable} (Name) VALUES (@Name)", chunk.Select(n => new { Name = n }));
-            }
-            if (excTable != null)
-            {
-                await conn.ExecuteAsync($"CREATE TEMP TABLE {excTable.Replace("temp.", "")} (Name TEXT COLLATE NOCASE PRIMARY KEY) WITHOUT ROWID;");
-                foreach (var chunk in distinctExclude.Chunk(500))
-                    await conn.ExecuteAsync($"INSERT OR IGNORE INTO {excTable} (Name) VALUES (@Name)", chunk.Select(n => new { Name = n }));
-            }
-
-            var baseJoin = baseTable != null
-                ? $"INNER JOIN {baseTable} b ON t.Name = b.Name COLLATE NOCASE"
-                : "WHERE t.Name IN @BaseTags COLLATE NOCASE";
-            var eachFilter = eachTable != null
-                ? $"INNER JOIN {eachTable} e ON t2.Name = e.Name COLLATE NOCASE"
-                : "WHERE t2.Name IN @EachTags COLLATE NOCASE";
-            var excFilter = excTable != null
-                ? $"INNER JOIN {excTable} ex ON t3.Name = ex.Name COLLATE NOCASE"
-                : "WHERE t3.Name IN @ExcludeTags COLLATE NOCASE";
-
-            var baseWhereOrAnd = baseTable != null ? "WHERE" : "AND";
-
-            var sql = $@"
-                SELECT {(requireAllBase ? "im.FilePath" : "DISTINCT im.FilePath")}
-                FROM ImageMeta im
-                INNER JOIN ImageTag it ON im.Id = it.ImageMetaId
-                INNER JOIN Tag t ON it.TagId = t.Id
-                {baseJoin}
-                {baseWhereOrAnd} im.FilePath IN (
-                    SELECT DISTINCT im2.FilePath
-                    FROM ImageMeta im2
-                    INNER JOIN ImageTag it2 ON im2.Id = it2.ImageMetaId
-                    INNER JOIN Tag t2 ON it2.TagId = t2.Id
-                    {eachFilter}
-                )";
-
-            if (distinctExclude.Count > 0)
-            {
-                sql += $@"
-                  AND im.FilePath NOT IN (
-                    SELECT DISTINCT im3.FilePath
-                    FROM ImageMeta im3
-                    INNER JOIN ImageTag it3 ON im3.Id = it3.ImageMetaId
-                    INNER JOIN Tag t3 ON it3.TagId = t3.Id
-                    {excFilter}
-                  )";
-            }
-
-            if (requireAllBase)
-                sql += "\nGROUP BY im.FilePath\nHAVING COUNT(DISTINCT t.Name) = @BaseCount";
-
-            var results = await conn.QueryAsync<string>(sql, new
-            {
-                BaseTags = distinctBase,
-                EachTags = distinctEach,
-                ExcludeTags = distinctExclude,
-                BaseCount = distinctBase.Count
-            });
-            return results.ToList();
-        }
-        finally
-        {
-            if (baseTable != null)
-                try { await conn.ExecuteAsync($"DROP TABLE IF EXISTS {baseTable};"); } catch { }
-            if (eachTable != null)
-                try { await conn.ExecuteAsync($"DROP TABLE IF EXISTS {eachTable};"); } catch { }
-            if (excTable != null)
-                try { await conn.ExecuteAsync($"DROP TABLE IF EXISTS {excTable};"); } catch { }
-        }
+        return ExecuteOrAndEachQueryAsync(baseTags, eachTags, excludeTags ?? []);
     }
 
     public async Task<List<string>> GetFilePathsExcludingTagsAsync(List<string> excludeTags, bool requireAll)
     {
-        var distinctExclude = (excludeTags ?? [])
-            .Where(t => !string.IsNullOrWhiteSpace(t))
-            .Select(t => t.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
+        var distinctExclude = TagBooleanPlanner.NormalizeDistinctNames(excludeTags);
         using var conn = _dbFactory.CreateConnection();
         if (distinctExclude.Count == 0)
         {
-            var rows = await conn.QueryAsync<string>("SELECT FilePath FROM ImageMeta ORDER BY FilePath");
-            return rows.AsList();
+            var all = await conn.QueryAsync<string>("SELECT FilePath FROM ImageMeta ORDER BY FilePath");
+            return all.AsList();
         }
 
-        if (distinctExclude.Count <= 500)
+        if (!requireAll)
         {
-            if (requireAll)
-            {
-                // Exclude files that have ALL specified tags
-                var sql = @"
-                    SELECT im.FilePath
-                    FROM ImageMeta im
-                    WHERE im.FilePath NOT IN (
-                        SELECT im2.FilePath
-                        FROM ImageMeta im2
-                        INNER JOIN ImageTag it2 ON im2.Id = it2.ImageMetaId
-                        INNER JOIN Tag t2 ON it2.TagId = t2.Id
-                        WHERE t2.Name IN @ExcludeTags COLLATE NOCASE
-                        GROUP BY im2.FilePath
-                        HAVING COUNT(DISTINCT t2.Name) = @TagCount
-                    )";
-                var result = await conn.QueryAsync<string>(sql,
-                    new { ExcludeTags = distinctExclude, TagCount = distinctExclude.Count });
-                return result.AsList();
-            }
-            else
-            {
-                // Exclude files that have ANY of the specified tags
-                var sql = @"
-                    SELECT im.FilePath
-                    FROM ImageMeta im
-                    WHERE im.FilePath NOT IN (
-                        SELECT DISTINCT im2.FilePath
-                        FROM ImageMeta im2
-                        INNER JOIN ImageTag it2 ON im2.Id = it2.ImageMetaId
-                        INNER JOIN Tag t2 ON it2.TagId = t2.Id
-                        WHERE t2.Name IN @ExcludeTags COLLATE NOCASE
-                    )";
-                var result = await conn.QueryAsync<string>(sql,
-                    new { ExcludeTags = distinctExclude });
-                return result.AsList();
-            }
+            var lookup = await ResolveTagGroupsAsync(conn, distinctExclude, countTagsForOrdering: false);
+            var plan = TagBooleanPlanner.BuildPlan([], [], distinctExclude, lookup);
+            return await ExecutePlanAsync(conn, plan);
         }
-        else
-        {
-            var excTable = $"temp.TagExc_{Guid.NewGuid():N}";
-            try
-            {
-                await conn.ExecuteAsync($"CREATE TEMP TABLE {excTable.Replace("temp.", "")} (Name TEXT COLLATE NOCASE PRIMARY KEY) WITHOUT ROWID;");
-                foreach (var chunk in distinctExclude.Chunk(500))
-                    await conn.ExecuteAsync($"INSERT OR IGNORE INTO {excTable} (Name) VALUES (@Name)", chunk.Select(n => new { Name = n }));
 
-                if (requireAll)
-                {
-                    var sql = $@"
-                        SELECT im.FilePath
-                        FROM ImageMeta im
-                        WHERE im.FilePath NOT IN (
-                            SELECT im2.FilePath
-                            FROM ImageMeta im2
-                            INNER JOIN ImageTag it2 ON im2.Id = it2.ImageMetaId
-                            INNER JOIN Tag t2 ON it2.TagId = t2.Id
-                            INNER JOIN {excTable} exc ON t2.Name = exc.Name COLLATE NOCASE
-                            GROUP BY im2.FilePath
-                            HAVING COUNT(DISTINCT t2.Name) = @TagCount
-                        )";
-                    var result = await conn.QueryAsync<string>(sql, new { TagCount = distinctExclude.Count });
-                    return result.AsList();
-                }
-                else
-                {
-                    var sql = $@"
-                        SELECT im.FilePath
-                        FROM ImageMeta im
-                        WHERE im.FilePath NOT IN (
-                            SELECT DISTINCT im2.FilePath
-                            FROM ImageMeta im2
-                            INNER JOIN ImageTag it2 ON im2.Id = it2.ImageMetaId
-                            INNER JOIN Tag t2 ON it2.TagId = t2.Id
-                            INNER JOIN {excTable} exc ON t2.Name = exc.Name COLLATE NOCASE
-                        )";
-                    var result = await conn.QueryAsync<string>(sql);
-                    return result.AsList();
-                }
-            }
-            finally
-            {
-                try { await conn.ExecuteAsync($"DROP TABLE IF EXISTS {excTable};"); } catch { }
-            }
+        // 排除同时拥有全部指定标签的文件（NOT (T1 AND T2 AND ...)）
+        var resolved = await ResolveTagGroupsAsync(conn, distinctExclude, countTagsForOrdering: distinctExclude.Count >= 2);
+        var excludePlan = TagBooleanPlanner.BuildPlan(distinctExclude, [], [], resolved);
+        if (excludePlan.Kind == TagBooleanPlanKind.Empty)
+        {
+            // 至少有一个排除标签不存在于库中 → 没有文件同时拥有全部排除标签 → 返回全部文件
+            var all = await conn.QueryAsync<string>("SELECT FilePath FROM ImageMeta");
+            return all.AsList();
         }
+
+        return await ExecuteExcludeAllOfPlanAsync(conn, excludePlan);
     }
 
     public async Task<List<string>> GetFilePathsWithNoTagsAsync()
     {
         using var conn = _dbFactory.CreateConnection();
-        var sql = @"
+        var sql = """
             SELECT im.FilePath
             FROM ImageMeta im
-            WHERE im.Id NOT IN (SELECT DISTINCT ImageMetaId FROM ImageTag)
-            ORDER BY im.FilePath";
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM ImageTag it
+                WHERE it.ImageMetaId = im.Id
+            )
+            ORDER BY im.FilePath
+            """;
         var result = await conn.QueryAsync<string>(sql);
         return result.AsList();
     }
 
+    private async Task<List<string>> ExecuteBooleanQueryAsync(
+        IEnumerable<string> includeAllTags,
+        IEnumerable<string> includeAnyTags,
+        IEnumerable<string> excludeTags)
+    {
+        var includeAll = TagBooleanPlanner.NormalizeDistinctNames(includeAllTags);
+        var includeAny = TagBooleanPlanner.NormalizeDistinctNames(includeAnyTags);
+        var exclude = TagBooleanPlanner.NormalizeDistinctNames(excludeTags);
+
+        if (includeAll.Count == 0 && includeAny.Count == 0 && exclude.Count == 0)
+            return [];
+
+        var allNames = TagBooleanPlanner.NormalizeDistinctNames(
+            includeAll.Concat(includeAny).Concat(exclude));
+
+        using var conn = _dbFactory.CreateConnection();
+        var lookup = await ResolveTagGroupsAsync(
+            conn,
+            allNames,
+            countTagsForOrdering: includeAll.Count >= 2,
+            namesToCount: includeAll);
+
+        var plan = TagBooleanPlanner.BuildPlan(includeAll, includeAny, exclude, lookup);
+        return await ExecutePlanAsync(conn, plan);
+    }
+
+    /// <summary>
+    /// 兼容 requireAllBase=false 的 (baseTags 任一) AND (eachTags 任一) AND NOT (excludeTags 任一) 场景。
+    /// </summary>
+    private async Task<List<string>> ExecuteOrAndEachQueryAsync(
+        IEnumerable<string> baseTags,
+        IEnumerable<string> eachTags,
+        IEnumerable<string> excludeTags)
+    {
+        var baseNames = TagBooleanPlanner.NormalizeDistinctNames(baseTags);
+        var eachNames = TagBooleanPlanner.NormalizeDistinctNames(eachTags);
+        var excludeNames = TagBooleanPlanner.NormalizeDistinctNames(excludeTags);
+        if (baseNames.Count == 0 || eachNames.Count == 0)
+            return [];
+
+        var allNames = TagBooleanPlanner.NormalizeDistinctNames(baseNames.Concat(eachNames).Concat(excludeNames));
+        using var conn = _dbFactory.CreateConnection();
+        var lookup = await ResolveTagGroupsAsync(conn, allNames, countTagsForOrdering: false);
+
+        var basePlan = TagBooleanPlanner.BuildPlan([], baseNames, excludeNames, lookup);
+        var eachPlan = TagBooleanPlanner.BuildPlan([], eachNames, excludeNames, lookup);
+        if (basePlan.Kind == TagBooleanPlanKind.Empty || eachPlan.Kind == TagBooleanPlanKind.Empty)
+            return [];
+
+        var baseIds = basePlan.IncludeAnyTagIds;
+        var eachIds = eachPlan.IncludeAnyTagIds;
+        var excIds = basePlan.ExcludeTagIds;
+
+        // 选择 TagId 数量更少的一侧作为驱动，另一侧走 EXISTS 覆盖索引点查。
+        var (driverIds, filterIds) = baseIds.Count <= eachIds.Count ? (baseIds, eachIds) : (eachIds, baseIds);
+        var tempTables = new List<string>();
+        try
+        {
+            var parameters = new DynamicParameters();
+            var sql = new StringBuilder();
+            await AppendIdSetDriverAsync(conn, sql, parameters, driverIds, "Drv", tempTables);
+            sql.AppendLine("INNER JOIN ImageMeta im ON im.Id = d.ImageMetaId");
+            sql.AppendLine("WHERE 1=1");
+            await AppendExistsAnyClauseAsync(conn, sql, parameters, "d.ImageMetaId", filterIds, "Ech", negate: false, tempTables);
+            if (excIds.Count > 0)
+                await AppendExistsAnyClauseAsync(conn, sql, parameters, "d.ImageMetaId", excIds, "Exc", negate: true, tempTables);
+
+            var rows = await conn.QueryAsync<string>(sql.ToString(), parameters);
+            return rows.AsList();
+        }
+        finally
+        {
+            await DropTempTablesAsync(conn, tempTables);
+        }
+    }
+
+    private static async Task<List<string>> ExecutePlanAsync(SqliteConnection conn, TagBooleanExecutionPlan plan)
+    {
+        if (plan.Kind == TagBooleanPlanKind.Empty)
+            return [];
+
+        var tempTables = new List<string>();
+        try
+        {
+            var parameters = new DynamicParameters();
+            var sql = new StringBuilder();
+
+            switch (plan.Kind)
+            {
+                case TagBooleanPlanKind.DriveByIncludeAll:
+                {
+                    var driverIds = plan.DriverGroup!.TagIds;
+                    await AppendIdSetDriverAsync(conn, sql, parameters, driverIds, "Drv", tempTables);
+                    sql.AppendLine("INNER JOIN ImageMeta im ON im.Id = d.ImageMetaId");
+                    sql.AppendLine("WHERE 1=1");
+
+                    await AppendAdditionalIncludeAllClausesAsync(
+                        conn, sql, parameters, "d.ImageMetaId", plan.AdditionalIncludeAllGroups, tempTables);
+
+                    if (plan.IncludeAnyTagIds.Count > 0)
+                    {
+                        await AppendExistsAnyClauseAsync(
+                            conn, sql, parameters, "d.ImageMetaId", plan.IncludeAnyTagIds, "Any", negate: false, tempTables);
+                    }
+
+                    if (plan.ExcludeTagIds.Count > 0)
+                    {
+                        await AppendExistsAnyClauseAsync(
+                            conn, sql, parameters, "d.ImageMetaId", plan.ExcludeTagIds, "Exc", negate: true, tempTables);
+                    }
+                    break;
+                }
+
+                case TagBooleanPlanKind.DriveByIncludeAny:
+                {
+                    await AppendIdSetDriverAsync(conn, sql, parameters, plan.IncludeAnyTagIds, "Any", tempTables);
+                    sql.AppendLine("INNER JOIN ImageMeta im ON im.Id = d.ImageMetaId");
+                    if (plan.ExcludeTagIds.Count > 0)
+                    {
+                        sql.AppendLine("WHERE 1=1");
+                        await AppendExistsAnyClauseAsync(
+                            conn, sql, parameters, "d.ImageMetaId", plan.ExcludeTagIds, "Exc", negate: true, tempTables);
+                    }
+                    break;
+                }
+
+                case TagBooleanPlanKind.ExcludeOnly:
+                {
+                    sql.AppendLine("SELECT im.FilePath FROM ImageMeta im");
+                    if (plan.ExcludeTagIds.Count > 0)
+                    {
+                        sql.AppendLine("WHERE 1=1");
+                        await AppendExistsAnyClauseAsync(
+                            conn, sql, parameters, "im.Id", plan.ExcludeTagIds, "Exc", negate: true, tempTables);
+                    }
+                    break;
+                }
+            }
+
+            var rows = await conn.QueryAsync<string>(sql.ToString(), parameters);
+            return rows.AsList();
+        }
+        finally
+        {
+            await DropTempTablesAsync(conn, tempTables);
+        }
+    }
+
+    private static async Task<List<string>> ExecuteExcludeAllOfPlanAsync(
+        SqliteConnection conn,
+        TagBooleanExecutionPlan excludeMatchPlan)
+    {
+        var tempTables = new List<string>();
+        try
+        {
+            var parameters = new DynamicParameters();
+            var sql = new StringBuilder();
+            sql.AppendLine("SELECT im.FilePath FROM ImageMeta im");
+            sql.AppendLine("WHERE NOT (");
+
+            var groups = new List<ResolvedTagGroup>(1 + excludeMatchPlan.AdditionalIncludeAllGroups.Count)
+            {
+                excludeMatchPlan.DriverGroup!
+            };
+            groups.AddRange(excludeMatchPlan.AdditionalIncludeAllGroups);
+
+            if (groups.Count <= MaxDirectExistsGroups)
+            {
+                for (var i = 0; i < groups.Count; i++)
+                {
+                    if (i > 0)
+                        sql.AppendLine("  AND");
+
+                    var ids = groups[i].TagIds;
+                    if (ids.Count == 1)
+                    {
+                        var paramName = $"ExAll_{i}";
+                        parameters.Add(paramName, ids[0]);
+                        sql.AppendLine($"  EXISTS (SELECT 1 FROM ImageTag it WHERE it.ImageMetaId = im.Id AND it.TagId = @{paramName})");
+                    }
+                    else
+                    {
+                        var paramName = $"ExAll_{i}";
+                        parameters.Add(paramName, ids.ToArray());
+                        sql.AppendLine($"  EXISTS (SELECT 1 FROM ImageTag it WHERE it.ImageMetaId = im.Id AND it.TagId IN @{paramName})");
+                    }
+                }
+            }
+            else
+            {
+                var tableName = await CreateGroupTempTableAsync(conn, groups, "ExAllGrp", tempTables);
+                parameters.Add("ExAllGroupCount", groups.Count);
+                sql.AppendLine($"""
+                      (SELECT COUNT(DISTINCT g.GroupIndex)
+                       FROM ImageTag it
+                       INNER JOIN {tableName} g ON g.TagId = it.TagId
+                       WHERE it.ImageMetaId = im.Id) = @ExAllGroupCount
+                    """);
+            }
+
+            sql.AppendLine(")");
+            var rows = await conn.QueryAsync<string>(sql.ToString(), parameters);
+            return rows.AsList();
+        }
+        finally
+        {
+            await DropTempTablesAsync(conn, tempTables);
+        }
+    }
+
+    private static async Task AppendIdSetDriverAsync(
+        SqliteConnection conn,
+        StringBuilder sql,
+        DynamicParameters parameters,
+        IReadOnlyList<long> tagIds,
+        string prefix,
+        List<string> tempTables)
+    {
+        if (tagIds.Count == 1)
+        {
+            var paramName = $"{prefix}_Single";
+            parameters.Add(paramName, tagIds[0]);
+            sql.AppendLine("SELECT im.FilePath");
+            sql.AppendLine($"FROM (SELECT ImageMetaId FROM ImageTag WHERE TagId = @{paramName}) d");
+            return;
+        }
+
+        if (tagIds.Count <= InlineParameterThreshold)
+        {
+            var paramName = $"{prefix}_Ids";
+            parameters.Add(paramName, tagIds.ToArray());
+            sql.AppendLine("SELECT im.FilePath");
+            sql.AppendLine($"FROM (SELECT DISTINCT ImageMetaId FROM ImageTag WHERE TagId IN @{paramName}) d");
+            return;
+        }
+
+        var tableName = await CreateIntIdTempTableAsync(conn, tagIds, prefix, tempTables);
+        sql.AppendLine("SELECT im.FilePath");
+        sql.AppendLine($"FROM (SELECT DISTINCT it.ImageMetaId FROM {tableName} k INNER JOIN ImageTag it ON it.TagId = k.TagId) d");
+    }
+
+    private static async Task AppendAdditionalIncludeAllClausesAsync(
+        SqliteConnection conn,
+        StringBuilder sql,
+        DynamicParameters parameters,
+        string imageIdExpr,
+        IReadOnlyList<ResolvedTagGroup> groups,
+        List<string> tempTables)
+    {
+        if (groups.Count == 0)
+            return;
+
+        if (groups.Count <= MaxDirectExistsGroups)
+        {
+            for (var i = 0; i < groups.Count; i++)
+            {
+                var ids = groups[i].TagIds;
+                var paramName = $"Inc_{i}";
+                if (ids.Count == 1)
+                {
+                    parameters.Add(paramName, ids[0]);
+                    sql.AppendLine($"  AND EXISTS (SELECT 1 FROM ImageTag it WHERE it.ImageMetaId = {imageIdExpr} AND it.TagId = @{paramName})");
+                }
+                else
+                {
+                    parameters.Add(paramName, ids.ToArray());
+                    sql.AppendLine($"  AND EXISTS (SELECT 1 FROM ImageTag it WHERE it.ImageMetaId = {imageIdExpr} AND it.TagId IN @{paramName})");
+                }
+            }
+            return;
+        }
+
+        var tableName = await CreateGroupTempTableAsync(conn, groups, "IncGrp", tempTables);
+        parameters.Add("AdditionalIncGroupCount", groups.Count);
+        sql.AppendLine($"""
+              AND (SELECT COUNT(DISTINCT g.GroupIndex)
+                   FROM ImageTag it
+                   INNER JOIN {tableName} g ON g.TagId = it.TagId
+                   WHERE it.ImageMetaId = {imageIdExpr}) = @AdditionalIncGroupCount
+            """);
+    }
+
+    private static async Task AppendExistsAnyClauseAsync(
+        SqliteConnection conn,
+        StringBuilder sql,
+        DynamicParameters parameters,
+        string imageIdExpr,
+        IReadOnlyList<long> tagIds,
+        string prefix,
+        bool negate,
+        List<string> tempTables)
+    {
+        var op = negate ? "NOT EXISTS" : "EXISTS";
+        if (tagIds.Count == 1)
+        {
+            var paramName = $"{prefix}_Single";
+            parameters.Add(paramName, tagIds[0]);
+            sql.AppendLine($"  AND {op} (SELECT 1 FROM ImageTag it WHERE it.ImageMetaId = {imageIdExpr} AND it.TagId = @{paramName})");
+            return;
+        }
+
+        if (tagIds.Count <= InlineParameterThreshold)
+        {
+            var paramName = $"{prefix}_Ids";
+            parameters.Add(paramName, tagIds.ToArray());
+            sql.AppendLine($"  AND {op} (SELECT 1 FROM ImageTag it WHERE it.ImageMetaId = {imageIdExpr} AND it.TagId IN @{paramName})");
+            return;
+        }
+
+        var tableName = await CreateIntIdTempTableAsync(conn, tagIds, prefix, tempTables);
+        sql.AppendLine($"  AND {op} (SELECT 1 FROM ImageTag it INNER JOIN {tableName} k ON k.TagId = it.TagId WHERE it.ImageMetaId = {imageIdExpr})");
+    }
+
+    private static async Task<Dictionary<string, ResolvedTagGroup>> ResolveTagGroupsAsync(
+        SqliteConnection conn,
+        IReadOnlyList<string> normalizedNames,
+        bool countTagsForOrdering,
+        IReadOnlyList<string>? namesToCount = null)
+    {
+        var lookup = new Dictionary<string, ResolvedTagGroup>(StringComparer.OrdinalIgnoreCase);
+        if (normalizedNames.Count == 0)
+            return lookup;
+
+        var idMap = new Dictionary<string, List<long>>(StringComparer.OrdinalIgnoreCase);
+        if (normalizedNames.Count <= InlineParameterThreshold)
+        {
+            var rows = await conn.QueryAsync<(long Id, string Name)>(
+                "SELECT Id, Name FROM Tag WHERE Name COLLATE NOCASE IN @Names",
+                new { Names = normalizedNames });
+            AccumulateTagRows(rows, idMap);
+        }
+        else
+        {
+            var tempTables = new List<string>();
+            try
+            {
+                var tableName = await CreateNameTempTableAsync(conn, normalizedNames, "TagNames", tempTables);
+                var rows = await conn.QueryAsync<(long Id, string Name)>(
+                    $"SELECT t.Id, t.Name FROM Tag t INNER JOIN {tableName} n ON t.Name = n.Name COLLATE NOCASE");
+                AccumulateTagRows(rows, idMap);
+            }
+            finally
+            {
+                await DropTempTablesAsync(conn, tempTables);
+            }
+        }
+
+        var countsByTagId = new Dictionary<long, long>();
+        if (countTagsForOrdering && idMap.Count >= 2)
+        {
+            var countTargets = new List<long>();
+            var sourceNames = namesToCount ?? normalizedNames;
+            foreach (var name in sourceNames)
+            {
+                if (idMap.TryGetValue(name, out var ids))
+                    countTargets.AddRange(ids);
+            }
+
+            if (countTargets.Count >= 2)
+            {
+                var distinctTargets = countTargets.Distinct().ToArray();
+                if (distinctTargets.Length <= InlineParameterThreshold)
+                {
+                    var countRows = await conn.QueryAsync<(long TagId, long Cnt)>(
+                        "SELECT TagId, COUNT(*) AS Cnt FROM ImageTag WHERE TagId IN @TagIds GROUP BY TagId",
+                        new { TagIds = distinctTargets });
+                    foreach (var row in countRows)
+                        countsByTagId[row.TagId] = row.Cnt;
+                }
+                else
+                {
+                    var tempTables = new List<string>();
+                    try
+                    {
+                        var tableName = await CreateIntIdTempTableAsync(conn, distinctTargets, "CntIds", tempTables);
+                        var countRows = await conn.QueryAsync<(long TagId, long Cnt)>(
+                            $"SELECT it.TagId, COUNT(*) AS Cnt FROM {tableName} k INNER JOIN ImageTag it ON it.TagId = k.TagId GROUP BY it.TagId");
+                        foreach (var row in countRows)
+                            countsByTagId[row.TagId] = row.Cnt;
+                    }
+                    finally
+                    {
+                        await DropTempTablesAsync(conn, tempTables);
+                    }
+                }
+            }
+        }
+
+        foreach (var pair in idMap)
+        {
+            pair.Value.Sort();
+            long estimated = 0;
+            foreach (var id in pair.Value)
+                estimated += countsByTagId.GetValueOrDefault(id, 0);
+            lookup[pair.Key] = new ResolvedTagGroup(pair.Key, pair.Value, estimated);
+        }
+
+        return lookup;
+    }
+
+    private static void AccumulateTagRows(
+        IEnumerable<(long Id, string Name)> rows,
+        Dictionary<string, List<long>> idMap)
+    {
+        foreach (var row in rows)
+        {
+            if (!idMap.TryGetValue(row.Name, out var list))
+            {
+                list = new List<long>(1);
+                idMap[row.Name] = list;
+            }
+
+            if (!list.Contains(row.Id))
+                list.Add(row.Id);
+        }
+    }
+
+    private static async Task<string> CreateNameTempTableAsync(
+        SqliteConnection conn,
+        IReadOnlyList<string> names,
+        string prefix,
+        List<string> tempTables)
+    {
+        var shortName = $"{prefix}_{Guid.NewGuid():N}";
+        var fullName = $"temp.{shortName}";
+        tempTables.Add(fullName);
+        await conn.ExecuteAsync($"CREATE TEMP TABLE {shortName} (Name TEXT COLLATE NOCASE PRIMARY KEY) WITHOUT ROWID;");
+        using var tx = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = $"INSERT OR IGNORE INTO {fullName} (Name) VALUES ($name);";
+        var param = cmd.CreateParameter();
+        param.ParameterName = "$name";
+        cmd.Parameters.Add(param);
+        foreach (var name in names)
+        {
+            param.Value = name;
+            cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
+        return fullName;
+    }
+
+    private static async Task<string> CreateIntIdTempTableAsync(
+        SqliteConnection conn,
+        IReadOnlyList<long> ids,
+        string prefix,
+        List<string> tempTables)
+    {
+        var shortName = $"{prefix}_{Guid.NewGuid():N}";
+        var fullName = $"temp.{shortName}";
+        tempTables.Add(fullName);
+        await conn.ExecuteAsync($"CREATE TEMP TABLE {shortName} (TagId INTEGER PRIMARY KEY) WITHOUT ROWID;");
+        using var tx = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = $"INSERT OR IGNORE INTO {fullName} (TagId) VALUES ($id);";
+        var param = cmd.CreateParameter();
+        param.ParameterName = "$id";
+        cmd.Parameters.Add(param);
+        foreach (var id in ids)
+        {
+            param.Value = id;
+            cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
+        return fullName;
+    }
+
+    private static async Task<string> CreateGroupTempTableAsync(
+        SqliteConnection conn,
+        IReadOnlyList<ResolvedTagGroup> groups,
+        string prefix,
+        List<string> tempTables)
+    {
+        var shortName = $"{prefix}_{Guid.NewGuid():N}";
+        var fullName = $"temp.{shortName}";
+        tempTables.Add(fullName);
+        await conn.ExecuteAsync(
+            $"CREATE TEMP TABLE {shortName} (TagId INTEGER NOT NULL, GroupIndex INTEGER NOT NULL, PRIMARY KEY (TagId, GroupIndex)) WITHOUT ROWID;");
+        using var tx = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = $"INSERT OR IGNORE INTO {fullName} (TagId, GroupIndex) VALUES ($tagId, $grp);";
+        var pTag = cmd.CreateParameter();
+        pTag.ParameterName = "$tagId";
+        var pGrp = cmd.CreateParameter();
+        pGrp.ParameterName = "$grp";
+        cmd.Parameters.Add(pTag);
+        cmd.Parameters.Add(pGrp);
+        for (var i = 0; i < groups.Count; i++)
+        {
+            pGrp.Value = i;
+            foreach (var tagId in groups[i].TagIds)
+            {
+                pTag.Value = tagId;
+                cmd.ExecuteNonQuery();
+            }
+        }
+        tx.Commit();
+        return fullName;
+    }
+
+    private static async Task DropTempTablesAsync(SqliteConnection conn, List<string> tempTables)
+    {
+        foreach (var table in tempTables)
+        {
+            try { await conn.ExecuteAsync($"DROP TABLE IF EXISTS {table};"); }
+            catch (Exception ex) { AppLogger.Warn($"[TagBooleanQuery] 清理临时表失败 ({table}): {ex.Message}"); }
+        }
+    }
 }

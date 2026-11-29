@@ -33,7 +33,7 @@ public class DbContextFactory : IDbContextFactory
                 PRAGMA busy_timeout={commandTimeout * 1000};
                 PRAGMA journal_mode=WAL;
                 PRAGMA foreign_keys=ON;
-                PRAGMA cache_size=-8192;
+                PRAGMA cache_size=-32768;
                 PRAGMA synchronous=NORMAL;
                 PRAGMA temp_store=MEMORY;
                 """;

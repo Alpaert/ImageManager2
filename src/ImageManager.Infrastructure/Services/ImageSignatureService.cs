@@ -13,6 +13,7 @@ public static class ImageSignatureService
     private const int Edge = 48;
     private const int AtmosphereHueBins = 12;
     private const int ColorHueBins = 24;
+    private static readonly float[] ColorStatWeights = [1.8f, 1.2f, 1.8f, 1.2f, 1.1f, 1.1f, 1.3f, 1f];
 
     public static float[] ComputeAtmosphere(string path)
     {
@@ -142,12 +143,11 @@ public static class ImageSignatureService
             var difference = left[i] - right[i];
             chiSquare += difference * difference / denominator;
         }
-        var weights = new[] { 1.8f, 1.2f, 1.8f, 1.2f, 1.1f, 1.1f, 1.3f, 1f };
         float statistics = 0;
-        for (var i = 0; i < weights.Length; i++)
+        for (var i = 0; i < ColorStatWeights.Length; i++)
         {
             var difference = left[ColorHueBins + i] - right[ColorHueBins + i];
-            statistics += weights[i] * difference * difference;
+            statistics += ColorStatWeights[i] * difference * difference;
         }
         return 1f / (1f + MathF.Sqrt(0.5f * chiSquare + statistics));
     }

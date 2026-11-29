@@ -96,7 +96,7 @@ public sealed class PersonalRatingTests : IDisposable
         DatabaseInitializer.Initialize(connection);
         DatabaseInitializer.Initialize(connection);
         Assert.Null((await _repository.GetByPathAsync(path))!.PersonalRating);
-        Assert.Equal(5, await connection.ExecuteScalarAsync<int>("PRAGMA user_version"));
+        Assert.Equal(6, await connection.ExecuteScalarAsync<int>("PRAGMA user_version"));
         await Assert.ThrowsAsync<SqliteException>(() => connection.ExecuteAsync("UPDATE ImageMeta SET PersonalRating=0"));
         await Assert.ThrowsAsync<SqliteException>(() => connection.ExecuteAsync("UPDATE ImageMeta SET PersonalRating=2.5"));
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => _repository.SetPersonalRatingAsync(path, 6));

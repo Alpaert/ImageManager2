@@ -39,7 +39,7 @@ public sealed class DatabaseInitializerMigrationTests : IDisposable
 
         // Assert: latest schema version.
         var version = conn.ExecuteScalar<int>("PRAGMA user_version;");
-        Assert.Equal(5, version);
+        Assert.Equal(6, version);
 
         // Tables created
         var tables = conn.Query<string>("SELECT name FROM sqlite_master WHERE type='table'").ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -113,9 +113,9 @@ public sealed class DatabaseInitializerMigrationTests : IDisposable
         // Act: Initialize triggers RunMigrations and BackfillSystemRatings
         DatabaseInitializer.Initialize(conn);
 
-        // Assert: Version updated to 5
+        // Assert: Version updated to 6
         var version = conn.ExecuteScalar<int>("PRAGMA user_version;");
-        Assert.Equal(5, version);
+        Assert.Equal(6, version);
 
         // Columns added to ImageMeta
         var columns = conn.Query<string>("SELECT name FROM pragma_table_info('ImageMeta')").ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -253,9 +253,9 @@ public sealed class DatabaseInitializerMigrationTests : IDisposable
         // Act 2: Re-run initialization
         DatabaseInitializer.Initialize(conn2);
 
-        // Assert: Now version is 5 and system rating was backfilled
+        // Assert: Now version is 6 and system rating was backfilled
         var versionAfterRecovery = conn2.ExecuteScalar<int>("PRAGMA user_version;");
-        Assert.Equal(5, versionAfterRecovery);
+        Assert.Equal(6, versionAfterRecovery);
 
         var recoveredRow = conn2.QuerySingle("SELECT FilePath, SystemRating FROM ImageMeta WHERE Id = 1");
         Assert.Equal(@"C:\legacy\fail_test.png", (string)recoveredRow.FilePath);
@@ -408,7 +408,7 @@ public sealed class DatabaseInitializerMigrationTests : IDisposable
 
         DatabaseInitializer.Initialize(conn);
 
-        Assert.Equal(5, conn.ExecuteScalar<int>("PRAGMA user_version;"));
+        Assert.Equal(6, conn.ExecuteScalar<int>("PRAGMA user_version;"));
 
         var tables = conn.Query<string>("SELECT name FROM sqlite_master WHERE type='table'")
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -479,7 +479,7 @@ public sealed class DatabaseInitializerMigrationTests : IDisposable
 
         DatabaseInitializer.Initialize(conn);
 
-        Assert.Equal(5, conn.ExecuteScalar<int>("PRAGMA user_version;"));
+        Assert.Equal(6, conn.ExecuteScalar<int>("PRAGMA user_version;"));
 
         var tables = conn.Query<string>("SELECT name FROM sqlite_master WHERE type='table'")
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -488,9 +488,44 @@ public sealed class DatabaseInitializerMigrationTests : IDisposable
         var indexes = conn.Query<string>("SELECT name FROM sqlite_master WHERE type='index'")
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         Assert.Contains("idx_suppressedartisttag_image", indexes);
+        Assert.Contains("idx_imagetag_tag_image", indexes);
+        Assert.Contains("idx_tag_name_nocase", indexes);
+        Assert.Contains("idx_imagemeta_folderid_id", indexes);
+        Assert.DoesNotContain("idx_imagetag_tag", indexes);
 
         Assert.Equal(@"C:\v4\artist.jpg", conn.QuerySingle<string>("SELECT FilePath FROM ImageMeta WHERE Id = 1"));
         Assert.Equal("anon（画师）", conn.QuerySingle<string>("SELECT Name FROM RecognitionLibraryEntry WHERE Id = 10"));
+    }
+
+    [Fact]
+    public void Initialize_Version5Database_MigratesToVersion6AndCreatesSearchCoveringIndexes()
+    {
+        using var conn = new SqliteConnection($"Data Source={_dbPath}");
+        conn.Open();
+
+        DatabaseInitializer.Initialize(conn);
+        // Simulate a v5 database that still has legacy idx_imagetag_tag and lacks v6 covering indexes.
+        conn.Execute("""
+            DROP INDEX IF EXISTS idx_imagetag_tag_image;
+            DROP INDEX IF EXISTS idx_tag_name_nocase;
+            DROP INDEX IF EXISTS idx_imagemeta_folderid_id;
+            CREATE INDEX idx_imagetag_tag ON ImageTag(TagId);
+            INSERT INTO ImageMeta (Id, FilePath, FolderId, SystemRating) VALUES (1, 'C:\v5\pic.png', 7, 0);
+            INSERT INTO Tag (Id, Name) VALUES (10, '1girl');
+            INSERT INTO ImageTag (ImageMetaId, TagId) VALUES (1, 10);
+            PRAGMA user_version = 5;
+            """);
+
+        DatabaseInitializer.Initialize(conn);
+
+        Assert.Equal(6, conn.ExecuteScalar<int>("PRAGMA user_version;"));
+        var indexes = conn.Query<string>("SELECT name FROM sqlite_master WHERE type='index'")
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.DoesNotContain("idx_imagetag_tag", indexes);
+        Assert.Contains("idx_imagetag_tag_image", indexes);
+        Assert.Contains("idx_tag_name_nocase", indexes);
+        Assert.Contains("idx_imagemeta_folderid_id", indexes);
+        Assert.Equal(1, conn.ExecuteScalar<int>("SELECT COUNT(*) FROM ImageTag WHERE ImageMetaId = 1 AND TagId = 10;"));
     }
 
     [Fact]

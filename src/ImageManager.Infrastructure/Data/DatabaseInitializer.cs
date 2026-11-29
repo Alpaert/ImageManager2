@@ -8,7 +8,7 @@ namespace ImageManager.Infrastructure.Data;
 /// </summary>
 public static class DatabaseInitializer
 {
-    private const int CurrentSchemaVersion = 5;
+    private const int CurrentSchemaVersion = 6;
 
     public static void Initialize(SqliteConnection conn)
     {
@@ -68,7 +68,7 @@ public static class DatabaseInitializer
             );
 
             CREATE INDEX IF NOT EXISTS idx_imagetag_image ON ImageTag(ImageMetaId);
-            CREATE INDEX IF NOT EXISTS idx_imagetag_tag ON ImageTag(TagId);
+            CREATE INDEX IF NOT EXISTS idx_imagetag_tag_image ON ImageTag(TagId, ImageMetaId);
 
             CREATE TABLE IF NOT EXISTS Folder (
                 Id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -332,7 +332,11 @@ public static class DatabaseInitializer
         using var cmd = conn.CreateCommand();
         cmd.Transaction = transaction;
         cmd.CommandText = """
+            DROP INDEX IF EXISTS idx_imagetag_tag;
+            CREATE INDEX IF NOT EXISTS idx_imagetag_tag_image ON ImageTag(TagId, ImageMetaId);
+            CREATE INDEX IF NOT EXISTS idx_tag_name_nocase ON Tag(Name COLLATE NOCASE);
             CREATE INDEX IF NOT EXISTS idx_imagemeta_folderid ON ImageMeta(FolderId);
+            CREATE INDEX IF NOT EXISTS idx_imagemeta_folderid_id ON ImageMeta(FolderId, Id);
             CREATE INDEX IF NOT EXISTS idx_imagemeta_filepath_nocase ON ImageMeta(FilePath COLLATE NOCASE);
             CREATE INDEX IF NOT EXISTS idx_suppressedcharactertag_image
                 ON SuppressedCharacterTag(ImageMetaId);

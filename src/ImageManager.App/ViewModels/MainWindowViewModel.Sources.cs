@@ -136,16 +136,18 @@ public partial class MainWindowViewModel
     {
         if (location is null) return null;
         var scope = await ResolveMediaScopeAsync(location, recursive, ct).ConfigureAwait(false);
+        // 物理目录刚刚由 FolderContentOperations.EnumerateMediaFilesAsync 实时从磁盘枚举，无需再逐一执行全量 File.Exists。
+        if (location.Kind != BrowseLocationKind.Virtual)
+            return scope;
+
         return await Task.Run(() =>
         {
             List<MediaScopeMember> available = new(scope.Members.Count);
             foreach (var member in scope.Members)
             {
                 ct.ThrowIfCancellationRequested();
-                bool exists = location.Kind == BrowseLocationKind.Virtual
-                    ? ProbeMediaAvailability(member.FilePath) == MediaAvailability.Available
-                    : File.Exists(member.FilePath);
-                if (exists) available.Add(member);
+                if (ProbeMediaAvailability(member.FilePath) == MediaAvailability.Available)
+                    available.Add(member);
             }
             return new MediaScopeSnapshot(location, recursive, scope.ContentVersion, available);
         }, ct).ConfigureAwait(false);
