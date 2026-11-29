@@ -2,6 +2,7 @@ using Dapper;
 using ImageManager.Common.Constants;
 using ImageManager.Common.Helpers;
 using ImageManager.Core.Models;
+using ImageManager.Core.Search;
 using ImageManager.Core.Services;
 using ImageManager.Infrastructure.Data;
 using ImageManager.Infrastructure.Data.Helpers;
@@ -13,11 +14,16 @@ public sealed class ImageMetaWriteRepository : IImageMetaWriteRepository
 {
     private readonly IDbContextFactory _dbFactory;
     private readonly IHashDataVersionTracker? _versionTracker;
+    private readonly ITagBitmapCache? _tagBitmapCache;
 
-    public ImageMetaWriteRepository(IDbContextFactory dbFactory, IHashDataVersionTracker? versionTracker = null)
+    public ImageMetaWriteRepository(
+        IDbContextFactory dbFactory,
+        IHashDataVersionTracker? versionTracker = null,
+        ITagBitmapCache? tagBitmapCache = null)
     {
         _dbFactory = dbFactory;
         _versionTracker = versionTracker;
+        _tagBitmapCache = tagBitmapCache;
     }
 
     public async Task<int> PublishAutoTagResultsAsync(IReadOnlyList<AutoTagPublication> items,
@@ -28,6 +34,8 @@ public sealed class ImageMetaWriteRepository : IImageMetaWriteRepository
         using var connection = _dbFactory.CreateConnection();
         using var transaction = connection.BeginTransaction(deferred: false);
         var published = 0;
+        HashSet<long>? affectedTagIds = _tagBitmapCache is not null ? new HashSet<long>() : null;
+        var hasConfirmedTranslations = false;
         foreach (var item in items)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -51,11 +59,13 @@ public sealed class ImageMetaWriteRepository : IImageMetaWriteRepository
                     INSERT OR IGNORE INTO ImageTag(ImageMetaId,TagId,Source)
                     VALUES(@ImageMetaId,@tagId,'AutoTag')
                     """, new { item.ImageMetaId, tagId }, transaction, cancellationToken: cancellationToken));
+                affectedTagIds?.Add(tagId);
             }
 
             foreach (var translation in item.ConfirmedTranslations ?? [])
             {
                 if (string.IsNullOrWhiteSpace(translation.TagName)) continue;
+                hasConfirmedTranslations = true;
                 var tagId = await GetPublicationTagIdAsync(connection, transaction, translation.TagName.Trim(), cancellationToken);
                 await connection.ExecuteAsync(new CommandDefinition("""
                     UPDATE ImageTag SET Source='AutoTagConfirmed' WHERE ImageMetaId=@ImageMetaId AND TagId=@tagId;
@@ -64,11 +74,19 @@ public sealed class ImageMetaWriteRepository : IImageMetaWriteRepository
                         AND TagId IN (SELECT Id FROM Tag WHERE Name=@EnglishName COLLATE NOCASE);
                     """, new { item.ImageMetaId, tagId, EnglishName = translation.EnglishName.Trim() },
                     transaction, cancellationToken: cancellationToken));
+                affectedTagIds?.Add(tagId);
             }
             published++;
         }
         cancellationToken.ThrowIfCancellationRequested();
         transaction.Commit();
+        if (published > 0 && _tagBitmapCache is not null)
+        {
+            if (hasConfirmedTranslations)
+                _tagBitmapCache.InvalidateAll();
+            else if (affectedTagIds is { Count: > 0 })
+                _tagBitmapCache.InvalidateTagIds(affectedTagIds);
+        }
         return published;
     }
 
@@ -363,7 +381,11 @@ public sealed class ImageMetaWriteRepository : IImageMetaWriteRepository
     {
         using var conn = _dbFactory.CreateConnection();
         var affected = await conn.ExecuteAsync("DELETE FROM ImageMeta WHERE Id = @Id AND NOT EXISTS (SELECT 1 FROM VirtualFolderMember m WHERE m.ImageMetaId=ImageMeta.Id)", new { Id = id });
-        if (affected > 0) _versionTracker?.IncrementVersion();
+        if (affected > 0)
+        {
+            _versionTracker?.IncrementVersion();
+            _tagBitmapCache?.InvalidateAll();
+        }
         return affected;
     }
 
@@ -373,7 +395,11 @@ public sealed class ImageMetaWriteRepository : IImageMetaWriteRepository
         var affected = await conn.ExecuteAsync(
             "DELETE FROM ImageMeta WHERE FilePath = @FilePath COLLATE NOCASE AND NOT EXISTS (SELECT 1 FROM VirtualFolderMember m WHERE m.ImageMetaId=ImageMeta.Id)",
             new { FilePath = filePath });
-        if (affected > 0) _versionTracker?.IncrementVersion();
+        if (affected > 0)
+        {
+            _versionTracker?.IncrementVersion();
+            _tagBitmapCache?.InvalidateAll();
+        }
         return affected;
     }
 
@@ -384,7 +410,11 @@ public sealed class ImageMetaWriteRepository : IImageMetaWriteRepository
         var affected = await conn.ExecuteAsync(
             $"DELETE FROM ImageMeta WHERE ({predicate}) AND NOT EXISTS (SELECT 1 FROM VirtualFolderMember m WHERE m.ImageMetaId=ImageMeta.Id)",
             paramObj);
-        if (affected > 0) _versionTracker?.IncrementVersion();
+        if (affected > 0)
+        {
+            _versionTracker?.IncrementVersion();
+            _tagBitmapCache?.InvalidateAll();
+        }
         return affected;
     }
 

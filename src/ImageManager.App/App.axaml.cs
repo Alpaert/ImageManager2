@@ -77,6 +77,8 @@ public partial class App : Application
         catch (Exception ex) { AppLogger.Warn($"Folder tree cache shutdown failed: {ex.Message}"); }
         try { Services.GetService<ISidecarVectorStore>()?.Dispose(); }
         catch (Exception ex) { AppLogger.Warn($"Sidecar vector store shutdown failed: {ex.Message}"); }
+        try { Services.GetService<ILightweightFeatureSidecarStore>()?.Dispose(); }
+        catch (Exception ex) { AppLogger.Warn($"Lightweight feature sidecar store shutdown failed: {ex.Message}"); }
     }
 
     public static Task<bool> ShutdownMediaProcessesAsync(TimeSpan timeout)
@@ -135,6 +137,8 @@ public partial class App : Application
             CommunityToolkit.Mvvm.Messaging.WeakReferenceMessenger.Default);
 
         services.AddSingleton<IHashDataVersionTracker, HashDataVersionTracker>();
+        services.AddSingleton<TagInvertedBitmapCache>();
+        services.AddSingleton<ITagBitmapCache>(sp => sp.GetRequiredService<TagInvertedBitmapCache>());
         services.AddSingleton<IImageMetaReadRepository, ImageMetaReadRepository>();
         services.AddSingleton<IImageMetaWriteRepository, ImageMetaWriteRepository>();
         services.AddSingleton<IImageTagRepository, ImageTagRepository>();
@@ -153,14 +157,17 @@ public partial class App : Application
         services.AddSingleton<ICharacterTagSuppressionRepository, CharacterTagSuppressionRepository>();
         services.AddSingleton<IArtistTagSuppressionRepository, ArtistTagSuppressionRepository>();
         services.AddSingleton<ImageEmbeddingRepository>();
-        services.AddSingleton<IImageEmbeddingRepository>(sp => sp.GetRequiredService<ImageEmbeddingRepository>());
+        services.AddSingleton<IImageEmbeddingRepository>(sp => new TagCacheInvalidatingEmbeddingRepository(
+            sp.GetRequiredService<ImageEmbeddingRepository>(),
+            sp.GetRequiredService<ITagBitmapCache>()));
         services.AddSingleton<IRecognitionLibraryRepository, RecognitionLibraryRepository>();
 
         services.AddSingleton<IHashService, HashService>();
         services.AddSingleton(new Qwen3VlEmbeddingService(cacheDir));
         services.AddSingleton<ISemanticEmbeddingService>(sp => sp.GetRequiredService<Qwen3VlEmbeddingService>());
-        services.AddSingleton<ISidecarVectorStore>(_ =>
-            new SidecarVectorStore(System.IO.Path.Combine(cacheDir, "vectors"), dbFactory));
+        var vectorsRoot = System.IO.Path.Combine(cacheDir, "vectors");
+        services.AddSingleton<ISidecarVectorStore>(_ => new SidecarVectorStore(vectorsRoot, dbFactory));
+        services.AddSingleton<ILightweightFeatureSidecarStore>(_ => new LightweightFeatureSidecarStore(vectorsRoot, dbFactory));
         services.AddSingleton<ISimilarImageService, SimilarImageService>();
         var modelsRoot = System.IO.Path.Combine(cacheDir, "models");
         var onnxWorker = new OnnxWorkerClient(modelsRoot);

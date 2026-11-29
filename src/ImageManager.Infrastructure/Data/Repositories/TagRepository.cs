@@ -1,5 +1,6 @@
 using Dapper;
 using ImageManager.Core.Models;
+using ImageManager.Core.Search;
 using ImageManager.Core.Services;
 
 namespace ImageManager.Infrastructure.Data.Repositories;
@@ -7,8 +8,13 @@ namespace ImageManager.Infrastructure.Data.Repositories;
 public class TagRepository : ITagRepository
 {
     private readonly IDbContextFactory _dbFactory;
+    private readonly ITagBitmapCache? _tagBitmapCache;
 
-    public TagRepository(IDbContextFactory dbFactory) => _dbFactory = dbFactory;
+    public TagRepository(IDbContextFactory dbFactory, ITagBitmapCache? tagBitmapCache = null)
+    {
+        _dbFactory = dbFactory;
+        _tagBitmapCache = tagBitmapCache;
+    }
 
     public async Task<long> GetOrCreateTagIdAsync(string name)
     {
@@ -97,6 +103,7 @@ public class TagRepository : ITagRepository
             "DELETE FROM FavoriteTag WHERE Name = @OldName",
             new { OldName = oldName.Trim() }, txn);
         txn.Commit();
+        _tagBitmapCache?.InvalidateTagIds([oldId.Value, newId.Value]);
     }
 
     public async Task<List<string>> GetFavoritesAsync()
@@ -121,6 +128,7 @@ public class TagRepository : ITagRepository
         await conn.ExecuteAsync(
             "DELETE FROM Tag WHERE Id = @Id", new { Id = tagId.Value }, txn);
         txn.Commit();
+        _tagBitmapCache?.InvalidateTagIds([tagId.Value]);
     }
 
     public async Task<List<string>> SearchTagsAsync(string keyword, int limit = 50)

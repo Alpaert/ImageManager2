@@ -18,10 +18,12 @@ internal sealed class TagBooleanQueryExecutor
     private const int MaxDirectExistsGroups = 12;
 
     private readonly IDbContextFactory _dbFactory;
+    private readonly TagBitmapQueryEvaluator? _bitmapEvaluator;
 
-    public TagBooleanQueryExecutor(IDbContextFactory dbFactory)
+    public TagBooleanQueryExecutor(IDbContextFactory dbFactory, TagInvertedBitmapCache? bitmapCache = null)
     {
         _dbFactory = dbFactory;
+        _bitmapEvaluator = bitmapCache is not null ? new TagBitmapQueryEvaluator(bitmapCache) : null;
     }
 
     public Task<List<string>> GetFilePathsByTagAsync(string tagName)
@@ -133,13 +135,17 @@ internal sealed class TagBooleanQueryExecutor
             includeAll.Concat(includeAny).Concat(exclude));
 
         using var conn = _dbFactory.CreateConnection();
+        var preferBitmap = _bitmapEvaluator is not null && allNames.Count <= 32 && (includeAll.Count > 0 || includeAny.Count > 0);
         var lookup = await ResolveTagGroupsAsync(
             conn,
             allNames,
-            countTagsForOrdering: includeAll.Count >= 2,
+            countTagsForOrdering: !preferBitmap && includeAll.Count >= 2,
             namesToCount: includeAll);
 
         var plan = TagBooleanPlanner.BuildPlan(includeAll, includeAny, exclude, lookup);
+        if (_bitmapEvaluator is not null && TagBitmapQueryEvaluator.CanEvaluatePlan(plan))
+            return await _bitmapEvaluator.ExecutePlanAsync(conn, plan);
+
         return await ExecutePlanAsync(conn, plan);
     }
 
@@ -169,6 +175,12 @@ internal sealed class TagBooleanQueryExecutor
         var baseIds = basePlan.IncludeAnyTagIds;
         var eachIds = eachPlan.IncludeAnyTagIds;
         var excIds = basePlan.ExcludeTagIds;
+
+        if (_bitmapEvaluator is not null &&
+            baseIds.Count + eachIds.Count + excIds.Count <= TagBitmapQueryEvaluator.MaxBitmapDistinctTagIds)
+        {
+            return await _bitmapEvaluator.ExecuteOrAndEachAsync(conn, baseIds, eachIds, excIds);
+        }
 
         // 选择 TagId 数量更少的一侧作为驱动，另一侧走 EXISTS 覆盖索引点查。
         var (driverIds, filterIds) = baseIds.Count <= eachIds.Count ? (baseIds, eachIds) : (eachIds, baseIds);

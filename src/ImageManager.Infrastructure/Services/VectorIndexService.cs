@@ -20,6 +20,7 @@ public sealed class VectorIndexService : IVectorIndexService
     private readonly SscdEmbeddingService? _sscd;
     private readonly SscdIndexWriter? _sscdWriter;
     private readonly ISidecarVectorStore? _sidecarStore;
+    private readonly ILightweightFeatureSidecarStore? _lightweightSidecarStore;
     private readonly object _stateLock = new();
     private CancellationTokenSource? _runCancellation;
     private volatile bool _paused;
@@ -32,7 +33,8 @@ public sealed class VectorIndexService : IVectorIndexService
         ISimilarImageService similarImageService,
         SscdEmbeddingService? sscd = null,
         SscdIndexWriter? sscdWriter = null,
-        ISidecarVectorStore? sidecarStore = null)
+        ISidecarVectorStore? sidecarStore = null,
+        ILightweightFeatureSidecarStore? lightweightSidecarStore = null)
     {
         _repository = repository;
         _metaRepository = metaRepository;
@@ -41,6 +43,7 @@ public sealed class VectorIndexService : IVectorIndexService
         _sscd = sscd;
         _sscdWriter = sscdWriter;
         _sidecarStore = sidecarStore;
+        _lightweightSidecarStore = lightweightSidecarStore;
     }
 
     public bool IsRunning => Volatile.Read(ref _running) != 0;
@@ -106,8 +109,10 @@ public sealed class VectorIndexService : IVectorIndexService
                 if (scope.IsAll)
                 {
                     await _repository.DeleteModelAsync(modelKey, modelVersion);
-                    if (_sidecarStore is not null)
+                    if (kind == VectorIndexKind.Semantic && _sidecarStore is not null)
                         await _sidecarStore.DeleteModelAsync(modelKey, modelVersion, token);
+                    else if ((kind is VectorIndexKind.Color or VectorIndexKind.Atmosphere) && _lightweightSidecarStore is not null)
+                        await _lightweightSidecarStore.DeleteSignatureModelAsync(modelKey, modelVersion, token);
                 }
                 else
                     await _repository.DeleteModelForImagesAsync(modelKey, modelVersion, candidateIds);

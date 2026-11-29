@@ -17,6 +17,7 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
     private readonly SimilaritySnapshotManager _snapshotManager;
     private readonly IImageMetaReadRepository? _metaRepository;
     private readonly ISidecarVectorStore? _sidecarStore;
+    private readonly ILightweightFeatureSidecarStore? _lightweightSidecarStore;
 
     internal int PerceptualSnapshotBuildCount => _snapshotManager.PerceptualSnapshotBuildCount;
     internal Action? PerceptualSnapshotBuildingHook
@@ -35,12 +36,14 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
         IImageEmbeddingRepository embeddingRepository,
         ISemanticEmbeddingService semanticEmbedding,
         IHashDataVersionTracker? versionTracker = null,
-        ISidecarVectorStore? sidecarStore = null)
+        ISidecarVectorStore? sidecarStore = null,
+        ILightweightFeatureSidecarStore? lightweightSidecarStore = null)
         : this(
             new SimilaritySnapshotManager(metaRepository, embeddingRepository, versionTracker),
             semanticEmbedding,
             metaRepository,
-            sidecarStore)
+            sidecarStore,
+            lightweightSidecarStore)
     {
     }
 
@@ -48,12 +51,14 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
         SimilaritySnapshotManager snapshotManager,
         ISemanticEmbeddingService semanticEmbedding,
         IImageMetaReadRepository? metaRepository = null,
-        ISidecarVectorStore? sidecarStore = null)
+        ISidecarVectorStore? sidecarStore = null,
+        ILightweightFeatureSidecarStore? lightweightSidecarStore = null)
     {
         _snapshotManager = snapshotManager ?? throw new ArgumentNullException(nameof(snapshotManager));
         _semanticEmbedding = semanticEmbedding ?? throw new ArgumentNullException(nameof(semanticEmbedding));
         _metaRepository = metaRepository;
         _sidecarStore = sidecarStore;
+        _lightweightSidecarStore = lightweightSidecarStore;
         AppLogger.MemAlways("SimilarSearch.");
         AppLogger.MemAlways("VectorSearch.");
     }
@@ -170,6 +175,17 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
                 queryVector, candidatePaths, modelKey, modelVersion, excludedPath, limit, ct);
         }
 
+        if ((mode is SimilaritySearchMode.Color or SimilaritySearchMode.Atmosphere) &&
+            _lightweightSidecarStore is not null &&
+            _metaRepository is not null)
+        {
+            var signatureKind = mode == SimilaritySearchMode.Color
+                ? LightweightSignatureKind.Color
+                : LightweightSignatureKind.Atmosphere;
+            return await SearchSignatureViaSidecarAsync(
+                signatureKind, mode, queryVector, candidatePaths, modelKey, modelVersion, excludedPath, limit, ct);
+        }
+
         _snapshotManager.OnVectorSearchStarted();
         VectorSnapshotLoadResult snapshotLoad;
         try
@@ -234,6 +250,28 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
         }
     }
 
+    private async Task<(Dictionary<long, string> IdToPath, HashSet<long> AllowedIds)> ResolveCandidateIdsAsync(
+        string[] candidatePaths,
+        string? excludedPath,
+        CancellationToken ct)
+    {
+        var filteredPaths = excludedPath is null
+            ? candidatePaths.ToList()
+            : candidatePaths.Where(p => !string.Equals(p, excludedPath, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        var pathToId = await _metaRepository!.GetIdsByPathsAsync(filteredPaths);
+        ct.ThrowIfCancellationRequested();
+        var idToPath = new Dictionary<long, string>(pathToId.Count);
+        var allowedIds = new HashSet<long>(pathToId.Count);
+        foreach (var pair in pathToId)
+        {
+            idToPath[pair.Value] = pair.Key;
+            allowedIds.Add(pair.Value);
+        }
+
+        return (idToPath, allowedIds);
+    }
+
     private async Task<List<SimilaritySearchResult>> SearchSemanticViaSidecarAsync(
         float[] queryVector,
         string[] candidatePaths,
@@ -244,22 +282,9 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
         CancellationToken ct)
     {
         var watch = Stopwatch.StartNew();
-        var filteredPaths = excludedPath is null
-            ? candidatePaths.ToList()
-            : candidatePaths.Where(p => !string.Equals(p, excludedPath, StringComparison.OrdinalIgnoreCase)).ToList();
-
-        var pathToId = await _metaRepository!.GetIdsByPathsAsync(filteredPaths);
-        ct.ThrowIfCancellationRequested();
-        if (pathToId.Count == 0)
+        var (idToPath, allowedIds) = await ResolveCandidateIdsAsync(candidatePaths, excludedPath, ct);
+        if (allowedIds.Count == 0)
             return [];
-
-        var idToPath = new Dictionary<long, string>(pathToId.Count);
-        var allowedIds = new HashSet<long>(pathToId.Count);
-        foreach (var pair in pathToId)
-        {
-            idToPath[pair.Value] = pair.Key;
-            allowedIds.Add(pair.Value);
-        }
 
         await _sidecarStore!.EnsureSyncedFromDatabaseAsync(modelKey, modelVersion, queryVector.Length, ct);
 
@@ -307,6 +332,68 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
         return results;
     }
 
+    private async Task<List<SimilaritySearchResult>> SearchSignatureViaSidecarAsync(
+        LightweightSignatureKind kind,
+        SimilaritySearchMode mode,
+        float[] queryVector,
+        string[] candidatePaths,
+        string modelKey,
+        string modelVersion,
+        string? excludedPath,
+        int limit,
+        CancellationToken ct)
+    {
+        var watch = Stopwatch.StartNew();
+        var (idToPath, allowedIds) = await ResolveCandidateIdsAsync(candidatePaths, excludedPath, ct);
+        if (allowedIds.Count == 0)
+            return [];
+
+        await _lightweightSidecarStore!.EnsureSignatureSyncedAsync(kind, modelKey, modelVersion, queryVector.Length, ct);
+
+        var fetchLimit = Math.Min(allowedIds.Count, Math.Max(limit * 4, 200));
+        SignatureSidecarSearchResult searchResult;
+        List<SimilaritySearchResult> results;
+        var checkedFiles = 0;
+
+        while (true)
+        {
+            searchResult = await _lightweightSidecarStore.SearchSignatureTopKAsync(
+                kind, modelKey, modelVersion, queryVector, allowedIds, fetchLimit, ct);
+
+            results = new List<SimilaritySearchResult>(Math.Min(limit, searchResult.Matches.Count));
+            checkedFiles = 0;
+            foreach (var match in searchResult.Matches)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!idToPath.TryGetValue(match.ImageMetaId, out var path))
+                    continue;
+
+                checkedFiles++;
+                if (!ImageEmbeddingRepository.MatchesSearchFileState(path, match.SourceFileSize, match.SourceLastWriteTicks))
+                    continue;
+
+                results.Add(new SimilaritySearchResult(path, match.Score));
+                if (results.Count >= limit)
+                    break;
+            }
+
+            if (results.Count >= limit ||
+                searchResult.Matches.Count < fetchLimit ||
+                fetchLimit >= allowedIds.Count)
+            {
+                break;
+            }
+
+            fetchLimit = Math.Min(allowedIds.Count, fetchLimit * 4);
+        }
+
+        AppLogger.Memory(
+            $"VectorSearch.End mode={mode} backend=lightweightSidecar " +
+            $"candidates={candidatePaths.Length} evaluated={searchResult.EvaluatedCount} checkedFiles={checkedFiles} " +
+            $"returned={results.Count} elapsedMs={watch.ElapsedMilliseconds}");
+        return results;
+    }
+
     public void InvalidateVectorSnapshots()
     {
         _snapshotManager.InvalidateVectorSnapshots();
@@ -332,8 +419,13 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
             .Where(path => !string.IsNullOrWhiteSpace(path))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        if (files.Length == 0)
+        if (files.Length == 0 || limit <= 0)
             return [];
+
+        if (_lightweightSidecarStore is not null && _metaRepository is not null)
+        {
+            return await SearchPerceptualViaSidecarAsync(baseFilePath, files, limit, ct);
+        }
 
         _snapshotManager.OnPerceptualSearchStarted();
         try
@@ -377,6 +469,82 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
         {
             _snapshotManager.OnPerceptualSearchEnded();
         }
+    }
+
+    private async Task<List<SimilaritySearchResult>> SearchPerceptualViaSidecarAsync(
+        string baseFilePath,
+        string[] files,
+        int limit,
+        CancellationToken ct)
+    {
+        var watch = Stopwatch.StartNew();
+        var baseHashValue = await Task.Run(() => HashService.ComputeCombinedPerceptualHashFromFile(baseFilePath), ct);
+        if (!SimilarImageScorer.TryParsePerceptualHash(baseHashValue, out var baseHash))
+        {
+            AppLogger.Warn($"PerceptualSearch base hash failed: {baseFilePath}");
+            return [];
+        }
+
+        var (idToPath, allowedIds) = await ResolveCandidateIdsAsync(files, baseFilePath, ct);
+        if (allowedIds.Count == 0)
+            return [];
+
+        await _lightweightSidecarStore!.EnsurePerceptualSyncedAsync(ct);
+
+        var fetchLimit = Math.Min(allowedIds.Count, Math.Max(limit * 4, 200));
+        PerceptualSidecarSearchResult searchResult;
+        List<SimilaritySearchResult> results;
+        var checkedFiles = 0;
+
+        while (true)
+        {
+            searchResult = await _lightweightSidecarStore.SearchPerceptualTopKAsync(
+                baseHash.Average,
+                baseHash.Difference,
+                baseHash.Perceptual,
+                baseHash.Histogram,
+                allowedIds,
+                fetchLimit,
+                ct);
+
+            results = new List<SimilaritySearchResult>(Math.Min(limit, searchResult.Matches.Count));
+            checkedFiles = 0;
+            foreach (var match in searchResult.Matches)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!idToPath.TryGetValue(match.ImageMetaId, out var path))
+                    continue;
+
+                checkedFiles++;
+                var isFresh = match.FileSize > 0 && match.LastWriteTicks > 0
+                    ? ImageEmbeddingRepository.MatchesSearchFileState(path, match.FileSize, match.LastWriteTicks)
+                    : File.Exists(path);
+                if (!isFresh)
+                    continue;
+
+                results.Add(new SimilaritySearchResult(
+                    path,
+                    match.Score,
+                    match.IsStrict ? SimilarityMatchKind.PerceptualStrict : SimilarityMatchKind.PerceptualFallback));
+                if (results.Count >= limit)
+                    break;
+            }
+
+            if (results.Count >= limit ||
+                searchResult.Matches.Count < fetchLimit ||
+                fetchLimit >= allowedIds.Count)
+            {
+                break;
+            }
+
+            fetchLimit = Math.Min(allowedIds.Count, fetchLimit * 4);
+        }
+
+        AppLogger.Memory(
+            $"PerceptualSearch.End backend=lightweightSidecar candidates={files.Length} " +
+            $"evaluated={searchResult.EvaluatedCount} histEvaluated={searchResult.HistogramEvaluatedCount} " +
+            $"checkedFiles={checkedFiles} returned={results.Count} elapsedMs={watch.ElapsedMilliseconds}");
+        return results;
     }
 
     public void Dispose()

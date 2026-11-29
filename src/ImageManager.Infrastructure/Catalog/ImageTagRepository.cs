@@ -1,5 +1,6 @@
 using Dapper;
 using ImageManager.Core.Models;
+using ImageManager.Core.Search;
 using ImageManager.Core.Services;
 using ImageManager.Infrastructure.Data;
 using ImageManager.Infrastructure.Data.Helpers;
@@ -11,13 +12,15 @@ namespace ImageManager.Infrastructure.Catalog;
 public sealed class ImageTagRepository : IImageTagRepository
 {
     private readonly IDbContextFactory _dbFactory;
+    private readonly ITagBitmapCache? _tagBitmapCache;
     private readonly TagBooleanQueryExecutor _booleanQueries;
     private readonly CoTagQueryRepository _coTagQueries;
 
-    public ImageTagRepository(IDbContextFactory dbFactory)
+    public ImageTagRepository(IDbContextFactory dbFactory, ITagBitmapCache? tagBitmapCache = null)
     {
         _dbFactory = dbFactory;
-        _booleanQueries = new TagBooleanQueryExecutor(dbFactory);
+        _tagBitmapCache = tagBitmapCache;
+        _booleanQueries = new TagBooleanQueryExecutor(dbFactory, tagBitmapCache as TagInvertedBitmapCache);
         _coTagQueries = new CoTagQueryRepository(dbFactory);
     }
 
@@ -25,6 +28,10 @@ public sealed class ImageTagRepository : IImageTagRepository
     {
         using var conn = _dbFactory.CreateConnection();
         using var txn = conn.BeginTransaction();
+
+        List<long>? affectedTagIds = _tagBitmapCache is not null
+            ? (await conn.QueryAsync<long>("SELECT TagId FROM ImageTag WHERE ImageMetaId = @ImageId", new { ImageId = imageId }, txn)).AsList()
+            : null;
 
         // Clear existing tags
         await conn.ExecuteAsync("DELETE FROM ImageTag WHERE ImageMetaId = @ImageId",
@@ -46,16 +53,20 @@ public sealed class ImageTagRepository : IImageTagRepository
                 await conn.ExecuteAsync(
                     "INSERT OR IGNORE INTO ImageTag (ImageMetaId, TagId) VALUES (@ImageId, @TagId)",
                     new { ImageId = imageId, TagId = tagId.Value }, txn);
+                affectedTagIds?.Add(tagId.Value);
             }
         }
 
         txn.Commit();
+        if (affectedTagIds is { Count: > 0 })
+            _tagBitmapCache!.InvalidateTagIds(affectedTagIds);
     }
 
     public async Task AddAutoTagsAsync(long imageId, List<string> tagNames)
     {
         using var conn = _dbFactory.CreateConnection();
         using var txn = conn.BeginTransaction();
+        List<long>? addedTagIds = _tagBitmapCache is not null ? new List<long>(tagNames.Count) : null;
 
         foreach (var tagName in tagNames)
         {
@@ -73,10 +84,13 @@ public sealed class ImageTagRepository : IImageTagRepository
                     INSERT OR IGNORE INTO ImageTag (ImageMetaId, TagId, Source)
                     VALUES (@ImageId, @TagId, 'AutoTag')",
                     new { ImageId = imageId, TagId = tagId.Value }, txn);
+                addedTagIds?.Add(tagId.Value);
             }
         }
 
         txn.Commit();
+        if (addedTagIds is { Count: > 0 })
+            _tagBitmapCache!.InvalidateTagIds(addedTagIds);
     }
 
     public async Task AddAutoTagsBatchAsync(IReadOnlyList<(long ImageId, IReadOnlyList<string> TagNames)> items)
@@ -160,11 +174,22 @@ public sealed class ImageTagRepository : IImageTagRepository
         }
 
         txn.Commit();
+        if (tagMap.Count > 0)
+            _tagBitmapCache?.InvalidateTagIds(tagMap.Values);
     }
 
     public async Task ReplaceAutoTagAsync(long imageId, string englishTagName, long chineseTagId)
     {
         using var conn = _dbFactory.CreateConnection();
+        List<long>? affectedIds = null;
+        if (_tagBitmapCache is not null)
+        {
+            affectedIds = (await conn.QueryAsync<long>(
+                "SELECT Id FROM Tag WHERE Name = @EnglishName COLLATE NOCASE",
+                new { EnglishName = englishTagName.Trim() })).AsList();
+            affectedIds.Add(chineseTagId);
+        }
+
         // Step 1: Upsert Chinese tag — UPDATE handles same-name, INSERT handles different-name
         await conn.ExecuteAsync(@"
             UPDATE ImageTag SET Source = 'AutoTagConfirmed'
@@ -184,6 +209,9 @@ public sealed class ImageTagRepository : IImageTagRepository
               AND Source = 'AutoTag'
               AND TagId != @ChineseId",
             new { ImageId = imageId, EnglishName = englishTagName.Trim(), ChineseId = chineseTagId });
+
+        if (affectedIds is { Count: > 0 })
+            _tagBitmapCache!.InvalidateTagIds(affectedIds);
     }
 
     public async Task ReplaceAutoTagsBatchAsync(List<(long ImageId, string EnglishName, long ChineseId)> replacements)
@@ -213,17 +241,26 @@ public sealed class ImageTagRepository : IImageTagRepository
                 new { ImageId = imageId, EnglishName = name, ChineseId = chineseId }, txn);
         }
         txn.Commit();
+        _tagBitmapCache?.InvalidateAll();
     }
 
     public async Task DeleteAutoTagFromImageAsync(long imageId, string tagName)
     {
         using var conn = _dbFactory.CreateConnection();
+        var trimmed = tagName.Trim();
+        List<long>? affectedIds = _tagBitmapCache is not null
+            ? (await conn.QueryAsync<long>("SELECT Id FROM Tag WHERE Name = @TagName COLLATE NOCASE", new { TagName = trimmed })).AsList()
+            : null;
+
         await conn.ExecuteAsync(@"
             DELETE FROM ImageTag
             WHERE ImageMetaId = @ImageId
               AND TagId IN (SELECT Id FROM Tag WHERE Name = @TagName COLLATE NOCASE)
               AND Source = 'AutoTag'",
-            new { ImageId = imageId, TagName = tagName.Trim() });
+            new { ImageId = imageId, TagName = trimmed });
+
+        if (affectedIds is { Count: > 0 })
+            _tagBitmapCache!.InvalidateTagIds(affectedIds);
     }
 
     /// <summary>删除文件夹下所有自动标签（Source IN ('AutoTag','AutoTagConfirmed')），一条 SQL，批量高效</summary>
@@ -231,11 +268,14 @@ public sealed class ImageTagRepository : IImageTagRepository
     {
         using var conn = _dbFactory.CreateConnection();
         var (predicate, paramObj) = SqlPathHelper.CreateFolderPredicate("FilePath", folderPath, recursive);
-        return await conn.ExecuteAsync($@"
+        var deleted = await conn.ExecuteAsync($@"
             DELETE FROM ImageTag
             WHERE ImageMetaId IN (SELECT Id FROM ImageMeta WHERE {predicate})
               AND Source IN ('AutoTag', 'AutoTagConfirmed')",
             paramObj);
+        if (deleted > 0)
+            _tagBitmapCache?.InvalidateAll();
+        return deleted;
     }
 
     public async Task<List<TagCount>> GetTagCountsAsync()
@@ -373,6 +413,7 @@ public sealed class ImageTagRepository : IImageTagRepository
         }
 
         txn.Commit();
+        _tagBitmapCache?.InvalidateTagIds([tagId]);
     }
 
     public async Task RemoveTagFromImagesAsync(List<long> imageIds, string tag)
@@ -400,6 +441,8 @@ public sealed class ImageTagRepository : IImageTagRepository
         }
 
         txn.Commit();
+        if (tagId.HasValue)
+            _tagBitmapCache?.InvalidateTagIds([tagId.Value]);
     }
 
     public async Task ClearTagsAndStatusBatchAsync(List<string> filePaths)
@@ -426,6 +469,7 @@ public sealed class ImageTagRepository : IImageTagRepository
         }
 
         txn.Commit();
+        _tagBitmapCache?.InvalidateAll();
     }
 
     public async Task ClearTagsFromImagesAsync(List<long> imageIds)
@@ -443,5 +487,6 @@ public sealed class ImageTagRepository : IImageTagRepository
                 new { Ids = chunk }, txn);
         }
         txn.Commit();
+        _tagBitmapCache?.InvalidateAll();
     }
 }
