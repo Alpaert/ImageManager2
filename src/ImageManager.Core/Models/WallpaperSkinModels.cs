@@ -91,7 +91,11 @@ public sealed record DynamicThemePalette(
     string GlassChipHoverBgHex = "#A2FFFFFF",
     string GlassChipPressedBgHex = "#C2FFFFFF",
     string GlassChipBorderHex = "#2A181C2A",
-    string GlassChipHoverBorderHex = "#48181C2A");
+    string GlassChipHoverBorderHex = "#48181C2A",
+    string ChildWindowGlassTintHex = "#8AF4F5F8",
+    string ChildWindowSidebarGlassHex = "#9EECEEF3",
+    string ChildWindowSurfaceGlassHex = "#92FFFFFF",
+    string ChildWindowRimHex = "#96FFFFFF");
 
 /// <summary>
 /// 统一对齐 Avalonia GPU BlurEffect、设置页小裁切框与 Skia 离线预模糊的高斯模糊换算：

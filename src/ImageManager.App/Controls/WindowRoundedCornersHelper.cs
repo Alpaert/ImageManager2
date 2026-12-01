@@ -11,17 +11,21 @@ using Avalonia.VisualTree;
 namespace ImageManager.App.Controls;
 
 /// <summary>
-/// 主窗口小圆角辅助行为：
-/// - Windows 11 (Build ≥ 22000)：保留系统非客户区扩展，通过 DWMWA_WINDOW_CORNER_PREFERENCE 启用原生平滑圆角与贴合阴影；
-/// - Windows 10 (Build &lt; 22000)：由于 Win10 DWM 会在带 WS_BORDER/WS_THICKFRAME 的窗口外围强制绘制 1px 直角边框与直角阴影
-///   （出现“直角包着圆角”），因此自动切换为纯无框透明窗（WindowDecorations.None）+ 抗锯齿圆角外壳与圆角软阴影，
-///   并补齐八方向边缘缩放与标题栏拖动/双击最大化交互。
+/// 窗口圆角与玻璃外观适配辅助行为：
+/// - Windows 11 (Build ≥ 22000)：保留系统非客户区扩展，通过 DWMWA_WINDOW_CORNER_PREFERENCE 启用原生平滑圆角、贴合阴影与原生 AcrylicBlur；
+/// - Windows 10 (Build &lt; 22000)：全部圆角窗口统一采用纯无框透明窗（WindowDecorations.None）+ 8px 抗锯齿圆角外壳与圆角软阴影，
+///   彻底消除 Win10 DWM 1px 直角外框与 8px 外部模糊毛边，并补齐八方向边缘缩放与标题栏拖动/双击最大化；
+///   其中玻璃子窗口同时启用 <see cref="Win10BackdropBlurService"/> 自研预模糊后景投影算法，实现居中模糊深度与移动/静止完全一致的丝滑质感。
 /// </summary>
 public static class WindowRoundedCornersHelper
 {
     private const int DwmwaWindowCornerPreference = 33;
     private const int DwmwcpRound = 2;
-    private const string Win10FramelessClass = "win10-frameless-rounded";
+    internal const string Win10FramelessClass = "win10-frameless-rounded";
+    internal const string Win10CustomGlassClass = "win10-custom-glass";
+    private const string MainRoundedChromeClass = "main-rounded-chrome";
+    private const string OpaqueChromeClass = "opaque-chrome";
+    private const string FramelessOverlayClass = "frameless-overlay";
     private const double ResizeInnerLip = 2.0;
     private const double ResizeCornerGrab = 14.0;
     private const double MaxDragRestoreThreshold = 6.0;
@@ -72,6 +76,21 @@ public static class WindowRoundedCornersHelper
         return null;
     }
 
+    internal static bool ShouldUseWin10CustomGlass(IEnumerable<string> windowClasses)
+    {
+        foreach (var cls in windowClasses)
+        {
+            if (string.Equals(cls, MainRoundedChromeClass, StringComparison.Ordinal)
+                || string.Equals(cls, OpaqueChromeClass, StringComparison.Ordinal)
+                || string.Equals(cls, FramelessOverlayClass, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static void OnEnableRoundedCornersChanged(Window window, AvaloniaPropertyChangedEventArgs e)
     {
         if (e.NewValue is not true)
@@ -89,8 +108,18 @@ public static class WindowRoundedCornersHelper
             return;
         }
 
-        // Windows 10：使用纯无框透明窗彻底消除 DWM 1px 直角外框
+        // Windows 10：全部窗口统一使用无框 8px 抗锯齿圆角壳；玻璃子窗口同时激活自研预模糊后景投影层
         ConfigureWin10FramelessRoundedChrome(window);
+        if (ShouldUseWin10CustomGlass(window.Classes))
+            ConfigureWin10CustomGlassBackdrop(window);
+    }
+
+    private static void ConfigureWin10CustomGlassBackdrop(Window window)
+    {
+        if (!window.Classes.Contains(Win10CustomGlassClass))
+            window.Classes.Add(Win10CustomGlassClass);
+
+        Win10BackdropBlurService.PrepareForOpeningWindow(window);
     }
 
     private static void ConfigureWin10FramelessRoundedChrome(Window window)
@@ -99,6 +128,7 @@ public static class WindowRoundedCornersHelper
             window.WindowDecorations = WindowDecorations.None;
         if (window.ExtendClientAreaToDecorationsHint)
             window.ExtendClientAreaToDecorationsHint = false;
+        window.TransparencyLevelHint = [WindowTransparencyLevel.Transparent];
         if (!window.Classes.Contains(Win10FramelessClass))
             window.Classes.Add(Win10FramelessClass);
 

@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:acrylic="using:Fluid.Avalonia.Acrylic"
              xmlns:search="using:ImageManager.App.Search"
              x:Class="ImageManager.App.Controls.SearchScopePicker"
              x:DataType="search:SearchScopePickerViewModel">
@@ -26,10 +27,10 @@
             <Setter Property="Background" Value="{DynamicResource HoverBgBrush}"/>
         </Style>
         <Style Selector="Button.scope-mode-card">
-            <Setter Property="Background" Value="{DynamicResource InputBgBrush}"/>
-            <Setter Property="BorderBrush" Value="{DynamicResource CtrlBorderBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource TagSuggestionChipBgBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource TagSuggestionChipBorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="CornerRadius" Value="8"/>
             <Setter Property="Padding" Value="9,7"/>
             <Setter Property="HorizontalAlignment" Value="Stretch"/>
             <Setter Property="HorizontalContentAlignment" Value="Left"/>
@@ -81,17 +82,17 @@
         </Border>
 
         <Popup x:Name="ScopePopup"
+               ShouldUseOverlayLayer="True"
                PlacementTarget="{Binding #TriggerContainer}"
                Placement="BottomEdgeAlignedRight"
                VerticalOffset="4"
                IsLightDismissEnabled="True">
-            <Border Width="388"
-                    Background="{DynamicResource SurfaceBrush}"
-                    BorderBrush="{DynamicResource CtrlBorderBrush}"
-                    BorderThickness="1"
-                    CornerRadius="8"
-                    BoxShadow="0 10 28 0 #55000000">
-                <StackPanel Spacing="0">
+            <Border BorderThickness="0"
+                    acrylic:AcrylicBackdrop.IsExcludedFromCapture="True">
+                <acrylic:AcrylicSurface Width="388"
+                                        Classes="liquid-glass-popup"
+                                        CornerRadius="12">
+                    <StackPanel Spacing="0">
                     <!-- 顶部 4 档快速模式 -->
                     <StackPanel Margin="12,12,12,10" Spacing="8">
                         <Grid ColumnDefinitions="*,Auto">
@@ -323,6 +324,7 @@
                                 Click="DoneButton_Click"/>
                     </Grid>
                 </StackPanel>
+                </acrylic:AcrylicSurface>
             </Border>
         </Popup>
     </Panel>

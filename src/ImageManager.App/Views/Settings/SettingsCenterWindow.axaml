@@ -10,29 +10,28 @@
         Width="900" Height="660"
         MinWidth="780" MinHeight="560"
         Classes="sidebar-chrome"
-        WindowStartupLocation="CenterOwner"
-        Background="{DynamicResource AppBgBrush}">
+        WindowStartupLocation="CenterOwner">
 
     <Window.Resources>
         <ResourceDictionary>
             <ResourceDictionary.ThemeDictionaries>
                 <ResourceDictionary x:Key="Light">
-                    <SolidColorBrush x:Key="SettingsNavSelectedBg" Color="#FFFFFF"/>
-                    <SolidColorBrush x:Key="SettingsNavSelectedBorder" Color="#D4D4D8"/>
+                    <SolidColorBrush x:Key="SettingsNavSelectedBg" Color="#A6FFFFFF"/>
+                    <SolidColorBrush x:Key="SettingsNavSelectedBorder" Color="#38181C2A"/>
                     <SolidColorBrush x:Key="SettingsNavIndicator" Color="#71717A"/>
-                    <SolidColorBrush x:Key="SettingsNoticeBg" Color="#F4F4F5"/>
-                    <SolidColorBrush x:Key="SettingsNoticeBorder" Color="#D4D4D8"/>
-                    <SolidColorBrush x:Key="SettingsBadgeBg" Color="#EAEAEF"/>
-                    <SolidColorBrush x:Key="SettingsBadgeFg" Color="#52525B"/>
+                    <SolidColorBrush x:Key="SettingsNoticeBg" Color="#74FFFFFF"/>
+                    <SolidColorBrush x:Key="SettingsNoticeBorder" Color="#2C181C2A"/>
+                    <SolidColorBrush x:Key="SettingsBadgeBg" Color="#88FFFFFF"/>
+                    <SolidColorBrush x:Key="SettingsBadgeFg" Color="#383A46"/>
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Dark">
-                    <SolidColorBrush x:Key="SettingsNavSelectedBg" Color="#32323C"/>
-                    <SolidColorBrush x:Key="SettingsNavSelectedBorder" Color="#474754"/>
+                    <SolidColorBrush x:Key="SettingsNavSelectedBg" Color="#2EFFFFFF"/>
+                    <SolidColorBrush x:Key="SettingsNavSelectedBorder" Color="#3CFFFFFF"/>
                     <SolidColorBrush x:Key="SettingsNavIndicator" Color="#A1A1AA"/>
-                    <SolidColorBrush x:Key="SettingsNoticeBg" Color="#23232C"/>
-                    <SolidColorBrush x:Key="SettingsNoticeBorder" Color="#3F3F4C"/>
-                    <SolidColorBrush x:Key="SettingsBadgeBg" Color="#32323C"/>
-                    <SolidColorBrush x:Key="SettingsBadgeFg" Color="#D4D4D8"/>
+                    <SolidColorBrush x:Key="SettingsNoticeBg" Color="#22FFFFFF"/>
+                    <SolidColorBrush x:Key="SettingsNoticeBorder" Color="#2CFFFFFF"/>
+                    <SolidColorBrush x:Key="SettingsBadgeBg" Color="#2CFFFFFF"/>
+                    <SolidColorBrush x:Key="SettingsBadgeFg" Color="#E4E4EE"/>
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
             <conv:ByteArrayToBitmapConverter x:Key="BytesToBitmap"/>
@@ -70,7 +69,7 @@
         <Style Selector="Border.settings-card">
             <Setter Property="Padding" Value="16"/>
             <Setter Property="CornerRadius" Value="8"/>
-            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource ChildWindowSurfaceBrush}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource CtrlBorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
         </Style>
@@ -137,7 +136,7 @@
     <Grid ColumnDefinitions="205,*">
         <!-- Left navigation rail -->
         <Border Grid.Column="0"
-                Background="{DynamicResource SidebarBgBrush}"
+                Background="{DynamicResource ChildWindowSidebarBgBrush}"
                 BorderBrush="{DynamicResource CtrlBorderBrush}"
                 BorderThickness="0,0,1,0"
                 Padding="12,18,12,16">
@@ -184,12 +183,12 @@
         <Grid Grid.Column="1" RowDefinitions="30,Auto,*,Auto">
             <!-- 样式 B：右侧最上方 30px 纯净留白同色拖动区 -->
             <Border Grid.Row="0" Height="30"
-                    Background="{DynamicResource AppBgBrush}"
+                    Background="Transparent"
                     chrome:WindowDecorationProperties.ElementRole="TitleBar"/>
 
             <!-- Section header -->
             <Border Grid.Row="1" Padding="24,4,24,12"
-                    Background="{DynamicResource AppBgBrush}"
+                    Background="Transparent"
                     BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="0,0,0,1">
                 <Grid ColumnDefinitions="*,Auto">
                     <StackPanel Spacing="3">
@@ -225,7 +224,7 @@
                                     <RadioButton Content="深色模式" GroupName="ThemeVariant"
                                                  IsChecked="{Binding IsDarkTheme}"/>
                                 </StackPanel>
-                                <TextBlock Text="也可直接点击主界面左下角 ◐ 按钮快速切换深浅主题。" Classes="field-hint"/>
+                                <TextBlock Text="也可直接点击主界面左下角 ◐ 按钮快速切换深浅主题；启用壁纸时会自动联动深浅色透叠。" Classes="field-hint"/>
                             </StackPanel>
                         </Border>
 
@@ -234,7 +233,7 @@
                                 <Grid ColumnDefinitions="*,Auto">
                                     <StackPanel Spacing="2">
                                         <TextBlock Text="动态壁纸与主题皮肤" Classes="section-heading"/>
-                                        <TextBlock Text="壁纸铺满主窗口并自动提取协调主题色；子窗口保持纯净底色，仅同步强调色。"
+                                        <TextBlock Text="壁纸铺满主窗口并自动提取协调主题色，子窗口与弹出面板同步跟随玻璃色调与深浅透叠。"
                                                    Classes="field-hint"/>
                                     </StackPanel>
                                     <Border Grid.Column="1" VerticalAlignment="Center"
@@ -834,7 +833,7 @@
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate x:DataType="vm:ShortcutItem">
                                     <Border Padding="12,10" CornerRadius="8"
-                                            Background="{DynamicResource SurfaceBrush}"
+                                            Background="{DynamicResource ChildWindowSurfaceBrush}"
                                             BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
                                         <Grid ColumnDefinitions="16,130,*,136,Auto" ColumnSpacing="8">
                                             <Ellipse Grid.Column="0" Width="8" Height="8"
@@ -886,7 +885,7 @@
 
             <!-- Footer action bar -->
             <Border Grid.Row="3" ZIndex="1" Padding="24,12"
-                    Background="{DynamicResource SurfaceBrush}"
+                    Background="{DynamicResource ChildWindowSurfaceBrush}"
                     BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="0,1,0,0">
                 <Grid ColumnDefinitions="*,Auto">
                     <TextBlock Text="所有修改统一在此保存并即时生效" Classes="field-hint" VerticalAlignment="Center"/>

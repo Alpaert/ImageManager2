@@ -4,6 +4,8 @@ using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ImageManager.App.Converters;
+using ImageManager.App.Services;
+using ImageManager.Core.Models;
 
 namespace ImageManager.App.ViewModels;
 
@@ -65,6 +67,7 @@ public sealed partial class SettingsCenterViewModel : ViewModelBase, IDisposable
     private bool _searchDirty;
     private bool _aiAndStorageDirty;
     private bool _shortcutsDirty;
+    private bool _syncingThemeTone;
     private bool _disposed;
 
     public SettingsCenterViewModel(
@@ -79,7 +82,8 @@ public sealed partial class SettingsCenterViewModel : ViewModelBase, IDisposable
         double previewWidth,
         double previewHeight,
         SettingsCenterSection initialSection = SettingsCenterSection.Appearance,
-        VectorStorageHealthViewModel? vectorStorageHealth = null)
+        VectorStorageHealthViewModel? vectorStorageHealth = null,
+        bool? activeWallpaperIsLightTone = null)
     {
         Appearance = appearance;
         Wallpaper = wallpaper;
@@ -99,6 +103,14 @@ public sealed partial class SettingsCenterViewModel : ViewModelBase, IDisposable
             new SettingsCenterNavItem { Section = SettingsCenterSection.Storage, Title = "存储与缓存", Subtitle = "管理磁盘缓存目录与图库数据维护快捷入口", Glyph = "\uE74E" },
             new SettingsCenterNavItem { Section = SettingsCenterSection.Shortcuts, Title = "快捷键", Subtitle = "自定义全局与编辑快捷键绑定", Glyph = "\uE765" }
         ];
+
+        // 打开设置中心时若已启用壁纸，先无脏同步顶部深/浅单选框与壁纸当前透叠明暗一致
+        if (Wallpaper.HasWallpaper)
+        {
+            var fallbackLight = activeWallpaperIsLightTone ?? (Appearance.ThemeIndex == 1);
+            var effectiveLight = Wallpaper.ResolveEffectiveIsLightTone(fallbackLight);
+            Appearance.ThemeIndex = effectiveLight ? 1 : 0;
+        }
 
         UpdateWindowSizeSummary(startupWidth, startupHeight, previewWidth, previewHeight);
         SubscribeChildChanges();
@@ -278,10 +290,33 @@ public sealed partial class SettingsCenterViewModel : ViewModelBase, IDisposable
     {
         if (e.PropertyName is nameof(AppearanceSettingViewModel.ThemeIndex))
         {
-            _appearanceDirty = true;
             OnPropertyChanged(nameof(IsDarkTheme));
             OnPropertyChanged(nameof(IsLightTheme));
-            UpdateDirtyState();
+
+            if (!_syncingThemeTone)
+            {
+                _appearanceDirty = true;
+                if (Wallpaper.HasWallpaper)
+                {
+                    var targetTone = Appearance.ThemeIndex == 1
+                        ? (int)WallpaperToneMode.Light
+                        : (int)WallpaperToneMode.Dark;
+                    if (Wallpaper.ToneModeIndex != targetTone)
+                    {
+                        _syncingThemeTone = true;
+                        try
+                        {
+                            Wallpaper.ToneModeIndex = targetTone;
+                            _wallpaperDirty = true;
+                        }
+                        finally
+                        {
+                            _syncingThemeTone = false;
+                        }
+                    }
+                }
+                UpdateDirtyState();
+            }
         }
         else if (e.PropertyName is nameof(AppearanceSettingViewModel.DisplayMode)
                  or nameof(AppearanceSettingViewModel.IsPagedDisplayMode)
@@ -295,6 +330,12 @@ public sealed partial class SettingsCenterViewModel : ViewModelBase, IDisposable
 
     private void OnWallpaperPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(WallpaperSettingViewModel.LastAnalysis))
+        {
+            SyncAppearanceThemeFromWallpaper(markDirty: !Wallpaper.IsInitializing);
+            return;
+        }
+
         if (Wallpaper.IsInitializing)
             return;
         if (e.PropertyName is not (
@@ -311,8 +352,40 @@ public sealed partial class SettingsCenterViewModel : ViewModelBase, IDisposable
             or nameof(WallpaperSettingViewModel.StretchIndex)
             or nameof(WallpaperSettingViewModel.AlignmentIndex)))
             return;
+
         _wallpaperDirty = true;
+        if (e.PropertyName == nameof(WallpaperSettingViewModel.ToneModeIndex))
+            SyncAppearanceThemeFromWallpaper(markDirty: true);
         UpdateDirtyState();
+    }
+
+    private void SyncAppearanceThemeFromWallpaper(bool markDirty)
+    {
+        if (_syncingThemeTone || !Wallpaper.HasWallpaper)
+            return;
+
+        var fallbackLight = ThemeSkinManager.ActivePalette is { HasWallpaperSkin: true } active
+            ? active.IsLightTone
+            : Appearance.ThemeIndex == 1;
+        var effectiveLight = Wallpaper.ResolveEffectiveIsLightTone(fallbackLight);
+        var targetThemeIndex = effectiveLight ? 1 : 0;
+        if (Appearance.ThemeIndex == targetThemeIndex)
+            return;
+
+        _syncingThemeTone = true;
+        try
+        {
+            Appearance.ThemeIndex = targetThemeIndex;
+            if (markDirty)
+                _appearanceDirty = true;
+            OnPropertyChanged(nameof(IsDarkTheme));
+            OnPropertyChanged(nameof(IsLightTheme));
+            UpdateDirtyState();
+        }
+        finally
+        {
+            _syncingThemeTone = false;
+        }
     }
 
     private void OnThumbnailPropertyChanged(object? sender, PropertyChangedEventArgs e)

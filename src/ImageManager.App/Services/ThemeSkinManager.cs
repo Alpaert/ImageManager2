@@ -5,6 +5,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Media.Immutable;
 using Avalonia.Styling;
 using Avalonia.Threading;
+using ImageManager.App.Controls;
 using ImageManager.Common.Helpers;
 using ImageManager.Core.Models;
 using ImageManager.Core.Services;
@@ -46,6 +47,7 @@ public static class ThemeSkinManager
     public static void RegisterMainWindow(Window mainWindow)
     {
         _mainWindowRef = new WeakReference<Window>(mainWindow);
+        Win10BackdropBlurService.RegisterMainWindow(mainWindow);
     }
 
     /// <summary>
@@ -62,8 +64,9 @@ public static class ThemeSkinManager
 
         var palette = _activePalette;
         var useDynamicAccent = palette is { HasWallpaperSkin: true };
+        var effectiveDark = useDynamicAccent ? !palette!.IsLightTone : dark;
         var sig = useDynamicAccent
-            ? $"{dark}|1|{palette!.AccentHex}|{palette.AccentForegroundHex}|{palette.SelectionBgHex}|{palette.ToolbarDropBgHex}|{palette.ToolbarDropFgHex}"
+            ? $"{dark}|1|{effectiveDark}|{palette!.AccentHex}|{palette.AccentForegroundHex}|{palette.SelectionBgHex}|{palette.ToolbarDropBgHex}|{palette.ToolbarDropFgHex}|{palette.ChildWindowGlassTintHex}|{palette.GlassSurfaceBgHex}"
             : $"{dark}|0";
 
         var sameApp = _styledAppRef is not null && _styledAppRef.TryGetTarget(out var prevApp) && ReferenceEquals(prevApp, app);
@@ -72,7 +75,7 @@ public static class ThemeSkinManager
 
         _styledAppRef = new WeakReference<Application>(app);
         _appliedBaseSignature = sig;
-        app.RequestedThemeVariant = dark ? ThemeVariant.Dark : ThemeVariant.Light;
+        app.RequestedThemeVariant = effectiveDark ? ThemeVariant.Dark : ThemeVariant.Light;
         var resources = app.Resources;
 
         var accentBrush = useDynamicAccent
@@ -82,51 +85,109 @@ public static class ThemeSkinManager
             ? ParseBrush(palette!.AccentForegroundHex, "#FFFFFFFF")
             : new ImmutableSolidColorBrush(Colors.White);
         var selectedBrush = useDynamicAccent
-            ? ParseBrush(palette!.SelectionBgHex, dark ? "#FF4338CA" : "#FFC7DBFF")
-            : new ImmutableSolidColorBrush(Color.Parse(dark ? "#4338CA" : "#C7DBFF"));
+            ? ParseBrush(palette!.SelectionBgHex, effectiveDark ? "#FF4338CA" : "#FFC7DBFF")
+            : new ImmutableSolidColorBrush(Color.Parse(effectiveDark ? "#4338CA" : "#C7DBFF"));
         var dropBgBrush = useDynamicAccent
-            ? ParseBrush(palette!.ToolbarDropBgHex, dark ? "#206366F1" : "#246366F1")
-            : new ImmutableSolidColorBrush(Color.Parse(dark ? "#206366F1" : "#246366F1"));
+            ? ParseBrush(palette!.ToolbarDropBgHex, effectiveDark ? "#206366F1" : "#246366F1")
+            : new ImmutableSolidColorBrush(Color.Parse(effectiveDark ? "#206366F1" : "#246366F1"));
         var dropFgBrush = useDynamicAccent
-            ? ParseBrush(palette!.ToolbarDropFgHex, dark ? "#FFAAB0FF" : "#FF4F46E5")
-            : new ImmutableSolidColorBrush(Color.Parse(dark ? "#AAB0FF" : "#4F46E5"));
+            ? ParseBrush(palette!.ToolbarDropFgHex, effectiveDark ? "#FFAAB0FF" : "#FF4F46E5")
+            : new ImmutableSolidColorBrush(Color.Parse(effectiveDark ? "#AAB0FF" : "#4F46E5"));
 
-        if (dark)
+        var effectivePalette = useDynamicAccent
+            ? palette!
+            : DynamicThemePaletteGenerator.BuildPalette(
+                hasWallpaper: false,
+                isDarkThemeFallback: effectiveDark,
+                toneMode: WallpaperToneMode.Auto,
+                averageLuminance: effectiveDark ? 0.25 : 0.80,
+                followAccent: false,
+                accentHex: null,
+                visibility: 0.68);
+
+        if (effectiveDark)
         {
+            resources["AppOpaqueBgBrush"] = new ImmutableSolidColorBrush(Color.Parse("#19191C"));
             resources["AppBgBrush"]       = new ImmutableSolidColorBrush(Color.Parse("#1A1A24"));
-            resources["AppFgBrush"]       = new ImmutableSolidColorBrush(Color.Parse("#E4E4E7"));
-            resources["CtrlBgBrush"]      = new ImmutableSolidColorBrush(Color.Parse("#3F3F46"));
-            resources["CtrlFgBrush"]      = new ImmutableSolidColorBrush(Color.Parse("#E4E4E7"));
-            resources["CtrlHoverBgBrush"] = new ImmutableSolidColorBrush(Color.Parse("#52525B"));
-            resources["CtrlBorderBrush"]  = new ImmutableSolidColorBrush(Color.Parse("#52525B"));
-            resources["InputBgBrush"]     = new ImmutableSolidColorBrush(Color.Parse("#1A1A24"));
-            resources["SidebarBgBrush"]   = new ImmutableSolidColorBrush(Color.Parse("#E8252530"));
-            resources["SurfaceBrush"]     = new ImmutableSolidColorBrush(Color.Parse("#252530"));
-            resources["HoverBgBrush"]     = new ImmutableSolidColorBrush(Color.Parse("#363648"));
-            resources["SecondaryFgBrush"] = new ImmutableSolidColorBrush(Color.Parse("#A1A1AA"));
-            resources["MutedFgBrush"]     = new ImmutableSolidColorBrush(Color.Parse("#71717A"));
+            resources["AppFgBrush"]       = new ImmutableSolidColorBrush(Color.Parse("#ECECF2"));
+            resources["CtrlBgBrush"]      = ParseBrush(effectivePalette.GlassChipBgHex, "#26FFFFFF");
+            resources["CtrlFgBrush"]      = new ImmutableSolidColorBrush(Color.Parse("#ECECF2"));
+            resources["CtrlHoverBgBrush"] = ParseBrush(effectivePalette.GlassChipHoverBgHex, "#3AFFFFFF");
+            resources["CtrlBorderBrush"]  = ParseBrush(effectivePalette.GlassChipBorderHex, "#30FFFFFF");
+            resources["InputBgBrush"]     = ParseBrush(effectivePalette.GlassInputBgHex, "#28FFFFFF");
+            resources["SidebarBgBrush"]   = ParseBrush(effectivePalette.ChildWindowSidebarGlassHex, "#B814151E");
+            resources["SurfaceBrush"]     = new ImmutableSolidColorBrush(Color.Parse("#EE22242E"));
+            resources["HoverBgBrush"]     = new ImmutableSolidColorBrush(Color.Parse("#24FFFFFF"));
+            resources["SecondaryFgBrush"] = new ImmutableSolidColorBrush(Color.Parse("#C4C5D2"));
+            resources["MutedFgBrush"]     = new ImmutableSolidColorBrush(Color.Parse("#9496A6"));
         }
         else
         {
+            resources["AppOpaqueBgBrush"] = new ImmutableSolidColorBrush(Color.Parse("#F5F5F7"));
             resources["AppBgBrush"]       = new ImmutableSolidColorBrush(Color.Parse("#F3F3F3"));
-            resources["AppFgBrush"]       = new ImmutableSolidColorBrush(Color.Parse("#1A1A1A"));
-            resources["CtrlBgBrush"]      = new ImmutableSolidColorBrush(Color.Parse("#F9F9F9"));
-            resources["CtrlFgBrush"]      = new ImmutableSolidColorBrush(Color.Parse("#1A1A1A"));
-            resources["CtrlHoverBgBrush"] = new ImmutableSolidColorBrush(Color.Parse("#E8E8E8"));
-            resources["CtrlBorderBrush"]  = new ImmutableSolidColorBrush(Color.Parse("#D0D0D0"));
-            resources["InputBgBrush"]     = new ImmutableSolidColorBrush(Color.Parse("#FFFFFF"));
-            resources["SidebarBgBrush"]   = new ImmutableSolidColorBrush(Color.Parse("#E8E8EC"));
-            resources["SurfaceBrush"]     = new ImmutableSolidColorBrush(Color.Parse("#FFFFFF"));
-            resources["HoverBgBrush"]     = new ImmutableSolidColorBrush(Color.Parse("#E8E8EC"));
-            resources["SecondaryFgBrush"] = new ImmutableSolidColorBrush(Color.Parse("#666666"));
-            resources["MutedFgBrush"]     = new ImmutableSolidColorBrush(Color.Parse("#999999"));
+            resources["AppFgBrush"]       = new ImmutableSolidColorBrush(Color.Parse("#1D1E26"));
+            resources["CtrlBgBrush"]      = ParseBrush(effectivePalette.GlassChipBgHex, "#70FFFFFF");
+            resources["CtrlFgBrush"]      = new ImmutableSolidColorBrush(Color.Parse("#1D1E26"));
+            resources["CtrlHoverBgBrush"] = ParseBrush(effectivePalette.GlassChipHoverBgHex, "#A6FFFFFF");
+            resources["CtrlBorderBrush"]  = ParseBrush(effectivePalette.GlassChipBorderHex, "#2A181C2A");
+            resources["InputBgBrush"]     = ParseBrush(effectivePalette.GlassInputBgHex, "#88FFFFFF");
+            resources["SidebarBgBrush"]   = ParseBrush(effectivePalette.ChildWindowSidebarGlassHex, "#9EECEEF3");
+            resources["SurfaceBrush"]     = new ImmutableSolidColorBrush(Color.Parse("#F2FFFFFF"));
+            resources["HoverBgBrush"]     = new ImmutableSolidColorBrush(Color.Parse("#1A181C2A"));
+            resources["SecondaryFgBrush"] = new ImmutableSolidColorBrush(Color.Parse("#525463"));
+            resources["MutedFgBrush"]     = new ImmutableSolidColorBrush(Color.Parse("#737586"));
         }
+
+        // 独立子窗口玻璃分层画刷与镜面高光边（供 WindowChromeStyles 与全部子窗口共享）
+        resources["ChildWindowGlassTintBrush"] = ParseBrush(
+            effectivePalette.ChildWindowGlassTintHex,
+            effectiveDark ? "#A4181922" : "#8AF4F5F8");
+        resources["ChildWindowSidebarBgBrush"] = ParseBrush(
+            effectivePalette.ChildWindowSidebarGlassHex,
+            effectiveDark ? "#B814151E" : "#9EECEEF3");
+        resources["ChildWindowSurfaceBrush"] = ParseBrush(
+            effectivePalette.ChildWindowSurfaceGlassHex,
+            effectiveDark ? "#96242632" : "#92FFFFFF");
+        resources["ChildWindowGlassRimBrush"] = ParseBrush(
+            effectivePalette.ChildWindowRimHex,
+            effectiveDark ? "#36FFFFFF" : "#96FFFFFF");
+        resources["ChildWindowGlassTopHighlightBrush"] = BuildTopSpecularBrush(effectiveDark);
+
+        // 全局同步液态玻璃浮层资源，使主窗内其它 Popup / Flyout 与标签联想窗完全一致
+        resources["TagPopupGlassSurfaceColor"]         = ParseColor(effectivePalette.GlassSurfaceBgHex, effectiveDark ? "#761A1B24" : "#54F6F7FA");
+        resources["TagPopupGlassRevealColor"]          = ParseColor(effectivePalette.GlassRevealHex, effectiveDark ? "#99FFFFFF" : "#D4FFFFFF");
+        resources["TagPopupGlassInnerShadowColor"]     = Color.Parse(effectiveDark ? "#16FFFFFF" : "#24FFFFFF");
+        resources["TagPopupGlassHighlightOpacity"]     = effectiveDark ? 0.44 : 0.85;
+        resources["TagSuggestionInputBgBrush"]         = ParseBrush(effectivePalette.GlassInputBgHex, effectiveDark ? "#24FFFFFF" : "#80FFFFFF");
+        resources["TagSuggestionInputHoverBgBrush"]    = ParseBrush(effectivePalette.GlassInputHoverBgHex, effectiveDark ? "#32FFFFFF" : "#9CFFFFFF");
+        resources["TagSuggestionInputFocusBgBrush"]    = ParseBrush(effectivePalette.GlassInputFocusBgHex, effectiveDark ? "#3CFFFFFF" : "#B4FFFFFF");
+        resources["TagSuggestionChipBgBrush"]          = ParseBrush(effectivePalette.GlassChipBgHex, effectiveDark ? "#1CFFFFFF" : "#68FFFFFF");
+        resources["TagSuggestionChipHoverBgBrush"]     = ParseBrush(effectivePalette.GlassChipHoverBgHex, effectiveDark ? "#34FFFFFF" : "#A2FFFFFF");
+        resources["TagSuggestionChipPressedBgBrush"]   = ParseBrush(effectivePalette.GlassChipPressedBgHex, effectiveDark ? "#46FFFFFF" : "#C2FFFFFF");
+        resources["TagSuggestionChipBorderBrush"]      = ParseBrush(effectivePalette.GlassChipBorderHex, effectiveDark ? "#2BFFFFFF" : "#2A181C2A");
+        resources["TagSuggestionChipHoverBorderBrush"] = ParseBrush(effectivePalette.GlassChipHoverBorderHex, effectiveDark ? "#4DFFFFFF" : "#48181C2A");
 
         resources["AccentBrush"]        = accentBrush;
         resources["AccentFgBrush"]      = accentFgBrush;
         resources["SelectedBgBrush"]    = selectedBrush;
         resources["ToolbarDropBgBrush"] = dropBgBrush;
         resources["ToolbarDropFgBrush"] = dropFgBrush;
+    }
+
+    private static IBrush BuildTopSpecularBrush(bool dark)
+    {
+        var edge = Color.Parse("#00FFFFFF");
+        var peak = Color.Parse(dark ? "#42FFFFFF" : "#CCFFFFFF");
+        return new ImmutableLinearGradientBrush(
+            new[]
+            {
+                new ImmutableGradientStop(0.0, edge),
+                new ImmutableGradientStop(0.22, peak),
+                new ImmutableGradientStop(0.78, peak),
+                new ImmutableGradientStop(1.0, edge)
+            },
+            startPoint: new RelativePoint(0, 0.5, RelativeUnit.Relative),
+            endPoint: new RelativePoint(1, 0.5, RelativeUnit.Relative));
     }
 
     /// <summary>
@@ -190,16 +251,24 @@ public static class ThemeSkinManager
         _activePalette = palette;
 
         Bitmap? previewBmp = null;
-        if (palette.HasWallpaperSkin && previewImageBytes is { Length: > 0 })
+        if (palette.HasWallpaperSkin)
         {
-            if (ReferenceEquals(previewImageBytes, _lastLivePreviewBytes) && _ownedBackdropBitmap is not null)
+            if (previewImageBytes is { Length: > 0 })
             {
-                previewBmp = _ownedBackdropBitmap;
+                if (ReferenceEquals(previewImageBytes, _lastLivePreviewBytes) && _ownedBackdropBitmap is not null)
+                {
+                    previewBmp = _ownedBackdropBitmap;
+                }
+                else
+                {
+                    previewBmp = DecodeBitmapFromBytes(previewImageBytes, "实时预览");
+                    _lastLivePreviewBytes = previewBmp is not null ? previewImageBytes : null;
+                }
             }
-            else
+            else if (_ownedBackdropBitmap is not null)
             {
-                previewBmp = DecodeBitmapFromBytes(previewImageBytes, "实时预览");
-                _lastLivePreviewBytes = previewBmp is not null ? previewImageBytes : null;
+                // 设置刚打开、异步预览图尚在解码时用户立刻切换深浅透叠，复用现有壁纸避免闪烁消失
+                previewBmp = _ownedBackdropBitmap;
             }
         }
         else
@@ -242,7 +311,8 @@ public static class ThemeSkinManager
     }
 
     /// <summary>
-    /// 当主窗口左下角 ◐ 按钮切换基础浅/深色时，同步刷新主窗与子窗口画刷。
+    /// 当主窗口左下角 ◐ 按钮切换基础浅/深色时，同步刷新主窗与子窗口画刷；
+    /// 若当前处于壁纸模式，则联动按最新 WallpaperToneMode 重建深/浅色透叠色板并保持现有壁纸零闪烁。
     /// </summary>
     public static void RefreshAfterBaseThemeToggle(AppSettings settings)
     {
@@ -250,7 +320,37 @@ public static class ThemeSkinManager
         var target = _mainWindowRef is not null && _mainWindowRef.TryGetTarget(out var w) ? w : null;
         if (_activePalette is { HasWallpaperSkin: true } current)
         {
-            ApplyBaseColors(dark, current);
+            var cfg = WallpaperSkinConfig.FromSettings(settings);
+            var effectiveTone = cfg.ToneMode == WallpaperToneMode.Auto
+                ? (dark ? WallpaperToneMode.Dark : WallpaperToneMode.Light)
+                : cfg.ToneMode;
+            var accentHex = !string.IsNullOrWhiteSpace(cfg.AccentHex) ? cfg.AccentHex : current.AccentHex;
+            var nextPalette = DynamicThemePaletteGenerator.BuildPalette(
+                hasWallpaper: true,
+                isDarkThemeFallback: dark,
+                toneMode: effectiveTone,
+                averageLuminance: dark ? 0.25 : 0.80,
+                followAccent: cfg.FollowAccent,
+                accentHex: accentHex,
+                visibility: cfg.Visibility);
+
+            _activePalette = nextPalette;
+            var updatedConfig = (_activeBackdropConfig ?? cfg) with { ToneMode = effectiveTone };
+            if (target is not null && _ownedBackdropBitmap is not null)
+            {
+                ApplyToApplicationAndMainWindow(
+                    target,
+                    isBaseDark: dark,
+                    nextPalette,
+                    backdropBitmap: _ownedBackdropBitmap,
+                    takeOwnership: true,
+                    backdropConfig: updatedConfig,
+                    applyGpuBlurEffect: false);
+            }
+            else
+            {
+                ApplyBaseColors(dark, nextPalette);
+            }
             return;
         }
 
@@ -422,6 +522,9 @@ public static class ThemeSkinManager
                 catch (Exception ex) { AppLogger.Warn($"[ThemeSkin] 释放旧壁纸位图失败: {ex.Message}"); }
             }, DispatcherPriority.Background);
         }
+
+        // 主窗口主题/壁纸变化后异步刷新 Win10 玻璃子窗口共享后景模糊纹理（无子窗打开时零开销跳过）
+        Win10BackdropBlurService.NotifyMainWindowVisualChanged();
     }
 
     private static void EnsureHostSizeListenerAttached(Window mainWindow, Panel host, Image img)

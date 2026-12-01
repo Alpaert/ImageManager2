@@ -6,14 +6,15 @@
         x:DataType="vm:PreviewViewModel"
         Title="{Binding Title}"
         Width="800" Height="600"
-        Background="{DynamicResource AppBgBrush}">
+        Classes="opaque-chrome"
+        Background="{DynamicResource AppOpaqueBgBrush}">
 
     <Window.Resources>
         <conv:ByteArrayToBitmapConverter x:Key="BytesToBitmap"/>
     </Window.Resources>
 
-    <Grid RowDefinitions="*,Auto" Background="{DynamicResource AppBgBrush}">
-        <Grid Grid.Row="0" Background="{DynamicResource AppBgBrush}">
+    <Grid RowDefinitions="*,Auto" Background="{DynamicResource AppOpaqueBgBrush}">
+        <Grid Grid.Row="0" Background="{DynamicResource AppOpaqueBgBrush}">
             <ScrollViewer x:Name="Scroller"
                           HorizontalScrollBarVisibility="Auto"
                           VerticalScrollBarVisibility="Auto"

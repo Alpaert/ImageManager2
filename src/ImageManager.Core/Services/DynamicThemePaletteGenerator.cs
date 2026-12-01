@@ -200,6 +200,13 @@ public static class DynamicThemePaletteGenerator
         var (cr, cg, cb) = HslToRgb(ah, Math.Min(0.30, glassSat * 0.80), isLight ? 0.96 : 0.88);
         var (br, bg, bb) = HslToRgb(ah, Math.Min(0.28, glassSat), isLight ? 0.16 : 0.88);
 
+        // 独立子窗口玻璃分层色（叠在 Windows DWM AcrylicBlur 之上，跟随壁纸主色微染与明暗基调）
+        var childSat = hasWallpaper && followAccent ? Math.Clamp(asat * 0.45, 0.12, 0.28) : 0.05;
+        var (cwr, cwg, cwb) = HslToRgb(ah, childSat, isLight ? 0.95 : 0.12);
+        var (csr, csg, csb) = HslToRgb(ah, childSat * 1.05, isLight ? 0.91 : 0.10);
+        var (ccr, ccg, ccb) = HslToRgb(ah, childSat * 0.70, isLight ? 0.98 : 0.19);
+        var (rimR, rimG, rimB) = HslToRgb(ah, Math.Min(0.24, childSat * 0.65), isLight ? 0.98 : 0.90);
+
         if (!hasWallpaper)
         {
             return isLight
@@ -223,7 +230,11 @@ public static class DynamicThemePaletteGenerator
                     GlassChipHoverBgHex: "#A2FFFFFF",
                     GlassChipPressedBgHex: "#C2FFFFFF",
                     GlassChipBorderHex: "#2A181C2A",
-                    GlassChipHoverBorderHex: "#48181C2A")
+                    GlassChipHoverBorderHex: "#48181C2A",
+                    ChildWindowGlassTintHex: "#8AF4F5F8",
+                    ChildWindowSidebarGlassHex: "#9EECEEF3",
+                    ChildWindowSurfaceGlassHex: "#92FFFFFF",
+                    ChildWindowRimHex: "#96FFFFFF")
                 : new DynamicThemePalette(
                     IsLightTone: false, HasWallpaperSkin: false,
                     AccentHex: FormatArgb(255, ar, ag, ab), AccentHoverHex: accentHover, AccentForegroundHex: accentFg,
@@ -244,7 +255,11 @@ public static class DynamicThemePaletteGenerator
                     GlassChipHoverBgHex: "#34FFFFFF",
                     GlassChipPressedBgHex: "#46FFFFFF",
                     GlassChipBorderHex: "#2BFFFFFF",
-                    GlassChipHoverBorderHex: "#4DFFFFFF");
+                    GlassChipHoverBorderHex: "#4DFFFFFF",
+                    ChildWindowGlassTintHex: "#A4181922",
+                    ChildWindowSidebarGlassHex: "#B814151E",
+                    ChildWindowSurfaceGlassHex: "#96242632",
+                    ChildWindowRimHex: "#36FFFFFF");
         }
 
         if (isLight)
@@ -274,7 +289,11 @@ public static class DynamicThemePaletteGenerator
                 GlassChipHoverBgHex: FormatArgb(0xA6, cr, cg, cb),
                 GlassChipPressedBgHex: FormatArgb(0xC6, cr, cg, cb),
                 GlassChipBorderHex: FormatArgb(0x28, br, bg, bb),
-                GlassChipHoverBorderHex: FormatArgb(0x48, br, bg, bb));
+                GlassChipHoverBorderHex: FormatArgb(0x48, br, bg, bb),
+                ChildWindowGlassTintHex: FormatArgb(0x84, cwr, cwg, cwb),
+                ChildWindowSidebarGlassHex: FormatArgb(0x9A, csr, csg, csb),
+                ChildWindowSurfaceGlassHex: FormatArgb(0x8E, ccr, ccg, ccb),
+                ChildWindowRimHex: FormatArgb(0xA4, rimR, rimG, rimB));
         }
 
         var sr = (byte)Math.Min(255, tr + 14);
@@ -305,7 +324,11 @@ public static class DynamicThemePaletteGenerator
             GlassChipHoverBgHex: FormatArgb(0x36, cr, cg, cb),
             GlassChipPressedBgHex: FormatArgb(0x48, cr, cg, cb),
             GlassChipBorderHex: FormatArgb(0x2E, br, bg, bb),
-            GlassChipHoverBorderHex: FormatArgb(0x4E, br, bg, bb));
+            GlassChipHoverBorderHex: FormatArgb(0x4E, br, bg, bb),
+            ChildWindowGlassTintHex: FormatArgb(0xA0, cwr, cwg, cwb),
+            ChildWindowSidebarGlassHex: FormatArgb(0xB4, csr, csg, csb),
+            ChildWindowSurfaceGlassHex: FormatArgb(0x90, ccr, ccg, ccb),
+            ChildWindowRimHex: FormatArgb(0x40, rimR, rimG, rimB));
     }
 
     public static double ComputeContrastRatio(byte r1, byte g1, byte b1, byte r2, byte g2, byte b2)

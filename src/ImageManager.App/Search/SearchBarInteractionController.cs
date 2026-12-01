@@ -306,13 +306,22 @@ internal sealed class SearchBarInteractionController
     public async Task WorkspaceTheme_ClickAsync()
     {
         var vm = _requireVm();
-        var dark = string.Equals(vm.AppSettings.ThemeVariant, "Light", StringComparison.OrdinalIgnoreCase);
-        vm.AppSettings.ThemeVariant = dark ? "Dark" : "Light";
+        var activePalette = ThemeSkinManager.ActivePalette;
+        var hasWallpaper = activePalette is { HasWallpaperSkin: true };
+        var currentlyDark = hasWallpaper
+            ? !activePalette!.IsLightTone
+            : !string.Equals(vm.AppSettings.ThemeVariant, "Light", StringComparison.OrdinalIgnoreCase);
+        var targetDark = !currentlyDark;
+
+        vm.AppSettings.ThemeVariant = targetDark ? "Dark" : "Light";
+        if (hasWallpaper)
+            vm.AppSettings.WallpaperToneMode = (targetDark ? WallpaperToneMode.Dark : WallpaperToneMode.Light).ToString();
+
         ThemeSkinManager.RefreshAfterBaseThemeToggle(vm.AppSettings);
-        if (ThemeSkinManager.ActivePalette is { HasWallpaperSkin: true })
-            vm.StatusText = dark
-                ? "已切换基础主题为深色（主窗口透叠基调可在「设置中心 → 外观与主题」中调整）"
-                : "已切换基础主题为浅色（主窗口透叠基调可在「设置中心 → 外观与主题」中调整）";
+        if (hasWallpaper)
+            vm.StatusText = targetDark
+                ? "已切换壁纸透叠为深色模式"
+                : "已切换壁纸透叠为浅色模式";
         await vm.SaveSettingsAsync();
     }
 

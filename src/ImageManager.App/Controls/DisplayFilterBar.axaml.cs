@@ -86,6 +86,7 @@ public partial class DisplayFilterBar : UserControl
             Spacing = 8, Children = { reset, apply }
         });
         _flyout = new Flyout { Content = panel, Placement = PlacementMode.Bottom };
+        LiquidGlassFlyoutHelper.SetEnableLiquidGlass(_flyout, true);
         _flyout.Opened += (_, _) => SetDraft(_vm?.DisplayFilter ?? new());
         panel.AddHandler(KeyDownEvent, (_, e) =>
         {

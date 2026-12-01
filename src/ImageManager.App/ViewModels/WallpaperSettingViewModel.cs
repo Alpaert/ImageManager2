@@ -162,6 +162,19 @@ public partial class WallpaperSettingViewModel : ViewModelBase, IDisposable
 
     public WallpaperToneMode CurrentToneMode => (WallpaperToneMode)Math.Clamp(ToneModeIndex, 0, 2);
 
+    /// <summary>
+    /// 解析当前壁纸透叠实际生效的浅/深色基调（手动优先，自动模式取壁纸分析亮度，未分析完时回退传入基调）。
+    /// </summary>
+    public bool ResolveEffectiveIsLightTone(bool fallbackIsLight)
+    {
+        return CurrentToneMode switch
+        {
+            WallpaperToneMode.Light => true,
+            WallpaperToneMode.Dark => false,
+            _ => _lastAnalysis?.RecommendedLightTone ?? fallbackIsLight
+        };
+    }
+
     public WallpaperSkinConfig BuildCurrentConfig() => new(
         SourcePath: WallpaperPath?.Trim() ?? string.Empty,
         Zoom: Math.Clamp(Zoom, 1.0, 2.6),
@@ -256,6 +269,7 @@ public partial class WallpaperSettingViewModel : ViewModelBase, IDisposable
             try
             {
                 _lastAnalysis = analysis;
+                OnPropertyChanged(nameof(LastAnalysis));
                 _previewBytes = bytes;
                 PreviewData = bytes;
                 ReplacePreviewBitmap(bytes);

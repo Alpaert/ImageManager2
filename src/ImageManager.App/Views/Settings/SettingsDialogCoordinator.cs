@@ -412,7 +412,7 @@ internal sealed class SettingsDialogCoordinator
             cacheDirectory: App.GetConfiguredCacheDirectory(),
             onLivePreview: (liveConfig, analysis, previewBytes) =>
             {
-                var isBaseDark = !string.Equals(vm.AppSettings.ThemeVariant, "Light", StringComparison.OrdinalIgnoreCase);
+                var isBaseDark = appearanceVm.ThemeIndex == 0;
                 if (!liveConfig.HasWallpaper)
                 {
                     ThemeSkinManager.ClearWallpaperSkin(_owner, isBaseDark);
@@ -530,7 +530,10 @@ internal sealed class SettingsDialogCoordinator
             vm.AppSettings.PreviewWidth,
             vm.AppSettings.PreviewHeight,
             initialSection,
-            storageHealthVm);
+            storageHealthVm,
+            activeWallpaperIsLightTone: ThemeSkinManager.ActivePalette is { HasWallpaperSkin: true } activePalette
+                ? activePalette.IsLightTone
+                : null);
 
         win = new SettingsCenterWindow
         {

@@ -7,8 +7,7 @@
         Title="重复图片查重工作台"
         Width="1260" Height="800"
         MinWidth="980" MinHeight="640"
-        WindowStartupLocation="CenterOwner"
-        Background="{DynamicResource AppBgBrush}">
+        WindowStartupLocation="CenterOwner">
     <Window.Styles>
         <Style Selector="Button.mode-tab">
             <Setter Property="Background" Value="{DynamicResource InputBgBrush}"/>
@@ -38,7 +37,7 @@
             <Setter Property="FontWeight" Value="SemiBold"/>
         </Style>
         <Style Selector="Border.candidate-card">
-            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource ChildWindowSurfaceBrush}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource CtrlBorderBrush}"/>
             <Setter Property="BorderThickness" Value="1.5"/>
             <Setter Property="CornerRadius" Value="8"/>
@@ -74,7 +73,7 @@
         <Grid RowDefinitions="Auto,Auto,*,Auto">
             <!-- ==================== 顶栏：范围模式 + 三档引擎 + 策略 ==================== -->
             <Border Grid.Row="0"
-                    Background="{DynamicResource SurfaceBrush}"
+                    Background="{DynamicResource ChildWindowSurfaceBrush}"
                     BorderBrush="{DynamicResource CtrlBorderBrush}"
                     BorderThickness="0,0,0,1"
                     Padding="14,10">
@@ -182,7 +181,7 @@
 
             <!-- ==================== 筛选标签条与索引覆盖率遥测 ==================== -->
             <Border Grid.Row="1"
-                    Background="{DynamicResource AppBgBrush}"
+                    Background="Transparent"
                     BorderBrush="{DynamicResource CtrlBorderBrush}"
                     BorderThickness="0,0,0,1"
                     Padding="14,7">
@@ -229,7 +228,7 @@
             <Grid Grid.Row="2" ColumnDefinitions="320,*">
                 <!-- 左侧重复组列表 -->
                 <Border Grid.Column="0"
-                        Background="{DynamicResource SurfaceBrush}"
+                        Background="{DynamicResource ChildWindowSidebarBgBrush}"
                         BorderBrush="{DynamicResource CtrlBorderBrush}"
                         BorderThickness="0,0,1,0">
                     <Grid RowDefinitions="Auto,Auto,*">
@@ -242,7 +241,7 @@
 
                         <!-- 就近批量勾选工具栏：全选 / 取消全选 + Shift 连选提示 -->
                         <Border Grid.Row="1" Padding="10,6"
-                                Background="{DynamicResource AppBgBrush}"
+                                Background="Transparent"
                                 BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="0,0,0,1">
                             <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="6">
                                 <Button Grid.Column="0"
@@ -356,7 +355,7 @@
                     <!-- 选中组标题栏 -->
                     <Border Grid.Row="0"
                             IsVisible="{Binding HasSelectedGroup}"
-                            Background="{DynamicResource SurfaceBrush}"
+                            Background="{DynamicResource ChildWindowSurfaceBrush}"
                             BorderBrush="{DynamicResource CtrlBorderBrush}"
                             BorderThickness="0,0,0,1"
                             Padding="14,10">
@@ -529,7 +528,7 @@
 
             <!-- ==================== 底部安全处置栏 ==================== -->
             <Border Grid.Row="3"
-                    Background="{DynamicResource SurfaceBrush}"
+                    Background="{DynamicResource ChildWindowSurfaceBrush}"
                     BorderBrush="{DynamicResource CtrlBorderBrush}"
                     BorderThickness="0,1,0,0"
                     Padding="14,10">

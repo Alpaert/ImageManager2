@@ -198,6 +198,16 @@ public sealed class WallpaperSkinTests
         // 浅色透叠玻璃显著亮于深色透叠玻璃，且保持半透以透出后方真实色彩
         Assert.True(wlr > 200 && wdr < 80, $"Expected light/dark glass contrast, got {warmLight.GlassSurfaceBgHex} vs {warmDark.GlassSurfaceBgHex}");
         Assert.NotEqual(warmLight.GlassChipBgHex, coolLight.GlassChipBgHex);
+
+        // 独立子窗口玻璃分层色同步跟随壁纸主色与明暗透叠基调
+        Assert.True(DynamicThemePaletteGenerator.TryParseHex(warmLight.ChildWindowGlassTintHex, out var cwlr, out _, out var cwlb));
+        Assert.True(DynamicThemePaletteGenerator.TryParseHex(coolLight.ChildWindowGlassTintHex, out var cclr, out _, out var cclb));
+        Assert.True(DynamicThemePaletteGenerator.TryParseHex(warmDark.ChildWindowGlassTintHex, out var cwdr, out _, out var cwdb));
+        Assert.True(cwlr > cwlb, $"Expected warm light child window glass R>B, got {warmLight.ChildWindowGlassTintHex}");
+        Assert.True(cclb > cclr, $"Expected cool light child window glass B>R, got {coolLight.ChildWindowGlassTintHex}");
+        Assert.True(cwdr > cwdb, $"Expected warm dark child window glass R>B, got {warmDark.ChildWindowGlassTintHex}");
+        Assert.True(cwlr > 200 && cwdr < 80, $"Expected light/dark child window contrast, got {warmLight.ChildWindowGlassTintHex} vs {warmDark.ChildWindowGlassTintHex}");
+        Assert.NotEqual(warmLight.ChildWindowSidebarGlassHex, warmLight.ChildWindowSurfaceGlassHex);
     }
 
     [Fact]

@@ -197,6 +197,76 @@ public sealed class SettingsCenterViewModelTests
         }
     }
 
+    [Fact]
+    public async Task WallpaperMode_BidirectionallySyncsThemeModeAndWallpaperTone()
+    {
+        var settings = new AppSettings
+        {
+            ThemeVariant = "Light", // 旧保存为浅色，但壁纸当前实际是深色透叠
+            WallpaperPath = @"C:\wallpapers\night.png",
+            WallpaperToneMode = nameof(WallpaperToneMode.Dark)
+        };
+        var counters = new SaveCounters();
+        var liveTones = new List<WallpaperToneMode>();
+
+        var appearance = new AppearanceSettingViewModel(
+            settings.ThemeVariant,
+            ImageDisplayMode.Paged,
+            (theme, mode) =>
+            {
+                counters.AppearanceSaves++;
+                settings.ThemeVariant = theme;
+                settings.ImageDisplayMode = mode.ToString();
+            });
+        var wallpaper = new WallpaperSettingViewModel(
+            settings,
+            onApply: () => counters.WallpaperSaves++,
+            onLivePreview: (cfg, _, _) => liveTones.Add(cfg.ToneMode));
+        var thumbnail = new ThumbnailSettingViewModel(settings, () => counters.ThumbnailSaves++);
+        var search = new SearchSettingViewModel(
+            settings.PerceptualSearchResultMode,
+            settings.SimilaritySearchResultLimit,
+            (_, _) => Task.CompletedTask);
+        var aiStorage = new MemorySettingViewModel(
+            @"C:\cache", string.Empty, 1, 75, 0.30, 0.35, true, 0.35, 1, 0.15,
+            _ => 0L, _ => Task.FromResult(true));
+        var shortcuts = new ShortcutSettingViewModel(new Dictionary<string, string>(), _ => Task.CompletedTask);
+
+        using var center = new SettingsCenterViewModel(
+            appearance, wallpaper, thumbnail, search, aiStorage, shortcuts,
+            startupWidth: 0, startupHeight: 0, previewWidth: 800, previewHeight: 600,
+            initialSection: SettingsCenterSection.Appearance,
+            activeWallpaperIsLightTone: false);
+
+        // 打开时自动无脏对齐顶部单选框到当前壁纸实际明暗（深色）
+        Assert.True(center.IsDarkTheme);
+        Assert.False(center.IsLightTheme);
+        Assert.False(center.HasUnsavedChanges);
+
+        // 1) 点顶部「浅色模式」→ 自动联动壁纸切为「浅色透叠」并触发实时预览
+        center.IsLightTheme = true;
+        Assert.Equal(WallpaperToneMode.Light, center.Wallpaper.CurrentToneMode);
+        Assert.True(center.Wallpaper.IsLightTone);
+        Assert.True(center.HasAppearanceChanges);
+        Assert.True(center.HasWallpaperChanges);
+        Assert.Contains(WallpaperToneMode.Light, liveTones);
+
+        // 2) 点下方「深色透叠」→ 自动反向联动顶部切回「深色模式」
+        center.Wallpaper.SelectToneModeCommand.Execute("1");
+        Assert.True(center.IsDarkTheme);
+        Assert.False(center.IsLightTheme);
+        Assert.Equal(WallpaperToneMode.Dark, center.Wallpaper.CurrentToneMode);
+
+        // 3) 再切「浅色模式」并保存 → 两个配置同时落盘一致
+        center.IsLightTheme = true;
+        var saved = await center.SaveAsync();
+        Assert.True(saved);
+        Assert.Equal("Light", settings.ThemeVariant);
+        Assert.Equal(nameof(WallpaperToneMode.Light), settings.WallpaperToneMode);
+        Assert.Equal(1, counters.AppearanceSaves);
+        Assert.Equal(1, counters.WallpaperSaves);
+    }
+
     private sealed class SaveCounters
     {
         public int AppearanceSaves { get; set; }

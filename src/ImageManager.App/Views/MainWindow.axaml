@@ -341,31 +341,35 @@
                                      GotFocus="TxtFolderSearch_GotFocus"
                                      Classes="toolbar-compact"/>
                             <Popup IsOpen="{Binding IsFolderSearchPopupOpen}"
-                                   Placement="Bottom">
-                                <Border Background="{DynamicResource SurfaceBrush}"
-                                        BorderBrush="{DynamicResource CtrlBorderBrush}"
-                                        BorderThickness="1" CornerRadius="8" Padding="6"
-                                        MaxWidth="280">
-                                    <ScrollViewer MaxHeight="300">
-                                        <ItemsControl ItemsSource="{Binding FolderSearchSuggestions}">
-                                            <ItemsControl.ItemTemplate>
-                                                <DataTemplate x:DataType="vm:FolderTreeNode">
-                                                    <Button Margin="1" Padding="6,3" FontSize="12"
-                                                            Click="FolderSuggestion_Click"
-                                                            HorizontalContentAlignment="Stretch"
-                                                            HorizontalAlignment="Stretch">
-                                                        <StackPanel>
-                                                            <TextBlock Text="{Binding DisplayName}"
-                                                                       FontWeight="SemiBold"/>
-                                                            <TextBlock Text="{Binding Path}" FontSize="10"
-                                                                       Foreground="{DynamicResource MutedFgBrush}"
-                                                                       TextTrimming="CharacterEllipsis"/>
-                                                        </StackPanel>
-                                                    </Button>
-                                                </DataTemplate>
-                                            </ItemsControl.ItemTemplate>
-                                        </ItemsControl>
-                                    </ScrollViewer>
+                                   ShouldUseOverlayLayer="True"
+                                   Placement="Bottom"
+                                   VerticalOffset="4">
+                                <Border BorderThickness="0"
+                                        acrylic:AcrylicBackdrop.IsExcludedFromCapture="True">
+                                    <acrylic:AcrylicSurface Classes="liquid-glass-popup"
+                                                            CornerRadius="12"
+                                                            MaxWidth="280">
+                                        <ScrollViewer MaxHeight="300" Margin="8">
+                                            <ItemsControl ItemsSource="{Binding FolderSearchSuggestions}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="vm:FolderTreeNode">
+                                                        <Button Margin="1" Padding="6,3" FontSize="12"
+                                                                Click="FolderSuggestion_Click"
+                                                                HorizontalContentAlignment="Stretch"
+                                                                HorizontalAlignment="Stretch">
+                                                            <StackPanel>
+                                                                <TextBlock Text="{Binding DisplayName}"
+                                                                           FontWeight="SemiBold"/>
+                                                                <TextBlock Text="{Binding Path}" FontSize="10"
+                                                                           Foreground="{DynamicResource MutedFgBrush}"
+                                                                           TextTrimming="CharacterEllipsis"/>
+                                                            </StackPanel>
+                                                        </Button>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </ScrollViewer>
+                                    </acrylic:AcrylicSurface>
                                 </Border>
                             </Popup>
                         </Panel>
@@ -515,7 +519,8 @@
                                 Click="WorkspaceTagTab_Click"/>
                         <Button Content="自然语言搜图" Width="88" Height="34" Classes="workspace-tab">
                             <Button.Flyout>
-                                <Flyout Placement="Bottom" FlyoutPresenterClasses="toolbar-flyout">
+                                <Flyout Placement="Bottom"
+                                        controls:LiquidGlassFlyoutHelper.EnableLiquidGlass="True">
                                     <StackPanel Width="290" Spacing="8">
                                         <TextBox Classes="toolbar-compact" PlaceholderText="中文自然语言搜图"
                                                  Text="{Binding NaturalLanguageQuery}"/>
@@ -533,7 +538,8 @@
                                 DragDrop.AllowDrop="True" DragDrop.DragOver="DragSearchZone_DragOver"
                                 DragDrop.Drop="DragSearchZone_Drop">
                             <Button.Flyout>
-                                <Flyout Placement="Bottom" FlyoutPresenterClasses="toolbar-flyout">
+                                <Flyout Placement="Bottom"
+                                        controls:LiquidGlassFlyoutHelper.EnableLiquidGlass="True">
                                     <StackPanel Width="290" Spacing="8">
                                         <ComboBox x:Name="ImageSimilarityModeSelector" Classes="toolbar-compact" ItemsSource="{Binding SimilaritySearchModes}"
                                                   IsEnabled="{Binding CanSelectWholeImageSearchMode}"
@@ -836,7 +842,8 @@
         <DockPanel Grid.Column="1" Margin="8,0,8,8" IsVisible="{Binding IsRegionSearchActive}">
             <Button x:Name="RegionLimitButton" DockPanel.Dock="Right" Content="{Binding RegionSearchResultLimitLabel}" Classes="workspace-quiet">
                 <Button.Flyout>
-                    <Flyout Opened="RegionLimitFlyout_Opened">
+                    <Flyout Opened="RegionLimitFlyout_Opened"
+                            controls:LiquidGlassFlyoutHelper.EnableLiquidGlass="True">
                         <StackPanel Spacing="10" Width="230">
                             <TextBlock Text="最大搜索结果数" FontWeight="SemiBold"/>
                             <TextBlock Text="与搜索设置共用，范围 1–500。" TextWrapping="Wrap"/>
