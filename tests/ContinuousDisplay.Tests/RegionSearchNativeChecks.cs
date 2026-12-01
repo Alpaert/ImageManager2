@@ -80,7 +80,7 @@ internal static class RegionSearchNativeChecks
             dispatcher,
             new SearchWorkspaceViewModel(tags, messenger, dispatcher, wholeImageSearch, search),
             new FolderSidebarViewModel(null!, repo, cache, dispatcher),
-            new BackgroundTaskCenterViewModel(null!, messenger, dispatcher));
+            new BackgroundTaskCenterViewModel(messenger, dispatcher));
         vm.AppSettings.SimilaritySearchResultLimit = 1;
         typeof(MainWindowViewModel).GetField("_allFiles", PrivateInstance)!.SetValue(vm, libraryPaths);
         typeof(MainWindowViewModel).GetField("_displayFilteredFiles", PrivateInstance)!.SetValue(vm, libraryPaths);

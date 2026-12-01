@@ -146,4 +146,57 @@ public static class VectorQuantizer
 
         return sum * candidateScale;
     }
+
+    /// <summary>
+    /// 计算两个 SQ8 量化单位向量的余弦相似度（SIMD 宽整数点积 + 零托管分配，用于 SSCD 派生图聚类精排）。
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static float DotProductSq8Sq8(
+        ReadOnlySpan<sbyte> leftSq8,
+        float leftScale,
+        ReadOnlySpan<sbyte> rightSq8,
+        float rightScale)
+    {
+        if (leftScale == 0f || rightScale == 0f || leftSq8.Length != rightSq8.Length)
+            return 0f;
+
+        var len = leftSq8.Length;
+        var i = 0;
+        var intSum = 0;
+
+        if (Vector.IsHardwareAccelerated && len >= Vector<sbyte>.Count)
+        {
+            var width = Vector<sbyte>.Count;
+            var acc = Vector<int>.Zero;
+            for (; i <= len - width; i += width)
+            {
+                var vl = new Vector<sbyte>(leftSq8.Slice(i, width));
+                var vr = new Vector<sbyte>(rightSq8.Slice(i, width));
+                Vector.Widen(vl, out var l0, out var l1);
+                Vector.Widen(vr, out var r0, out var r1);
+                var p0 = l0 * r0;
+                var p1 = l1 * r1;
+                Vector.Widen(p0, out var p0a, out var p0b);
+                Vector.Widen(p1, out var p1a, out var p1b);
+                acc += (p0a + p0b) + (p1a + p1b);
+            }
+
+            intSum = Vector.Sum(acc);
+        }
+
+        int s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+        for (; i <= len - 4; i += 4)
+        {
+            s0 += leftSq8[i] * rightSq8[i];
+            s1 += leftSq8[i + 1] * rightSq8[i + 1];
+            s2 += leftSq8[i + 2] * rightSq8[i + 2];
+            s3 += leftSq8[i + 3] * rightSq8[i + 3];
+        }
+
+        intSum += (s0 + s1) + (s2 + s3);
+        for (; i < len; i++)
+            intSum += leftSq8[i] * rightSq8[i];
+
+        return intSum * (leftScale * rightScale);
+    }
 }

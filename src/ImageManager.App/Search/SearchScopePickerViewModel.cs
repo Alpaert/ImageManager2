@@ -86,6 +86,8 @@ public sealed partial class SearchScopePickerViewModel : ViewModelBase
 
     [ObservableProperty] private string _filterText = string.Empty;
     [ObservableProperty] private bool _isLoadingTree;
+    [ObservableProperty] private string _popupTitle = "选择搜索范围";
+    [ObservableProperty] private string _popupSubtitle = "全搜索入口同步生效";
 
     public ObservableCollection<ScopePickerNodeItem> VisiblePhysicalNodes { get; } = new();
     public ObservableCollection<ScopePickerNodeItem> VisibleVirtualNodes { get; } = new();

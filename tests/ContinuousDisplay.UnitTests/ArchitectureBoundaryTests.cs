@@ -6,6 +6,7 @@ using System.Reflection;
 using ImageManager.App;
 using ImageManager.App.Services;
 using ImageManager.Core.Catalog;
+using ImageManager.Core.Catalog.Duplicates;
 using ImageManager.Core.Models;
 using ImageManager.Core.Search;
 using ImageManager.Core.Services;
@@ -223,6 +224,8 @@ public sealed class ArchitectureBoundaryTests
             Assert.NotNull(provider.GetRequiredService<IVideoOriginalFrameCacheService>());
             Assert.NotNull(provider.GetRequiredService<ImageManager.Core.Search.ISemanticEmbeddingService>());
             Assert.NotNull(provider.GetRequiredService<IHashService>());
+            Assert.NotNull(provider.GetRequiredService<IDuplicateWorkbenchService>());
+            Assert.NotNull(provider.GetRequiredService<IDuplicateIgnoreRepository>());
 
             // Verify MainWindowViewModel resolves cleanly with all its dependencies
             var mainVm = provider.GetRequiredService<ImageManager.App.ViewModels.MainWindowViewModel>();

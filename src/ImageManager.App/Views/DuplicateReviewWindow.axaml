@@ -1,0 +1,717 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="using:ImageManager.App.Controls"
+        xmlns:dup="using:ImageManager.App.Catalog.Duplicates"
+        x:Class="ImageManager.App.Views.DuplicateReviewWindow"
+        x:DataType="dup:DuplicateReviewViewModel"
+        Title="重复图片查重工作台"
+        Width="1260" Height="800"
+        MinWidth="980" MinHeight="640"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource AppBgBrush}">
+    <Window.Styles>
+        <Style Selector="Button.mode-tab">
+            <Setter Property="Background" Value="{DynamicResource InputBgBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource CtrlBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="5"/>
+            <Setter Property="Padding" Value="10,5"/>
+            <Setter Property="FontSize" Value="12"/>
+        </Style>
+        <Style Selector="Button.mode-tab.active">
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="Foreground" Value="#FFFFFFFF"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style Selector="Button.filter-pill">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource CtrlBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="14"/>
+            <Setter Property="Padding" Value="10,3"/>
+            <Setter Property="FontSize" Value="12"/>
+        </Style>
+        <Style Selector="Button.filter-pill.active">
+            <Setter Property="Background" Value="{DynamicResource SelectedBgBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style Selector="Border.candidate-card">
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource CtrlBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1.5"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="Padding" Value="10"/>
+            <Setter Property="Width" Value="272"/>
+            <Setter Property="Margin" Value="0,0,10,10"/>
+        </Style>
+        <Style Selector="Border.candidate-card.kept">
+            <Setter Property="BorderBrush" Value="#FF22C55E"/>
+            <Setter Property="BorderThickness" Value="2"/>
+        </Style>
+        <Style Selector="Border.candidate-card.disposing">
+            <Setter Property="BorderBrush" Value="#FFEF4444"/>
+        </Style>
+        <Style Selector="Border.badge-pill">
+            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="Padding" Value="6,2"/>
+            <Setter Property="Background" Value="{DynamicResource CtrlBgBrush}"/>
+        </Style>
+        <Style Selector="Border.badge-kept">
+            <Setter Property="Background" Value="#2822C55E"/>
+            <Setter Property="BorderBrush" Value="#FF22C55E"/>
+            <Setter Property="BorderThickness" Value="1"/>
+        </Style>
+        <Style Selector="Border.badge-dispose">
+            <Setter Property="Background" Value="#28EF4444"/>
+            <Setter Property="BorderBrush" Value="#FFEF4444"/>
+            <Setter Property="BorderThickness" Value="1"/>
+        </Style>
+    </Window.Styles>
+
+    <Panel>
+        <Grid RowDefinitions="Auto,Auto,*,Auto">
+            <!-- ==================== 顶栏：范围模式 + 三档引擎 + 策略 ==================== -->
+            <Border Grid.Row="0"
+                    Background="{DynamicResource SurfaceBrush}"
+                    BorderBrush="{DynamicResource CtrlBorderBrush}"
+                    BorderThickness="0,0,0,1"
+                    Padding="14,10">
+                <StackPanel Spacing="8">
+                    <!-- Row 1: 范围模式切换 + ScopePicker + 扫描按钮 -->
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                            <Button Content="单范围查重"
+                                    Classes="mode-tab"
+                                    Classes.active="{Binding IsSingleScopeMode}"
+                                    Command="{Binding SelectSingleScopeModeCommand}"/>
+                            <Button Content="跨目录 A vs B"
+                                    Classes="mode-tab"
+                                    Classes.active="{Binding IsCrossPoolMode}"
+                                    Command="{Binding SelectCrossPoolModeCommand}"/>
+                        </StackPanel>
+
+                        <!-- 单范围选择器 -->
+                        <StackPanel Grid.Column="1"
+                                    Orientation="Horizontal"
+                                    Spacing="8"
+                                    VerticalAlignment="Center"
+                                    IsVisible="{Binding IsSingleScopeMode}">
+                            <TextBlock Text="查重范围：" FontSize="12" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource SecondaryFgBrush}"/>
+                            <controls:SearchScopePicker DataContext="{Binding SingleScopePicker}"/>
+                        </StackPanel>
+
+                        <!-- 跨目录 A vs B 选择器 -->
+                        <StackPanel Grid.Column="1"
+                                    Orientation="Horizontal"
+                                    Spacing="6"
+                                    VerticalAlignment="Center"
+                                    IsVisible="{Binding IsCrossPoolMode}">
+                            <TextBlock Text="基准池 A：" FontSize="12" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource SecondaryFgBrush}"/>
+                            <controls:SearchScopePicker DataContext="{Binding PoolAScopePicker}"/>
+                            <TextBlock Text="vs" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"
+                                       Margin="2,0" Foreground="{DynamicResource MutedFgBrush}"/>
+                            <TextBlock Text="待检池 B：" FontSize="12" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource SecondaryFgBrush}"/>
+                            <controls:SearchScopePicker DataContext="{Binding PoolBScopePicker}"/>
+                            <CheckBox Content="含池 B 内部重复"
+                                      Classes="toolbar-compact"
+                                      Margin="6,0,0,0"
+                                      IsChecked="{Binding IncludeWithinPoolBDuplicates}"/>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Button Content="开始查重"
+                                    Classes="accent"
+                                    MinWidth="96"
+                                    IsVisible="{Binding !IsScanning}"
+                                    IsEnabled="{Binding CanStartScan}"
+                                    Command="{Binding StartScanCommand}"/>
+                            <Button Content="停止扫描"
+                                    MinWidth="96"
+                                    IsVisible="{Binding IsScanning}"
+                                    Command="{Binding CancelScanCommand}"/>
+                            <Button Classes="toolbar-compact"
+                                    Command="{Binding IgnoredManager.OpenCommand}">
+                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                    <TextBlock Text="已忽略名单" FontSize="12"/>
+                                    <TextBlock Text="{Binding IgnoredManager.Count, StringFormat='({0})'}"
+                                               FontSize="11"
+                                               Foreground="{DynamicResource SecondaryFgBrush}"/>
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Row 2: 三档检测引擎开关 + 灵敏度 + 自动保留规则 -->
+                    <WrapPanel Orientation="Horizontal" ItemHeight="30">
+                        <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,0,16,0" VerticalAlignment="Center">
+                            <TextBlock Text="检测档位：" FontSize="12" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource SecondaryFgBrush}"/>
+                            <CheckBox Content="① 精确重复 (MD5)" Classes="toolbar-compact"
+                                      IsChecked="{Binding EnableExactMd5}"/>
+                            <CheckBox Content="② 视觉相似 (感知指纹)" Classes="toolbar-compact"
+                                      IsChecked="{Binding EnablePerceptual}"/>
+                            <CheckBox Content="③ 派生图 (SSCD 裁剪/水印)" Classes="toolbar-compact"
+                                      IsChecked="{Binding EnableSscd}"/>
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,16,0" VerticalAlignment="Center">
+                            <TextBlock Text="灵敏度：" FontSize="12" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource SecondaryFgBrush}"/>
+                            <ComboBox Classes="toolbar-compact"
+                                      Width="150"
+                                      ItemsSource="{Binding SensitivityOptions}"
+                                      SelectedIndex="{Binding SelectedSensitivityIndex}"/>
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <TextBlock Text="自动保留规则：" FontSize="12" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource SecondaryFgBrush}"/>
+                            <ComboBox Classes="toolbar-compact"
+                                      Width="236"
+                                      ItemsSource="{Binding KeepStrategyOptions}"
+                                      SelectedIndex="{Binding SelectedKeepStrategyIndex}"/>
+                        </StackPanel>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- ==================== 筛选标签条与索引覆盖率遥测 ==================== -->
+            <Border Grid.Row="1"
+                    Background="{DynamicResource AppBgBrush}"
+                    BorderBrush="{DynamicResource CtrlBorderBrush}"
+                    BorderThickness="0,0,0,1"
+                    Padding="14,7">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <Button Classes="filter-pill" Classes.active="{Binding IsFilterAll}"
+                                Command="{Binding SelectFilterTabCommand}" CommandParameter="0">
+                            <TextBlock Text="{Binding AllGroupCount, StringFormat='全部 ({0})'}" FontSize="12"/>
+                        </Button>
+                        <Button Classes="filter-pill" Classes.active="{Binding IsFilterExact}"
+                                Command="{Binding SelectFilterTabCommand}" CommandParameter="1">
+                            <TextBlock Text="{Binding ExactGroupCount, StringFormat='精确 MD5 ({0})'}" FontSize="12"/>
+                        </Button>
+                        <Button Classes="filter-pill" Classes.active="{Binding IsFilterPerceptual}"
+                                Command="{Binding SelectFilterTabCommand}" CommandParameter="2">
+                            <TextBlock Text="{Binding PerceptualGroupCount, StringFormat='视觉相似 ({0})'}" FontSize="12"/>
+                        </Button>
+                        <Button Classes="filter-pill" Classes.active="{Binding IsFilterSscd}"
+                                Command="{Binding SelectFilterTabCommand}" CommandParameter="3">
+                            <TextBlock Text="{Binding SscdGroupCount, StringFormat='SSCD 派生 ({0})'}" FontSize="12"/>
+                        </Button>
+                    </StackPanel>
+
+                    <TextBlock Grid.Column="1"
+                               Text="{Binding CoverageSummaryText}"
+                               IsVisible="{Binding HasCoverageSummary}"
+                               FontSize="11"
+                               Foreground="{DynamicResource SecondaryFgBrush}"
+                               VerticalAlignment="Center"
+                               HorizontalAlignment="Center"
+                               TextTrimming="CharacterEllipsis"
+                               ToolTip.Tip="{Binding CoverageSummaryText}"/>
+
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <Button Content="一键勾选精确重复"
+                                Classes="toolbar-compact"
+                                ToolTip.Tip="仅安全勾选 100% MD5 完全一致的重复组，不勾选视觉相似与派生图组"
+                                Command="{Binding SelectAllPureExactCommand}"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- ==================== 主体工作区：左分组列表 + 右并排画质对比 ==================== -->
+            <Grid Grid.Row="2" ColumnDefinitions="320,*">
+                <!-- 左侧重复组列表 -->
+                <Border Grid.Column="0"
+                        Background="{DynamicResource SurfaceBrush}"
+                        BorderBrush="{DynamicResource CtrlBorderBrush}"
+                        BorderThickness="0,0,1,0">
+                    <Grid RowDefinitions="Auto,Auto,*">
+                        <Border Grid.Row="0" Padding="10,8"
+                                BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="0,0,0,1">
+                            <TextBox Classes="toolbar-compact"
+                                     Text="{Binding GroupSearchText}"
+                                     PlaceholderText="按文件名或目录筛选重复组…"/>
+                        </Border>
+
+                        <!-- 就近批量勾选工具栏：全选 / 取消全选 + Shift 连选提示 -->
+                        <Border Grid.Row="1" Padding="10,6"
+                                Background="{DynamicResource AppBgBrush}"
+                                BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="0,0,0,1">
+                            <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="6">
+                                <Button Grid.Column="0"
+                                        Content="全选"
+                                        Classes="toolbar-compact"
+                                        MinHeight="25" Padding="8,2"
+                                        ToolTip.Tip="全选当前列表中的所有重复组"
+                                        Command="{Binding SelectAllVisibleCommand}"/>
+                                <Button Grid.Column="1"
+                                        Content="取消全选"
+                                        Classes="toolbar-compact"
+                                        MinHeight="25" Padding="8,2"
+                                        ToolTip.Tip="取消全部已勾选的重复组"
+                                        Command="{Binding ClearSelectionCommand}"/>
+                                <TextBlock Grid.Column="2"
+                                           Text="{Binding LeftSelectionCounterText}"
+                                           FontSize="11"
+                                           VerticalAlignment="Center"
+                                           HorizontalAlignment="Right"
+                                           Foreground="{DynamicResource SecondaryFgBrush}"
+                                           ToolTip.Tip="提示：先点起点复选框，再按住 Shift 点击终点复选框即可连续勾选区间"/>
+                            </Grid>
+                        </Border>
+
+                        <ListBox x:Name="LstDuplicateGroups"
+                                 Grid.Row="2"
+                                 ItemsSource="{Binding VisibleGroups}"
+                                 SelectedItem="{Binding SelectedGroup, Mode=TwoWay}"
+                                 ContainerPrepared="DuplicateGroups_ContainerPrepared"
+                                 ContainerClearing="DuplicateGroups_ContainerClearing"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                            <ListBox.ItemsPanel>
+                                <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
+                            </ListBox.ItemsPanel>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate x:DataType="dup:DuplicateGroupItemViewModel">
+                                    <Grid ColumnDefinitions="Auto,46,*" ColumnSpacing="8" Margin="2,4">
+                                        <Button Grid.Column="0"
+                                                Background="Transparent"
+                                                BorderThickness="0"
+                                                Padding="2"
+                                                MinHeight="24"
+                                                VerticalAlignment="Center"
+                                                ToolTip.Tip="点击勾选；按住 Shift 点击可连续勾选区间"
+                                                Click="GroupCheckBox_Click"
+                                                Tag="{Binding}">
+                                            <CheckBox IsChecked="{Binding IsSelectedForBatch, Mode=OneWay}"
+                                                      IsHitTestVisible="False"
+                                                      Focusable="False"
+                                                      MinHeight="0" Padding="0"/>
+                                        </Button>
+
+                                        <Border Grid.Column="1"
+                                                Width="44" Height="44"
+                                                CornerRadius="5"
+                                                ClipToBounds="True"
+                                                Background="{DynamicResource InputBgBrush}"
+                                                BorderBrush="{DynamicResource CtrlBorderBrush}"
+                                                BorderThickness="1">
+                                            <Image Source="{Binding CoverThumbnail}" Stretch="UniformToFill"/>
+                                        </Border>
+
+                                        <StackPanel Grid.Column="2" Spacing="3" VerticalAlignment="Center">
+                                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                                <TextBlock Grid.Column="0"
+                                                           Text="{Binding TitleText}"
+                                                           FontSize="12" FontWeight="SemiBold"
+                                                           TextTrimming="CharacterEllipsis"/>
+                                                <Border Grid.Column="1" Classes="badge-pill" Padding="5,1">
+                                                    <TextBlock Text="{Binding SimilarityBadgeText}" FontSize="10"
+                                                               Foreground="{DynamicResource SecondaryFgBrush}"/>
+                                                </Border>
+                                            </Grid>
+
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <Border Classes="badge-pill" Padding="5,1">
+                                                    <TextBlock Text="{Binding GroupTierBadge}" FontSize="10"/>
+                                                </Border>
+                                                <TextBlock Text="{Binding GroupMetaSubtitle}"
+                                                           FontSize="11"
+                                                           VerticalAlignment="Center"
+                                                           Foreground="{DynamicResource SecondaryFgBrush}"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </Grid>
+                </Border>
+
+                <!-- 右侧组详情与画质对比 -->
+                <Grid Grid.Column="1" RowDefinitions="Auto,Auto,*">
+                    <!-- 空态提示 -->
+                    <StackPanel Grid.RowSpan="3"
+                                IsVisible="{Binding !HasSelectedGroup}"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Spacing="8"
+                                Margin="32">
+                        <TextBlock Text="重复图片查重工作台" FontSize="18" FontWeight="SemiBold"
+                                   HorizontalAlignment="Center"/>
+                        <TextBlock Text="支持全图库 / 自选多目录 / 跨目录 A vs B 对照，集成 MD5 精确、感知视觉相似与 SSCD 派生图三档引擎。"
+                                   FontSize="13" Foreground="{DynamicResource SecondaryFgBrush}"
+                                   TextWrapping="Wrap" MaxWidth="520" TextAlignment="Center"/>
+                        <TextBlock Text="点击上方「开始查重」即可预览全部重复组，双击任意对比卡片可打开原生大图逐帧切换比对。"
+                                   FontSize="12" Foreground="{DynamicResource MutedFgBrush}"
+                                   TextWrapping="Wrap" MaxWidth="520" TextAlignment="Center"/>
+                    </StackPanel>
+
+                    <!-- 选中组标题栏 -->
+                    <Border Grid.Row="0"
+                            IsVisible="{Binding HasSelectedGroup}"
+                            Background="{DynamicResource SurfaceBrush}"
+                            BorderBrush="{DynamicResource CtrlBorderBrush}"
+                            BorderThickness="0,0,0,1"
+                            Padding="14,10">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding SelectedGroup.GroupId}" FontSize="14" FontWeight="SemiBold"/>
+                                <Border Classes="badge-pill">
+                                    <TextBlock Text="{Binding SelectedGroup.GroupTierBadge}" FontSize="11" FontWeight="SemiBold"/>
+                                </Border>
+                                <TextBlock Text="{Binding SelectedGroup.GroupMetaSubtitle}"
+                                           FontSize="12" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource SecondaryFgBrush}"/>
+                                <TextBlock Text="（双击卡片可打开原生大图对比）"
+                                           FontSize="11" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource MutedFgBrush}"/>
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                <Button Content="忽略此组（非重复）"
+                                        Classes="toolbar-compact"
+                                        Command="{Binding IgnoreGroupCommand}"
+                                        CommandParameter="{Binding SelectedGroup}"/>
+                                <Button Content="仅清理此组"
+                                        Classes="accent"
+                                        Padding="10,4" FontSize="12"
+                                        IsEnabled="{Binding !IsDisposing}"
+                                        Command="{Binding ExecuteSingleGroupDisposalCommand}"
+                                        CommandParameter="{Binding SelectedGroup}"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <!-- 无损元数据合并实时预览条 -->
+                    <Border Grid.Row="1"
+                            IsVisible="{Binding HasSelectedGroup}"
+                            Background="{DynamicResource ToolbarDropBgBrush}"
+                            BorderBrush="{DynamicResource CtrlBorderBrush}"
+                            BorderThickness="0,0,0,1"
+                            Padding="14,7">
+                        <TextBlock Text="{Binding SelectedGroup.MergePreviewText}"
+                                   FontSize="12"
+                                   TextWrapping="Wrap"
+                                   Foreground="{DynamicResource AppFgBrush}"/>
+                    </Border>
+
+                    <!-- 候选图并排对比卡片 -->
+                    <ScrollViewer Grid.Row="2"
+                                  IsVisible="{Binding HasSelectedGroup}"
+                                  HorizontalScrollBarVisibility="Disabled"
+                                  VerticalScrollBarVisibility="Auto">
+                        <ItemsControl ItemsSource="{Binding SelectedGroup.Items}"
+                                      Margin="14,12,14,28">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <WrapPanel Orientation="Horizontal"/>
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="dup:DuplicateCandidateCardViewModel">
+                                    <Border Classes="candidate-card"
+                                            Classes.kept="{Binding IsKept}"
+                                            Classes.disposing="{Binding IsMarkedForDispose}">
+                                        <StackPanel Spacing="7">
+                                            <!-- 顶部状态与匹配角标 -->
+                                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="4">
+                                                <Border Grid.Column="0"
+                                                        Classes="badge-pill"
+                                                        Classes.badge-kept="{Binding IsKept}"
+                                                        Classes.badge-dispose="{Binding IsMarkedForDispose}">
+                                                    <TextBlock Text="{Binding StatusBadgeText}" FontSize="11" FontWeight="SemiBold"/>
+                                                </Border>
+                                                <Border Grid.Column="1"
+                                                        Classes="badge-pill"
+                                                        HorizontalAlignment="Left"
+                                                        IsVisible="{Binding HasPoolBadge}">
+                                                    <TextBlock Text="{Binding PoolBadgeText}" FontSize="10"/>
+                                                </Border>
+                                                <Border Grid.Column="2" Classes="badge-pill">
+                                                    <TextBlock Text="{Binding MatchBadgeText}" FontSize="10"
+                                                               Foreground="{DynamicResource SecondaryFgBrush}"/>
+                                                </Border>
+                                            </Grid>
+
+                                            <!-- 缩略图区域（双击打开原生大图对比） -->
+                                            <Border Height="186"
+                                                    CornerRadius="6"
+                                                    ClipToBounds="True"
+                                                    Background="{DynamicResource InputBgBrush}"
+                                                    BorderBrush="{DynamicResource CtrlBorderBrush}"
+                                                    BorderThickness="1"
+                                                    Cursor="Hand"
+                                                    DoubleTapped="CardPreview_DoubleTapped"
+                                                    Tag="{Binding}"
+                                                    ToolTip.Tip="双击打开原生大图对比">
+                                                <Image Source="{Binding Thumbnail}" Stretch="Uniform"/>
+                                            </Border>
+
+                                            <!-- 文件名与画质指标 -->
+                                            <TextBlock Text="{Binding FileName}"
+                                                       FontSize="12" FontWeight="SemiBold"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       ToolTip.Tip="{Binding FilePath}"/>
+
+                                            <WrapPanel Orientation="Horizontal">
+                                                <Border Classes="badge-pill" Margin="0,0,4,4">
+                                                    <TextBlock Text="{Binding ResolutionText}" FontSize="11"/>
+                                                </Border>
+                                                <Border Classes="badge-pill" Margin="0,0,4,4">
+                                                    <TextBlock Text="{Binding FormatText}" FontSize="11" FontWeight="SemiBold"/>
+                                                </Border>
+                                                <Border Classes="badge-pill" Margin="0,0,4,4">
+                                                    <TextBlock Text="{Binding FileSizeText}" FontSize="11"/>
+                                                </Border>
+                                                <Border Classes="badge-pill" Margin="0,0,4,4" IsVisible="{Binding HasRating}">
+                                                    <TextBlock Text="{Binding RatingText}" FontSize="11" Foreground="#FFF59E0B"/>
+                                                </Border>
+                                            </WrapPanel>
+
+                                            <!-- 元数据摘要 -->
+                                            <StackPanel Spacing="2">
+                                                <TextBlock Text="{Binding TagsSummary, StringFormat='标签：{0}'}"
+                                                           IsVisible="{Binding HasTags}"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource SecondaryFgBrush}"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           ToolTip.Tip="{Binding TagsSummary}"/>
+                                                <TextBlock Text="{Binding VirtualFoldersSummary, StringFormat='合集：{0}'}"
+                                                           IsVisible="{Binding HasVirtualFolders}"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource SecondaryFgBrush}"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           ToolTip.Tip="{Binding VirtualFoldersSummary}"/>
+                                                <TextBlock Text="{Binding FolderPath}"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource MutedFgBrush}"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           ToolTip.Tip="{Binding FilePath}"/>
+                                            </StackPanel>
+
+                                            <!-- 卡片底部操作 -->
+                                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6" Margin="0,2,0,0">
+                                                <Button Grid.Column="0"
+                                                        Classes="toolbar-compact"
+                                                        Content="{Binding RoleActionText}"
+                                                        IsEnabled="{Binding !IsKept}"
+                                                        Click="SetKeepCard_Click"
+                                                        Tag="{Binding}"/>
+                                                <CheckBox Grid.Column="1"
+                                                          Content="待清理"
+                                                          FontSize="11"
+                                                          VerticalAlignment="Center"
+                                                          HorizontalAlignment="Center"
+                                                          ToolTip.Tip="勾选表示执行清理时移出此图；可自由勾选组内任意图片"
+                                                          IsChecked="{Binding IsMarkedForDispose, Mode=TwoWay}"/>
+                                                <Button Grid.Column="2"
+                                                        Classes="toolbar-compact"
+                                                        Content="定位"
+                                                        ToolTip.Tip="在文件资源管理器中定位该文件"
+                                                        Click="RevealFile_Click"
+                                                        Tag="{Binding}"/>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </Grid>
+            </Grid>
+
+            <!-- ==================== 底部安全处置栏 ==================== -->
+            <Border Grid.Row="3"
+                    Background="{DynamicResource SurfaceBrush}"
+                    BorderBrush="{DynamicResource CtrlBorderBrush}"
+                    BorderThickness="0,1,0,0"
+                    Padding="14,10">
+                <StackPanel Spacing="6">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
+                        <!-- 处置方式与元数据合并开关 -->
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <RadioButton GroupName="DisposalMode" Content="移至隔离文件夹"
+                                         FontSize="12" IsChecked="{Binding IsQuarantineMode}"/>
+                            <RadioButton GroupName="DisposalMode" Content="移入系统回收站"
+                                         FontSize="12" IsChecked="{Binding IsRecycleBinMode}"/>
+                            <CheckBox Content="无损合并手动标签 / 最高评分 / 虚拟合集"
+                                      Classes="toolbar-compact"
+                                      IsChecked="{Binding MergeMetadataOnDispose}"/>
+                        </StackPanel>
+
+                        <!-- 隔离目录设置（首次必须手动选择） -->
+                        <StackPanel Grid.Column="1"
+                                    Orientation="Horizontal"
+                                    Spacing="6"
+                                    VerticalAlignment="Center"
+                                    IsVisible="{Binding IsQuarantineMode}">
+                            <TextBlock Text="隔离目录：" FontSize="12" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource SecondaryFgBrush}"/>
+                            <TextBlock Text="{Binding QuarantinePathDisplay}"
+                                       FontSize="12"
+                                       VerticalAlignment="Center"
+                                       MaxWidth="260"
+                                       TextTrimming="CharacterEllipsis"
+                                       ToolTip.Tip="{Binding QuarantinePathDisplay}"/>
+                            <Button Content="选择目录…"
+                                    Classes="toolbar-compact"
+                                    Command="{Binding ChooseQuarantineFolderCommand}"/>
+                            <Button Content="打开"
+                                    Classes="toolbar-compact"
+                                    IsEnabled="{Binding HasQuarantineDirectory}"
+                                    Click="OpenQuarantineFolder_Click"/>
+                        </StackPanel>
+
+                        <!-- 执行批量清理 / 安全停止 -->
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding SelectedBatchSummaryText}"
+                                       FontSize="12" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource SecondaryFgBrush}"/>
+                            <Button Content="执行批量清理"
+                                    Classes="accent"
+                                    MinWidth="112"
+                                    IsVisible="{Binding !IsDisposing}"
+                                    IsEnabled="{Binding CanExecuteDisposal}"
+                                    Command="{Binding ExecuteSelectedDisposalCommand}"/>
+                            <Button Content="停止清理"
+                                    MinWidth="112"
+                                    IsVisible="{Binding IsDisposing}"
+                                    Command="{Binding CancelDisposalCommand}"/>
+                        </StackPanel>
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                        <TextBlock Grid.Column="0"
+                                   Text="{Binding StatusText}"
+                                   FontSize="11"
+                                   Foreground="{DynamicResource SecondaryFgBrush}"
+                                   TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Grid.Column="1"
+                                   Text="{Binding QuarantineWarningText}"
+                                   IsVisible="{Binding HasQuarantineWarning}"
+                                   FontSize="11"
+                                   Foreground="#FFF59E0B"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- ==================== 已忽略非重复名单管理浮层 ==================== -->
+        <Border IsVisible="{Binding IgnoredManager.IsOpen}"
+                Background="#99000000"
+                Padding="40">
+            <Border Width="760" MaxHeight="560"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Background="{DynamicResource SurfaceBrush}"
+                    BorderBrush="{DynamicResource CtrlBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    BoxShadow="0 16 40 0 #70000000">
+                <Grid RowDefinitions="Auto,*,Auto">
+                    <Border Grid.Row="0" Padding="16,12"
+                            BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="0,0,0,1">
+                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                            <StackPanel Spacing="2">
+                                <TextBlock Text="已忽略的非重复图片对" FontSize="15" FontWeight="SemiBold"/>
+                                <TextBlock Text="被标记为非重复的图片对在后续扫描中将自动跳过；可随时单条恢复或全部清空。"
+                                           FontSize="11" Foreground="{DynamicResource SecondaryFgBrush}"/>
+                            </StackPanel>
+                            <Button Grid.Column="1" Content="全部清空" Classes="toolbar-compact"
+                                    Command="{Binding IgnoredManager.ClearAllCommand}"/>
+                            <Button Grid.Column="2" Content="关闭" Classes="toolbar-compact"
+                                    Command="{Binding IgnoredManager.CloseCommand}"/>
+                        </Grid>
+                    </Border>
+
+                    <ScrollViewer Grid.Row="1">
+                        <ItemsControl ItemsSource="{Binding IgnoredManager.Items}"
+                                      Margin="14,10,14,18">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="dup:DuplicateIgnoredPairItemViewModel">
+                                    <Border Padding="10,8" Margin="0,0,0,6" CornerRadius="6"
+                                            Background="{DynamicResource InputBgBrush}"
+                                            BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
+                                        <Grid ColumnDefinitions="*,Auto,*,Auto" ColumnSpacing="10">
+                                            <StackPanel Grid.Column="0" Spacing="2">
+                                                <TextBlock Text="{Binding FileNameA}" FontSize="12" FontWeight="SemiBold"
+                                                           TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Model.FilePathA}"/>
+                                                <TextBlock Text="{Binding FolderA}" FontSize="10"
+                                                           Foreground="{DynamicResource MutedFgBrush}"
+                                                           TextTrimming="CharacterEllipsis"/>
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" Text="↔" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource MutedFgBrush}"/>
+                                            <StackPanel Grid.Column="2" Spacing="2">
+                                                <TextBlock Text="{Binding FileNameB}" FontSize="12" FontWeight="SemiBold"
+                                                           TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Model.FilePathB}"/>
+                                                <TextBlock Text="{Binding FolderB}" FontSize="10"
+                                                           Foreground="{DynamicResource MutedFgBrush}"
+                                                           TextTrimming="CharacterEllipsis"/>
+                                            </StackPanel>
+                                            <Button Grid.Column="3" Content="恢复" Classes="toolbar-compact"
+                                                    VerticalAlignment="Center"
+                                                    Click="RestoreIgnoredPair_Click"
+                                                    Tag="{Binding}"/>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+
+                    <Border Grid.Row="2" Padding="14,8"
+                            BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="0,1,0,0">
+                        <TextBlock Text="{Binding IgnoredManager.Count, StringFormat='共 {0} 条已忽略记录'}"
+                                   FontSize="11" Foreground="{DynamicResource SecondaryFgBrush}"/>
+                    </Border>
+                </Grid>
+            </Border>
+        </Border>
+
+        <!-- ==================== 窗口内嵌二次确认浮层（消除嵌套 ShowDialog 模态锁死风险） ==================== -->
+        <Border x:Name="ConfirmOverlay"
+                IsVisible="False"
+                Background="#99000000"
+                Padding="32">
+            <Border Width="480"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Background="{DynamicResource SurfaceBrush}"
+                    BorderBrush="{DynamicResource CtrlBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="20"
+                    BoxShadow="0 16 40 0 #70000000">
+                <StackPanel Spacing="14">
+                    <TextBlock x:Name="ConfirmTitleText"
+                               FontSize="15"
+                               FontWeight="SemiBold"/>
+                    <TextBlock x:Name="ConfirmMessageText"
+                               FontSize="13"
+                               TextWrapping="Wrap"
+                               Foreground="{DynamicResource SecondaryFgBrush}"/>
+                    <StackPanel Orientation="Horizontal"
+                                HorizontalAlignment="Right"
+                                Spacing="8"
+                                Margin="0,4,0,0">
+                        <Button Content="取消"
+                                MinWidth="84"
+                                Click="ConfirmCancel_Click"/>
+                        <Button Content="确认执行"
+                                Classes="accent"
+                                MinWidth="96"
+                                Click="ConfirmAccept_Click"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Border>
+    </Panel>
+</Window>

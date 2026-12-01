@@ -68,7 +68,7 @@ internal static class FolderNavigationShortcutNativeChecks
             dispatcher,
             new SearchWorkspaceViewModel(new TagSearchEngine(meta, messenger, ImagePaging.Default), messenger, dispatcher, regionSearchService: region),
             new FolderSidebarViewModel(folders, meta, cache, dispatcher, virtualFolderRepository: collections),
-            new BackgroundTaskCenterViewModel(null!, messenger, dispatcher),
+            new BackgroundTaskCenterViewModel(messenger, dispatcher),
             tagRepo: tags);
         var window = new TestMainWindow { DataContext = vm, Width = 1200, Height = 800, ShowInTaskbar = false };
         const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;

@@ -1,0 +1,338 @@
+using Avalonia.Media.Immutable;
+using ImageManager.App.Models;
+using ImageManager.App.ViewModels;
+using ImageManager.Core.Models;
+using ImageManager.Core.Services;
+using Xunit;
+
+namespace ContinuousDisplay.UnitTests;
+
+public sealed class WallpaperSkinTests
+{
+    [Fact]
+    public void AnalyzePixels_ExtractsDistinctHuesAndDetectsDarkTone()
+    {
+        const int w = 48;
+        const int h = 48;
+        var rgba = new byte[w * h * 4];
+
+        for (var y = 0; y < h; y++)
+        {
+            for (var x = 0; x < w; x++)
+            {
+                var idx = (y * w + x) * 4;
+                byte r, g, b;
+                if (x is >= 14 and < 34 && y is >= 14 and < 34)
+                {
+                    // 中心暖珊瑚色块
+                    r = 228; g = 146; b = 128;
+                }
+                else if (y < 16)
+                {
+                    // 顶部青蓝条纹
+                    r = 40; g = 152; b = 178;
+                }
+                else
+                {
+                    // 深靛蓝背景
+                    r = 28; g = 34; b = 68;
+                }
+
+                rgba[idx] = r;
+                rgba[idx + 1] = g;
+                rgba[idx + 2] = b;
+                rgba[idx + 3] = 255;
+            }
+        }
+
+        var result = DynamicThemePaletteGenerator.AnalyzePixels(rgba, w, h, isBgraOrder: false, WallpaperToneMode.Auto);
+
+        Assert.False(result.RecommendedLightTone);
+        Assert.InRange(result.ExtractedColors.Count, 2, 4);
+
+        // 验证任意两个提取主色的色相间距 >= 28°
+        var hues = result.ExtractedColors
+            .Select(hex =>
+            {
+                Assert.True(DynamicThemePaletteGenerator.TryParseHex(hex, out var r, out var g, out var b));
+                return DynamicThemePaletteGenerator.RgbToHsl(r, g, b).H;
+            })
+            .ToArray();
+
+        for (var i = 0; i < hues.Length; i++)
+        {
+            for (var j = i + 1; j < hues.Length; j++)
+            {
+                var diff = Math.Abs(hues[i] - hues[j]);
+                var sep = Math.Min(diff, 360.0 - diff);
+                Assert.True(sep >= 27.5, $"Extracted hues too close: {hues[i]:F1}° vs {hues[j]:F1}°");
+            }
+        }
+    }
+
+    [Fact]
+    public void AnalyzePixels_DetectsBrightSkyLightTone()
+    {
+        const int w = 32;
+        const int h = 32;
+        var rgba = new byte[w * h * 4];
+        for (var i = 0; i < w * h; i++)
+        {
+            rgba[i * 4] = 212;     // R
+            rgba[i * 4 + 1] = 232; // G
+            rgba[i * 4 + 2] = 248; // B
+            rgba[i * 4 + 3] = 255;
+        }
+
+        var result = DynamicThemePaletteGenerator.AnalyzePixels(rgba, w, h, isBgraOrder: false, WallpaperToneMode.Auto);
+
+        Assert.True(result.RecommendedLightTone);
+        Assert.True(result.AverageLuminance >= 0.62);
+        Assert.NotEmpty(result.ExtractedColors);
+    }
+
+    [Fact]
+    public void AnalyzePixels_MonochromeBufferFallsBackGracefully()
+    {
+        const int w = 16;
+        const int h = 16;
+        var rgba = new byte[w * h * 4];
+        for (var i = 0; i < w * h; i++)
+        {
+            rgba[i * 4] = 90;
+            rgba[i * 4 + 1] = 90;
+            rgba[i * 4 + 2] = 90;
+            rgba[i * 4 + 3] = 255;
+        }
+
+        var result = DynamicThemePaletteGenerator.AnalyzePixels(rgba, w, h, isBgraOrder: false);
+
+        Assert.Single(result.ExtractedColors);
+        Assert.True(DynamicThemePaletteGenerator.TryParseHex(result.PrimaryAccentHex, out _, out _, out _));
+    }
+
+    [Fact]
+    public void BuildPalette_EnforcesReadableWcagContrastForBothLightAndDarkAccents()
+    {
+        var pastel = DynamicThemePaletteGenerator.BuildPalette(
+            hasWallpaper: true,
+            isDarkThemeFallback: true,
+            toneMode: WallpaperToneMode.Dark,
+            averageLuminance: 0.28,
+            followAccent: true,
+            accentHex: "#E6A996",
+            visibility: 0.70);
+
+        Assert.Equal("#FF1E181A", pastel.AccentForegroundHex);
+        Assert.True(pastel.AccentContrastRatio >= 4.5, $"Expected >= 4.5 contrast, got {pastel.AccentContrastRatio:F2}");
+
+        var deepIndigo = DynamicThemePaletteGenerator.BuildPalette(
+            hasWallpaper: true,
+            isDarkThemeFallback: false,
+            toneMode: WallpaperToneMode.Light,
+            averageLuminance: 0.78,
+            followAccent: true,
+            accentHex: "#2C4EA8",
+            visibility: 0.65);
+
+        Assert.Equal("#FFFFFFFF", deepIndigo.AccentForegroundHex);
+        Assert.True(deepIndigo.AccentContrastRatio >= 4.5, $"Expected >= 4.5 contrast, got {deepIndigo.AccentContrastRatio:F2}");
+    }
+
+    [Fact]
+    public void BuildPalette_WithoutWallpaperReturnsOpaqueStandardSurface()
+    {
+        var palette = DynamicThemePaletteGenerator.BuildPalette(
+            hasWallpaper: false,
+            isDarkThemeFallback: true,
+            toneMode: WallpaperToneMode.Light,
+            averageLuminance: 0.90,
+            followAccent: true,
+            accentHex: "#E05A5A",
+            visibility: 0.80);
+
+        Assert.False(palette.HasWallpaperSkin);
+        Assert.False(palette.IsLightTone);
+        Assert.Equal("#00000000", palette.ScrimBgHex);
+    }
+
+    [Fact]
+    public void WallpaperSkinConfig_FromSettingsClampsOutOfRangeValues()
+    {
+        var cfg = WallpaperSkinConfig.FromSettings(new AppSettings
+        {
+            WallpaperPath = "  C:\\wall.png  ",
+            WallpaperZoom = 9.5,
+            WallpaperOffsetX = -150,
+            WallpaperOffsetY = 200,
+            WallpaperOpacity = 2.0,
+            WallpaperBlurRadius = 99,
+            WallpaperToneMode = "UnknownMode",
+            WallpaperFollowAccent = true,
+            WallpaperAccentHex = " #E6A996 "
+        });
+
+        Assert.Equal(@"C:\wall.png", cfg.SourcePath);
+        Assert.Equal(2.6, cfg.Zoom);
+        Assert.Equal(-60.0, cfg.OffsetXPercent);
+        Assert.Equal(60.0, cfg.OffsetYPercent);
+        Assert.Equal(0.95, cfg.Visibility);
+        Assert.Equal(24.0, cfg.BlurRadius);
+        Assert.Equal(WallpaperToneMode.Auto, cfg.ToneMode);
+        Assert.Equal("#E6A996", cfg.AccentHex);
+    }
+
+    [Fact]
+    public async Task WallpaperSettingViewModel_InitialLoadStaysCleanAndEditsTriggerLivePreviewAndBake()
+    {
+        var tempFile = Path.Combine(Path.GetTempPath(), $"im2-wall-vm-{Guid.NewGuid():N}.png");
+        await File.WriteAllBytesAsync(tempFile, [0x89, 0x50, 0x4E, 0x47]);
+
+        try
+        {
+            var settings = new AppSettings
+            {
+                WallpaperPath = tempFile,
+                WallpaperOpacity = 0.72,
+                WallpaperZoom = 1.2,
+                WallpaperBlurRadius = 4,
+                WallpaperFollowAccent = true,
+                WallpaperToneMode = "Auto"
+            };
+            var fakeService = new FakeWallpaperSkinService();
+            var livePreviewCalls = 0;
+            var appliedCalls = 0;
+
+            using var wallVm = new WallpaperSettingViewModel(
+                settings,
+                onApply: () => appliedCalls++,
+                skinService: fakeService,
+                cacheDirectory: Path.GetTempPath(),
+                onLivePreview: (_, _, _) => livePreviewCalls++);
+
+            var center = new SettingsCenterViewModel(
+                new AppearanceSettingViewModel("Dark", ImageDisplayMode.Paged, (_, _) => { }),
+                wallVm,
+                new ThumbnailSettingViewModel(settings, () => { }),
+                new SearchSettingViewModel(PerceptualSearchResultMode.Ranked, 50, (_, _) => Task.CompletedTask),
+                new MemorySettingViewModel("", "", 1, 75, 0.3, 0.35, true, 0.35, 1, 0.15, null, null),
+                new ShortcutSettingViewModel(new Dictionary<string, string>(), _ => Task.CompletedTask),
+                0, 0, 800, 600);
+
+            using (center)
+            {
+                await wallVm.InitializePreviewAsync();
+
+                Assert.False(center.HasUnsavedChanges);
+                Assert.False(wallVm.HasLivePreviewed);
+                Assert.Equal(0, livePreviewCalls);
+                Assert.Equal(2, wallVm.ExtractedSwatches.Count);
+                Assert.All(wallVm.ExtractedSwatches, s => Assert.IsType<ImmutableSolidColorBrush>(s.SwatchBrush));
+                Assert.All(wallVm.ClassicSwatches, s => Assert.IsType<ImmutableSolidColorBrush>(s.SwatchBrush));
+
+                wallVm.Zoom = 1.65;
+                wallVm.BlurRadius = 10;
+                wallVm.SelectSwatchCommand.Execute("#4EA8DE");
+                wallVm.SelectToneModeCommand.Execute("2");
+
+                Assert.True(center.HasUnsavedChanges);
+                Assert.True(center.HasWallpaperChanges);
+                Assert.True(wallVm.HasLivePreviewed);
+                Assert.True(livePreviewCalls >= 4);
+
+                var saved = await center.SaveAsync();
+                Assert.True(saved);
+                Assert.Equal(1, appliedCalls);
+                Assert.Equal(1, fakeService.BakeCallCount);
+                Assert.Equal(1.65, settings.WallpaperZoom);
+                Assert.Equal(10, settings.WallpaperBlurRadius);
+                Assert.Equal("#4EA8DE", settings.WallpaperAccentHex);
+                Assert.Equal("Light", settings.WallpaperToneMode);
+                Assert.Equal("wallpaper_skin_blurred.png", settings.WallpaperBakedPath);
+
+                // 当用户将模糊度调为 0 并保存时，不应触发耗时烘焙，并应清空烘焙路径以直接渲染原图
+                wallVm.BlurRadius = 0;
+                var savedZeroBlur = await center.SaveAsync();
+                Assert.True(savedZeroBlur);
+                Assert.Equal(2, appliedCalls);
+                Assert.Equal(1, fakeService.BakeCallCount);
+                Assert.Equal(string.Empty, settings.WallpaperBakedPath);
+
+                wallVm.ClearWallpaperCommand.Execute(null);
+                Assert.False(wallVm.HasWallpaper);
+                Assert.Empty(wallVm.ExtractedSwatches);
+            }
+        }
+        finally
+        {
+            if (File.Exists(tempFile))
+                File.Delete(tempFile);
+        }
+    }
+
+    [Theory]
+    [InlineData(6.0, 1673, 1160, 1.0, 1972.0, 1009.0)]
+    [InlineData(6.0, 2560, 1440, 1.5, 1972.0, 1009.0)]
+    [InlineData(12.0, 1440, 2560, 1.0, 1972.0, 1009.0)]
+    [InlineData(24.0, 1920, 1080, 2.0, 1400.0, 850.0)]
+    public void WallpaperBlurMath_SourceImageSigmaMatchesLiveGpuBlurOnScreen(
+        double blurSetting,
+        int imgW,
+        int imgH,
+        double zoom,
+        double viewW,
+        double viewH)
+    {
+        var liveSigmaDip = WallpaperBlurMath.ComputeScreenBlurSigmaDip(blurSetting);
+        var srcSigma = WallpaperBlurMath.ComputeSourceImageBlurSigma(blurSetting, imgW, imgH, zoom, viewW, viewH);
+
+        var srcRatio = (double)imgW / imgH;
+        var dstRatio = viewW / viewH;
+        var drawW = (srcRatio > dstRatio ? viewH * srcRatio : viewW) * zoom;
+        var renderedSigmaDip = srcSigma * (drawW / imgW);
+
+        Assert.InRange(Math.Abs(renderedSigmaDip - liveSigmaDip), 0.0, 0.02);
+    }
+
+    [Fact]
+    public void WallpaperBlurMath_ZeroBlurProducesZeroAcrossAllStages()
+    {
+        Assert.Equal(0.0, WallpaperBlurMath.ComputeLiveBlurEffectRadius(0.0));
+        Assert.Equal(0.0, WallpaperBlurMath.ComputeScreenBlurSigmaDip(0.0));
+        Assert.Equal(0.0f, WallpaperBlurMath.ComputeSourceImageBlurSigma(0.0, 1920, 1080));
+        Assert.Equal(0.0, WallpaperBlurMath.ComputePreviewBoxBlurEffectRadius(0.0, 300));
+    }
+
+    private sealed class FakeWallpaperSkinService : IWallpaperSkinService
+    {
+        public int BakeCallCount { get; private set; }
+
+        public Task<WallpaperAnalysisResult> AnalyzeImageAsync(
+            string imagePath,
+            WallpaperToneMode toneMode = WallpaperToneMode.Auto,
+            CancellationToken ct = default)
+        {
+            return Task.FromResult(new WallpaperAnalysisResult(["#E6A996", "#4A66A0"], 0.32, false));
+        }
+
+        public Task<byte[]?> LoadDisplayImageBytesAsync(
+            string imagePath,
+            int maxEdge = 4096,
+            CancellationToken ct = default)
+        {
+            return Task.FromResult<byte[]?>([1, 2, 3, 4]);
+        }
+
+        public Task<string?> BakeWallpaperAsync(
+            WallpaperSkinConfig config,
+            string cacheDirectory,
+            int maxEdge = 2560,
+            double referenceViewportWidth = WallpaperBlurMath.DefaultReferenceViewportWidth,
+            double referenceViewportHeight = WallpaperBlurMath.DefaultReferenceViewportHeight,
+            CancellationToken ct = default)
+        {
+            BakeCallCount++;
+            return Task.FromResult<string?>("wallpaper_skin_blurred.png");
+        }
+    }
+}

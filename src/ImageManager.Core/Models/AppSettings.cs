@@ -18,7 +18,15 @@ public class AppSettings
     public string WallpaperPath { get; set; } = string.Empty;
     public string WallpaperStretch { get; set; } = "UniformToFill";
     public string WallpaperAlignment { get; set; } = "Center";
-    public double WallpaperOpacity { get; set; } = 0.25;
+    public double WallpaperOpacity { get; set; } = 0.68;
+    public double WallpaperZoom { get; set; } = 1.0;
+    public double WallpaperOffsetX { get; set; }
+    public double WallpaperOffsetY { get; set; }
+    public double WallpaperBlurRadius { get; set; } = 3.0;
+    public bool WallpaperFollowAccent { get; set; } = true;
+    public string WallpaperAccentHex { get; set; } = string.Empty;
+    public string WallpaperToneMode { get; set; } = "Auto";
+    public string WallpaperBakedPath { get; set; } = string.Empty;
     public bool ShowThumbnailFileName { get; set; } = true;
     public bool ShowThumbnailTags { get; set; } = true;
     public bool ShowThumbnailOrientation { get; set; } = true;
@@ -83,4 +91,14 @@ public class AppSettings
     public int KaloscopeBatchSize { get; set; } = 4;
     public int KaloscopeGpuMemLimitMb { get; set; } = 2048;
     public bool KaloscopeAutoReleaseSessionOnIdle { get; set; } = true;
+
+    // ==================== Duplicate Workbench Settings ====================
+    /// <summary>用户手动选择的重复图隔离目录（首次使用必须由用户指定，默认留空）。</summary>
+    public string DuplicateQuarantineDirectory { get; set; } = string.Empty;
+    public string DuplicateAutoKeepRule { get; set; } = "QualityFirst";
+    public bool DuplicateMergeMetadataOnDispose { get; set; } = true;
+    public bool DuplicateEnableExactMd5 { get; set; } = true;
+    public bool DuplicateEnablePerceptual { get; set; } = true;
+    public bool DuplicateEnableSscd { get; set; } = true;
+    public string DuplicateSensitivityPreset { get; set; } = "Strict";
 }

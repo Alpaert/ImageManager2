@@ -5,6 +5,7 @@ using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using ImageManager.App.Helpers;
 using ImageManager.App.ViewModels;
+using ImageManager.Common.Helpers;
 
 namespace ImageManager.App.Views.Settings;
 
@@ -31,9 +32,24 @@ public partial class SettingsCenterWindow : Window
     {
         if (Vm is { } vm)
         {
-            _ = vm.AiAndStorage.RefreshDiskUsageHintAsync();
+            // 必须在 UI 线程发起并回到 UI 线程延续，避免跨线程构造画刷或修改绑定集合
+            _ = RunOnUiAsync(() => vm.AiAndStorage.RefreshDiskUsageHintAsync(), "SettingsRefreshDiskUsage");
+            _ = RunOnUiAsync(() => vm.Wallpaper.InitializePreviewAsync(), "SettingsWallpaperInit");
             if (vm.IsStorageSection && vm.VectorStorageHealth is { HasLoaded: false } health)
-                _ = health.RefreshAsync();
+                _ = RunOnUiAsync(() => health.RefreshAsync(), "SettingsVectorHealthRefresh");
+        }
+    }
+
+    private static async Task RunOnUiAsync(Func<Task> taskFactory, string context)
+    {
+        try
+        {
+            await taskFactory();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            AppLogger.Error($"[{context}] {ex}");
         }
     }
 
@@ -68,7 +84,19 @@ public partial class SettingsCenterWindow : Window
             }
         });
         if (files.Count > 0)
-            vm.Wallpaper.LoadPreview(files[0].Path.LocalPath);
+            await vm.Wallpaper.LoadWallpaperFileAsync(files[0].Path.LocalPath, isUserSelection: true);
+    }
+
+    private async void WallpaperCropPreview_ImageFileDropped(object? sender, string path)
+    {
+        if (Vm is { } vm && !string.IsNullOrWhiteSpace(path))
+            await vm.Wallpaper.LoadWallpaperFileAsync(path, isUserSelection: true);
+    }
+
+    private void BtnSwatch_Click(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Control { Tag: string hex } && Vm is { } vm)
+            vm.Wallpaper.SelectSwatchCommand.Execute(hex);
     }
 
     private async void BtnBrowseCachePath_Click(object? sender, RoutedEventArgs e)

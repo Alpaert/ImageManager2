@@ -15,11 +15,13 @@ using ImageManager.App.Services;
 using ImageManager.App.ViewModels;
 using ImageManager.App.Views;
 using ImageManager.Common.Helpers;
+using ImageManager.Core.Catalog.Duplicates;
 using ImageManager.Core.Models;
 using ImageManager.Core.Search;
 using ImageManager.Core.Services;
 using ImageManager.Infrastructure.Caching;
 using ImageManager.Infrastructure.Catalog;
+using ImageManager.Infrastructure.Catalog.Duplicates;
 using ImageManager.Infrastructure.Data;
 using ImageManager.Infrastructure.Data.Repositories;
 using ImageManager.Infrastructure.Hashing;
@@ -189,7 +191,10 @@ public partial class App : Application
         services.AddSingleton<IScreenCaptureService, WindowsScreenCaptureService>();
         services.AddSingleton<ScreenCaptureCoordinator>();
         services.AddSingleton<IVectorIndexService, VectorIndexService>();
-        services.AddSingleton<IDuplicateService, DuplicateService>();
+        services.AddSingleton<IDuplicateIgnoreRepository, DuplicateIgnoreRepository>();
+        services.AddSingleton<DuplicateScanCoordinator>();
+        services.AddSingleton<DuplicateDisposalService>();
+        services.AddSingleton<IDuplicateWorkbenchService, DuplicateWorkbenchService>();
         services.AddSingleton<IVideoService, VideoService>();
 
         // ==================== Media Processor Factory ====================
@@ -211,6 +216,7 @@ public partial class App : Application
         services.AddSingleton<IMediaMoveService, MediaMoveService>();
         services.AddSingleton<IMediaRelinkService, MediaRelinkService>();
         services.AddSingleton<IMediaThumbnailPrewarmService, MediaThumbnailPrewarmService>();
+        services.AddSingleton<IWallpaperSkinService, SkiaWallpaperSkinService>();
 
         // Existing WD service
         services.AddSingleton(new OnnxTagService(onnxWorker));
@@ -354,6 +360,7 @@ public partial class App : Application
         ConfigureReadOnlyCacheFallback();
 
         UI = Services.GetRequiredService<IDispatcher>();
+        ThemeSkinManager.ConfigureSkinService(Services.GetRequiredService<IWallpaperSkinService>());
 
         // ONNX Runtime 与 CUDA 驱动仅在独立推理子进程 (--onnx-worker) 中按需加载，主 UI 进程不预加载 onnxruntime.dll。
 
@@ -530,52 +537,27 @@ public partial class App : Application
     {
         var settings = await Services.GetRequiredService<ISettingsRepository>().LoadAsync();
         bool dark = !string.Equals(settings.ThemeVariant, "Light", StringComparison.OrdinalIgnoreCase);
+
+        var cfg = WallpaperSkinConfig.FromSettings(settings);
+        if (cfg.HasWallpaper && File.Exists(cfg.SourcePath))
+        {
+            var initialPalette = DynamicThemePaletteGenerator.BuildPalette(
+                hasWallpaper: true,
+                isDarkThemeFallback: dark,
+                toneMode: cfg.ToneMode,
+                averageLuminance: dark ? 0.25 : 0.80,
+                followAccent: cfg.FollowAccent,
+                accentHex: cfg.AccentHex,
+                visibility: cfg.Visibility);
+            ThemeSkinManager.ApplyBaseColors(dark, initialPalette);
+            return;
+        }
+
         ApplyColors(dark);
     }
 
     public static void ApplyColors(bool dark)
     {
-        var app = Current!;
-        app.RequestedThemeVariant = dark ? ThemeVariant.Dark : ThemeVariant.Light;
-        var resources = app.Resources;
-
-        if (dark)
-        {
-            resources["AppBgBrush"]          = new SolidColorBrush(Color.Parse("#1A1A24"));
-            resources["AppFgBrush"]          = new SolidColorBrush(Color.Parse("#E4E4E7"));
-            resources["CtrlBgBrush"]         = new SolidColorBrush(Color.Parse("#3F3F46"));
-            resources["CtrlFgBrush"]         = new SolidColorBrush(Color.Parse("#E4E4E7"));
-            resources["CtrlHoverBgBrush"]    = new SolidColorBrush(Color.Parse("#52525B"));
-            resources["CtrlBorderBrush"]     = new SolidColorBrush(Color.Parse("#52525B"));
-            resources["InputBgBrush"]        = new SolidColorBrush(Color.Parse("#1A1A24"));
-            resources["AccentBrush"]         = new SolidColorBrush(Color.Parse("#6366F1"));
-            resources["SidebarBgBrush"]      = new SolidColorBrush(Color.Parse("#E8252530"));
-            resources["SurfaceBrush"]        = new SolidColorBrush(Color.Parse("#252530"));
-            resources["SelectedBgBrush"]     = new SolidColorBrush(Color.Parse("#4338CA"));
-            resources["HoverBgBrush"]        = new SolidColorBrush(Color.Parse("#363648"));
-            resources["SecondaryFgBrush"]    = new SolidColorBrush(Color.Parse("#A1A1AA"));
-            resources["MutedFgBrush"]        = new SolidColorBrush(Color.Parse("#71717A"));
-            resources["ToolbarDropBgBrush"]  = new SolidColorBrush(Color.Parse("#206366F1"));
-            resources["ToolbarDropFgBrush"]  = new SolidColorBrush(Color.Parse("#AAB0FF"));
-        }
-        else
-        {
-            resources["AppBgBrush"]          = new SolidColorBrush(Color.Parse("#F3F3F3"));
-            resources["AppFgBrush"]          = new SolidColorBrush(Color.Parse("#1A1A1A"));
-            resources["CtrlBgBrush"]         = new SolidColorBrush(Color.Parse("#F9F9F9"));
-            resources["CtrlFgBrush"]         = new SolidColorBrush(Color.Parse("#1A1A1A"));
-            resources["CtrlHoverBgBrush"]    = new SolidColorBrush(Color.Parse("#E8E8E8"));
-            resources["CtrlBorderBrush"]     = new SolidColorBrush(Color.Parse("#D0D0D0"));
-            resources["InputBgBrush"]        = new SolidColorBrush(Color.Parse("#FFFFFF"));
-            resources["AccentBrush"]         = new SolidColorBrush(Color.Parse("#6366F1"));
-            resources["SidebarBgBrush"]      = new SolidColorBrush(Color.Parse("#E8E8EC"));
-            resources["SurfaceBrush"]        = new SolidColorBrush(Color.Parse("#FFFFFF"));
-            resources["SelectedBgBrush"]     = new SolidColorBrush(Color.Parse("#C7DBFF"));
-            resources["HoverBgBrush"]        = new SolidColorBrush(Color.Parse("#E8E8EC"));
-            resources["SecondaryFgBrush"]    = new SolidColorBrush(Color.Parse("#666666"));
-            resources["MutedFgBrush"]        = new SolidColorBrush(Color.Parse("#999999"));
-            resources["ToolbarDropBgBrush"]  = new SolidColorBrush(Color.Parse("#246366F1"));
-            resources["ToolbarDropFgBrush"]  = new SolidColorBrush(Color.Parse("#4F46E5"));
-        }
+        ThemeSkinManager.ApplyBaseColors(dark);
     }
 }

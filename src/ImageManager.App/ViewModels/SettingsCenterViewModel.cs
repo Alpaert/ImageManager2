@@ -214,7 +214,7 @@ public sealed partial class SettingsCenterViewModel : ViewModelBase, IDisposable
                 Appearance.SaveCommand.Execute(null);
 
             if (_wallpaperDirty)
-                Wallpaper.SaveCommand.Execute(null);
+                await Wallpaper.SaveAndBakeAsync();
 
             if (_thumbnailDirty)
                 Thumbnail.SaveCommand.Execute(null);
@@ -248,6 +248,7 @@ public sealed partial class SettingsCenterViewModel : ViewModelBase, IDisposable
         _disposed = true;
         Appearance.PropertyChanged -= OnAppearancePropertyChanged;
         Wallpaper.PropertyChanged -= OnWallpaperPropertyChanged;
+        Wallpaper.Dispose();
         Thumbnail.PropertyChanged -= OnThumbnailPropertyChanged;
         Search.PropertyChanged -= OnSearchPropertyChanged;
         AiAndStorage.PropertyChanged -= OnAiAndStoragePropertyChanged;
@@ -294,7 +295,21 @@ public sealed partial class SettingsCenterViewModel : ViewModelBase, IDisposable
 
     private void OnWallpaperPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(WallpaperSettingViewModel.OpacityText) or nameof(WallpaperSettingViewModel.PreviewData))
+        if (Wallpaper.IsInitializing)
+            return;
+        if (e.PropertyName is not (
+            nameof(WallpaperSettingViewModel.WallpaperPath)
+            or nameof(WallpaperSettingViewModel.Zoom)
+            or nameof(WallpaperSettingViewModel.OffsetXPercent)
+            or nameof(WallpaperSettingViewModel.OffsetYPercent)
+            or nameof(WallpaperSettingViewModel.Opacity)
+            or nameof(WallpaperSettingViewModel.VisibilityPercent)
+            or nameof(WallpaperSettingViewModel.BlurRadius)
+            or nameof(WallpaperSettingViewModel.FollowAccent)
+            or nameof(WallpaperSettingViewModel.SelectedAccentHex)
+            or nameof(WallpaperSettingViewModel.ToneModeIndex)
+            or nameof(WallpaperSettingViewModel.StretchIndex)
+            or nameof(WallpaperSettingViewModel.AlignmentIndex)))
             return;
         _wallpaperDirty = true;
         UpdateDirtyState();

@@ -254,7 +254,6 @@ public sealed class VirtualBrowseScopeTests
                 context.Dispatcher,
                 virtualFolderRepository: repository),
             new ImageManager.App.AutoTag.BackgroundTaskCenterViewModel(
-                context.DuplicateService,
                 context.Messenger,
                 context.Dispatcher),
             tagRepo: context.TagRepo,

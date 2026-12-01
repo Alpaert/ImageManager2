@@ -95,8 +95,8 @@
                     <!-- 顶部 4 档快速模式 -->
                     <StackPanel Margin="12,12,12,10" Spacing="8">
                         <Grid ColumnDefinitions="*,Auto">
-                            <TextBlock Text="选择搜索范围" FontSize="13" FontWeight="SemiBold"/>
-                            <TextBlock Grid.Column="1" Text="全搜索入口同步生效" FontSize="11"
+                            <TextBlock Text="{Binding PopupTitle}" FontSize="13" FontWeight="SemiBold"/>
+                            <TextBlock Grid.Column="1" Text="{Binding PopupSubtitle}" FontSize="11"
                                        Foreground="{DynamicResource MutedFgBrush}" VerticalAlignment="Center"/>
                         </Grid>
 

@@ -40,7 +40,7 @@ internal static class RegionSearchResponsivenessChecks
                 ui,
                 new SearchWorkspaceViewModel(new TagSearchEngine(repository, messenger, ImagePaging.Default), messenger, ui, regionSearchService: search),
                 new FolderSidebarViewModel(null!, repository, cache, ui),
-                new BackgroundTaskCenterViewModel(null!, messenger, ui));
+                new BackgroundTaskCenterViewModel(messenger, ui));
             var watch = Stopwatch.StartNew();
             var request = vm.SearchRegionAsync("fixture.png", new ImageRegion(0, 0, 8, 8), RegionSearchMode.SimilarContent);
             var returnedPromptly = watch.Elapsed < TimeSpan.FromMilliseconds(500);

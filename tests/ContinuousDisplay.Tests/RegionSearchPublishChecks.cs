@@ -74,7 +74,7 @@ internal static class RegionSearchPublishChecks
             dispatcher,
             new SearchWorkspaceViewModel(tags, messenger, dispatcher, regionSearchService: regionSearch),
             new FolderSidebarViewModel(null!, repo, cache, dispatcher),
-            new BackgroundTaskCenterViewModel(null!, messenger, dispatcher));
+            new BackgroundTaskCenterViewModel(messenger, dispatcher));
         vm.WaterfallMode = "Horizontal";
         typeof(MainWindowViewModel).GetField("_allFiles", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(vm, paths);
         typeof(MainWindowViewModel).GetField("_displayFilteredFiles", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(vm, paths);

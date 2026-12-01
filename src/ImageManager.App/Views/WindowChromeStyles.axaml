@@ -1,0 +1,142 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:chrome="using:Avalonia.Controls.Chrome"
+        xmlns:controls="using:ImageManager.App.Controls">
+    <Styles.Resources>
+        <!-- 空装饰模板：保留 Win32 原生圆角/阴影/边缘缩放与贴靠，但关闭 Avalonia 默认重叠顶栏，完全由下方一体化模板渲染 -->
+        <ControlTheme x:Key="AppEmptyWindowDecorationsTheme" TargetType="chrome:WindowDrawnDecorations">
+            <Setter Property="Template">
+                <WindowDrawnDecorationsTemplate>
+                    <chrome:WindowDrawnDecorationsContent/>
+                </WindowDrawnDecorationsTemplate>
+            </Setter>
+        </ControlTheme>
+    </Styles.Resources>
+
+    <!-- 除全屏截图覆盖窗外的全部应用窗口：启用一体化无色差客户端扩展顶栏 -->
+    <Style Selector="Window:not(.frameless-overlay)">
+        <Setter Property="ExtendClientAreaToDecorationsHint" Value="True"/>
+        <Setter Property="ExtendClientAreaTitleBarHeightHint" Value="32"/>
+        <Setter Property="WindowDecorationsTheme" Value="{StaticResource AppEmptyWindowDecorationsTheme}"/>
+    </Style>
+
+    <!-- 标准子窗口与弹窗：统一 32px 与背景完全同色的极简顶栏（左标题 + 整条可拖动 + 右上角 — □ ×） -->
+    <Style Selector="Window:not(.frameless-overlay):not(.sidebar-chrome)">
+        <Setter Property="Template">
+            <ControlTemplate TargetType="Window">
+                <Panel Background="{TemplateBinding Background}">
+                    <VisualLayerManager Name="PART_VisualLayerManager">
+                        <Grid Margin="{TemplateBinding OffScreenMargin}" RowDefinitions="32,*">
+                            <Grid Grid.Row="0" Height="32" ColumnDefinitions="*,Auto" Background="Transparent">
+                                <Border Grid.Column="0"
+                                        Background="Transparent"
+                                        chrome:WindowDecorationProperties.ElementRole="TitleBar">
+                                    <TextBlock Text="{TemplateBinding Title}"
+                                               FontSize="12"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource AppFgBrush}"
+                                               Opacity="0.88"
+                                               VerticalAlignment="Center"
+                                               Margin="14,0,8,0"
+                                               TextTrimming="CharacterEllipsis"
+                                               IsHitTestVisible="False"/>
+                                </Border>
+                                <controls:WindowCaptionButtons Grid.Column="1" Height="32"/>
+                            </Grid>
+                            <ContentPresenter Grid.Row="1"
+                                              Name="PART_ContentPresenter"
+                                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                                              Content="{TemplateBinding Content}"
+                                              Margin="{TemplateBinding Padding}"
+                                              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                        </Grid>
+                    </VisualLayerManager>
+                </Panel>
+            </ControlTemplate>
+        </Setter>
+    </Style>
+
+    <!-- 侧边栏贯通式大窗口（样式 B：设置中心等）：左侧栏直达最顶部，右上角极简悬浮 — □ × -->
+    <Style Selector="Window.sidebar-chrome:not(.main-rounded-chrome)">
+        <Setter Property="ExtendClientAreaTitleBarHeightHint" Value="30"/>
+        <Setter Property="Template">
+            <ControlTemplate TargetType="Window">
+                <Panel Background="{TemplateBinding Background}">
+                    <VisualLayerManager Name="PART_VisualLayerManager">
+                        <Panel Margin="{TemplateBinding OffScreenMargin}">
+                            <ContentPresenter Name="PART_ContentPresenter"
+                                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                                              Content="{TemplateBinding Content}"
+                                              Margin="{TemplateBinding Padding}"
+                                              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                            <controls:WindowCaptionButtons HorizontalAlignment="Right"
+                                                           VerticalAlignment="Top"
+                                                           Height="30"/>
+                        </Panel>
+                    </VisualLayerManager>
+                </Panel>
+            </ControlTemplate>
+        </Setter>
+    </Style>
+
+    <!-- 主窗口小圆角一体化外壳：
+         - Windows 11 (Build >= 22000)：保留 ExtendClientArea + 原生 DWMWA_WINDOW_CORNER_PREFERENCE 圆角与系统阴影；
+         - Windows 10 (Build < 22000)：由 WindowRoundedCornersHelper 自动切换为 WindowDecorations=None + .win10-frameless-rounded，
+           彻底去除 Win10 原生 1px 直角边框与直角阴影，由抗锯齿 8px 圆角外壳与柔和圆角阴影承载，最大化自动恢复直角满屏。 -->
+    <Style Selector="Window.main-rounded-chrome">
+        <Setter Property="ExtendClientAreaTitleBarHeightHint" Value="30"/>
+        <Setter Property="TransparencyLevelHint" Value="Transparent"/>
+        <Setter Property="TransparencyBackgroundFallback" Value="#19191C"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="controls:WindowRoundedCornersHelper.EnableRoundedCorners" Value="True"/>
+        <Setter Property="Template">
+            <ControlTemplate TargetType="Window">
+                <Panel x:Name="PART_OuterHost" Background="Transparent">
+                    <Border x:Name="PART_WindowShadow"
+                            Margin="{TemplateBinding OffScreenMargin}"
+                            CornerRadius="8">
+                        <Border x:Name="PART_WindowFrame"
+                                Background="{DynamicResource MainWindowOpaqueBackingBrush}"
+                                CornerRadius="8"
+                                BorderThickness="1"
+                                BorderBrush="{DynamicResource WorkspaceLineBrush}"
+                                ClipToBounds="True">
+                            <VisualLayerManager Name="PART_VisualLayerManager">
+                                <Panel>
+                                    <ContentPresenter Name="PART_ContentPresenter"
+                                                      ContentTemplate="{TemplateBinding ContentTemplate}"
+                                                      Content="{TemplateBinding Content}"
+                                                      Margin="{TemplateBinding Padding}"
+                                                      HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                      VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                                    <controls:WindowCaptionButtons HorizontalAlignment="Right"
+                                                                   VerticalAlignment="Top"
+                                                                   Height="30"/>
+                                </Panel>
+                            </VisualLayerManager>
+                        </Border>
+                    </Border>
+                </Panel>
+            </ControlTemplate>
+        </Setter>
+    </Style>
+    <Style Selector="Window.main-rounded-chrome.win10-frameless-rounded">
+        <Setter Property="WindowDecorations" Value="None"/>
+        <Setter Property="ExtendClientAreaToDecorationsHint" Value="False"/>
+    </Style>
+    <Style Selector="Window.main-rounded-chrome.win10-frameless-rounded[WindowState=Normal] /template/ Border#PART_WindowShadow">
+        <Setter Property="Margin" Value="8"/>
+        <Setter Property="BoxShadow" Value="0 2 7 0 #42000000"/>
+    </Style>
+    <Style Selector="Window.main-rounded-chrome[WindowState=Maximized] /template/ Border#PART_WindowShadow">
+        <Setter Property="Margin" Value="0"/>
+        <Setter Property="CornerRadius" Value="0"/>
+        <Setter Property="BoxShadow" Value="0 0 0 0 Transparent"/>
+    </Style>
+    <Style Selector="Window.main-rounded-chrome[WindowState=Maximized] /template/ Border#PART_WindowFrame">
+        <Setter Property="CornerRadius" Value="0"/>
+        <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+</Styles>

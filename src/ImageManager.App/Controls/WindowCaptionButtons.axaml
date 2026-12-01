@@ -1,0 +1,100 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:chrome="using:Avalonia.Controls.Chrome"
+             x:Class="ImageManager.App.Controls.WindowCaptionButtons">
+    <UserControl.Styles>
+        <Style Selector="Button.window-caption-btn">
+            <Setter Property="Width" Value="46"/>
+            <Setter Property="VerticalAlignment" Value="Stretch"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Margin" Value="0"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="CornerRadius" Value="0"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource AppFgBrush}"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Focusable" Value="False"/>
+        </Style>
+        <Style Selector="Button.window-caption-btn:pointerover">
+            <Setter Property="Background" Value="{DynamicResource HoverBgBrush}"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource AppFgBrush}"/>
+        </Style>
+        <Style Selector="Button.window-caption-btn:pressed">
+            <Setter Property="Background" Value="{DynamicResource SelectedBgBrush}"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource AppFgBrush}"/>
+        </Style>
+        <Style Selector="Button.window-caption-btn:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{Binding $parent[Button].Background}"/>
+            <Setter Property="Foreground" Value="{Binding $parent[Button].Foreground}"/>
+        </Style>
+        <Style Selector="Button.window-caption-btn:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{Binding $parent[Button].Background}"/>
+            <Setter Property="Foreground" Value="{Binding $parent[Button].Foreground}"/>
+        </Style>
+        <Style Selector="Button.window-caption-close:pointerover">
+            <Setter Property="Background" Value="#FFC42B1C"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="Foreground" Value="#FFFFFFFF"/>
+        </Style>
+        <Style Selector="Button.window-caption-close:pressed">
+            <Setter Property="Background" Value="#FFB22419"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="Foreground" Value="#FFFFFFFF"/>
+        </Style>
+    </UserControl.Styles>
+
+    <StackPanel Orientation="Horizontal" VerticalAlignment="Stretch" Spacing="0">
+        <Button x:Name="BtnMinimize"
+                Classes="window-caption-btn"
+                ToolTip.Tip="最小化"
+                AutomationProperties.Name="最小化"
+                chrome:WindowDecorationProperties.ElementRole="MinimizeButton"
+                Click="Minimize_Click">
+            <Path Width="10" Height="10"
+                  Stretch="None"
+                  Stroke="{Binding $parent[Button].Foreground}"
+                  StrokeThickness="1.1"
+                  Data="M0,5 H10"/>
+        </Button>
+
+        <Button x:Name="BtnMaximize"
+                Classes="window-caption-btn"
+                ToolTip.Tip="最大化"
+                AutomationProperties.Name="最大化"
+                chrome:WindowDecorationProperties.ElementRole="MaximizeButton"
+                Click="Maximize_Click">
+            <Panel Width="10" Height="10">
+                <Path x:Name="MaximizeGlyph"
+                      Width="10" Height="10"
+                      Stretch="None"
+                      Stroke="{Binding $parent[Button].Foreground}"
+                      StrokeThickness="1.1"
+                      Data="M0.5,0.5 H9.5 V9.5 H0.5 Z"/>
+                <Path x:Name="RestoreGlyph"
+                      IsVisible="False"
+                      Width="10" Height="10"
+                      Stretch="None"
+                      Stroke="{Binding $parent[Button].Foreground}"
+                      StrokeThickness="1.1"
+                      Data="M2.5,0.5 H9.5 V7.5 M0.5,2.5 H7.5 V9.5 H0.5 Z"/>
+            </Panel>
+        </Button>
+
+        <Button x:Name="BtnClose"
+                Classes="window-caption-btn window-caption-close"
+                ToolTip.Tip="关闭"
+                AutomationProperties.Name="关闭"
+                chrome:WindowDecorationProperties.ElementRole="CloseButton"
+                Click="Close_Click">
+            <Path Width="10" Height="10"
+                  Stretch="None"
+                  Stroke="{Binding $parent[Button].Foreground}"
+                  StrokeThickness="1.15"
+                  Data="M1,1 L9,9 M9,1 L1,9"/>
+        </Button>
+    </StackPanel>
+</UserControl>

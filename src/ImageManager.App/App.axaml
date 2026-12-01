@@ -14,6 +14,7 @@
             <Setter Property="Background" Value="{DynamicResource AppBgBrush}"/>
             <Setter Property="Foreground" Value="{DynamicResource AppFgBrush}"/>
         </Style>
+        <StyleInclude Source="avares://ImageManager.App/Views/WindowChromeStyles.axaml"/>
         <Style Selector="Button">
             <Setter Property="Background" Value="{DynamicResource CtrlBgBrush}"/>
             <Setter Property="Foreground" Value="{DynamicResource CtrlFgBrush}"/>
@@ -50,7 +51,7 @@
         </Style>
         <Style Selector="Button.accent">
             <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
-            <Setter Property="Foreground" Value="#FFFFFFFF"/>
+            <Setter Property="Foreground" Value="{DynamicResource AccentFgBrush}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
         </Style>

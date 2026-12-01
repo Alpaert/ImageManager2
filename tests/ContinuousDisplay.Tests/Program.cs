@@ -141,7 +141,7 @@ var vm = new MainWindowViewModel(
     dispatcher,
     new SearchWorkspaceViewModel(tagSearchEngine, messenger, dispatcher),
     new FolderSidebarViewModel(null!, repo, cache, dispatcher),
-    new BackgroundTaskCenterViewModel(null!, messenger, dispatcher));
+    new BackgroundTaskCenterViewModel(messenger, dispatcher));
 vm.WaterfallMode = "Horizontal";
 typeof(MainWindowViewModel).GetField("_displayFilteredFiles", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(vm, paths.ToList());
 Console.WriteLine("CHECK create main window");

@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using Dapper;
 using ImageManager.Common.Helpers;
+using ImageManager.Core.Catalog.Duplicates;
 using ImageManager.Core.Search;
 using ImageManager.Infrastructure.Data;
 using ImageManager.Infrastructure.Services;
@@ -142,6 +143,41 @@ internal sealed class PerceptualSidecarStore : IDisposable
             }
 
             return new LightweightSidecarStats("perceptual", header.ActiveCount, bytes, _dirPath);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    internal async Task<SidecarClusterScanOutput> FindNearDuplicatesAsync(
+        DuplicateScopeFilter scopeFilter,
+        IReadOnlySet<long>? skipImageIds,
+        DuplicateSensitivityPreset sensitivity,
+        IReadOnlySet<(long, long)> ignoredPairs,
+        CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var header = ReadHeaderLocked();
+            if (header is null || header.ActiveCount <= 0)
+                return new SidecarClusterScanOutput([], 0, 0);
+
+            var recordsPath = Path.Combine(_dirPath, RecordsFileName);
+            var histPath = Path.Combine(_dirPath, HistogramsFileName);
+            var activeCount = header.ActiveCount;
+
+            return await Task.Run(() => PerceptualDuplicateClusterer.FindNearDuplicates(
+                recordsPath,
+                histPath,
+                activeCount,
+                in scopeFilter,
+                skipImageIds,
+                sensitivity,
+                ignoredPairs,
+                ct), ct).ConfigureAwait(false);
         }
         finally
         {
@@ -512,7 +548,7 @@ internal sealed class PerceptualSidecarStore : IDisposable
     }
 
     [StructLayout(LayoutKind.Sequential, Pack = 1)]
-    private readonly struct PerceptualRecord(
+    internal readonly struct PerceptualRecord(
         long imageMetaId,
         long fileSize,
         long lastWriteTicks,

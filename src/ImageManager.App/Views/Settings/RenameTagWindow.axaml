@@ -1,7 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="ImageManager.App.Views.Settings.RenameTagWindow"
-        Title="重命名 Tag" Width="320" Height="140"
+        Title="重命名 Tag" Width="320" Height="178"
         CanResize="False">
 
     <Grid RowDefinitions="Auto,*,Auto" Margin="16">

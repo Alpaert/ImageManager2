@@ -262,7 +262,7 @@ public sealed class FolderNavigationHistoryTests
                     Context.CacheService,
                     Context.Dispatcher,
                     virtualFolderRepository: repository),
-                new BackgroundTaskCenterViewModel(Context.DuplicateService, Context.Messenger, Context.Dispatcher),
+                new BackgroundTaskCenterViewModel(Context.Messenger, Context.Dispatcher),
                 tagRepo: Context.TagRepo,
                 aiWorkspace: new AiWorkspaceDialogFactory(
                     Context.ArtistStore,

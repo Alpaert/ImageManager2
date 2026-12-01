@@ -231,7 +231,7 @@ public sealed class FolderCardViewportLoadingTests : IDisposable
                     ThumbCache,
                     dispatcher,
                     folderTreeCacheService: TreeCache),
-                new BackgroundTaskCenterViewModel(new FakeDuplicateService(), messenger, dispatcher),
+                new BackgroundTaskCenterViewModel(messenger, dispatcher),
                 tagRepo: tagRepo,
                 aiWorkspace: new AiWorkspaceDialogFactory(
                     new FakeArtistEmbeddingStore(),

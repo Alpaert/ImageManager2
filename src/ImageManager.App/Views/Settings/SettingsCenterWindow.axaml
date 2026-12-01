@@ -1,5 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:chrome="using:Avalonia.Controls.Chrome"
+        xmlns:controls="using:ImageManager.App.Controls"
         xmlns:vm="using:ImageManager.App.ViewModels"
         xmlns:conv="using:ImageManager.App.Converters"
         x:Class="ImageManager.App.Views.Settings.SettingsCenterWindow"
@@ -7,6 +9,7 @@
         Title="设置中心"
         Width="900" Height="660"
         MinWidth="780" MinHeight="560"
+        Classes="sidebar-chrome"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource AppBgBrush}">
 
@@ -84,6 +87,51 @@
             <Setter Property="Foreground" Value="{DynamicResource MutedFgBrush}"/>
             <Setter Property="TextWrapping" Value="Wrap"/>
         </Style>
+        <Style Selector="Button.swatch-dot">
+            <Setter Property="Width" Value="28"/>
+            <Setter Property="Height" Value="28"/>
+            <Setter Property="Padding" Value="2"/>
+            <Setter Property="CornerRadius" Value="14"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="2"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="Button.swatch-dot:pointerover">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource SecondaryFgBrush}"/>
+        </Style>
+        <Style Selector="Button.swatch-dot.selected">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AppFgBrush}"/>
+        </Style>
+        <Style Selector="Button.swatch-dot.selected:pointerover">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AppFgBrush}"/>
+        </Style>
+        <Style Selector="Button.tone-pill">
+            <Setter Property="Padding" Value="12,5"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Background" Value="{DynamicResource CtrlBgBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource CtrlBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Foreground" Value="{DynamicResource AppFgBrush}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style Selector="Button.tone-pill.active">
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource AccentFgBrush}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style Selector="Button.tone-pill.active:pointerover">
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource AccentFgBrush}"/>
+        </Style>
     </Window.Styles>
 
     <Grid ColumnDefinitions="205,*">
@@ -92,12 +140,15 @@
                 Background="{DynamicResource SidebarBgBrush}"
                 BorderBrush="{DynamicResource CtrlBorderBrush}"
                 BorderThickness="0,0,1,0"
-                Padding="12,16">
+                Padding="12,18,12,16">
             <DockPanel LastChildFill="True">
-                <StackPanel DockPanel.Dock="Top" Margin="6,0,6,14" Spacing="2">
-                    <TextBlock Text="设置" FontSize="17" FontWeight="SemiBold"/>
-                    <TextBlock Text="按功能分类管理偏好" Classes="field-hint"/>
-                </StackPanel>
+                <Border DockPanel.Dock="Top" Margin="0,0,0,14" Padding="6,0" Background="Transparent"
+                        chrome:WindowDecorationProperties.ElementRole="TitleBar">
+                    <StackPanel Spacing="2" IsHitTestVisible="False">
+                        <TextBlock Text="设置" FontSize="17" FontWeight="SemiBold"/>
+                        <TextBlock Text="按功能分类管理偏好" Classes="field-hint"/>
+                    </StackPanel>
+                </Border>
 
                 <ItemsControl ItemsSource="{Binding Sections}">
                     <ItemsControl.ItemsPanel>
@@ -113,7 +164,7 @@
                                     Tag="{Binding Section}">
                                 <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
                                     <Border Width="3" Height="15" CornerRadius="1.5"
-                                            Background="{DynamicResource SettingsNavIndicator}"
+                                            Background="{DynamicResource AccentBrush}"
                                             Opacity="{Binding IndicatorOpacity}"
                                             VerticalAlignment="Center"/>
                                     <TextBlock Text="{Binding Glyph}" FontFamily="Segoe MDL2 Assets"
@@ -130,9 +181,14 @@
         </Border>
 
         <!-- Right content area -->
-        <Grid Grid.Column="1" RowDefinitions="Auto,*,Auto">
+        <Grid Grid.Column="1" RowDefinitions="30,Auto,*,Auto">
+            <!-- 样式 B：右侧最上方 30px 纯净留白同色拖动区 -->
+            <Border Grid.Row="0" Height="30"
+                    Background="{DynamicResource AppBgBrush}"
+                    chrome:WindowDecorationProperties.ElementRole="TitleBar"/>
+
             <!-- Section header -->
-            <Border Grid.Row="0" Padding="24,16,24,12"
+            <Border Grid.Row="1" Padding="24,4,24,12"
                     Background="{DynamicResource AppBgBrush}"
                     BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="0,0,0,1">
                 <Grid ColumnDefinitions="*,Auto">
@@ -152,7 +208,7 @@
             </Border>
 
             <!-- Scrollable section pages: strictly clipped & horizontal scroll disabled so rounded borders never crop -->
-            <ScrollViewer x:Name="ContentScroller" Grid.Row="1"
+            <ScrollViewer x:Name="ContentScroller" Grid.Row="2"
                           ClipToBounds="True"
                           HorizontalScrollBarVisibility="Disabled"
                           VerticalScrollBarVisibility="Auto">
@@ -175,57 +231,153 @@
 
                         <Border Classes="settings-card">
                             <StackPanel Spacing="12">
-                                <TextBlock Text="背景壁纸" Classes="section-heading"/>
-                                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="动态壁纸与主题皮肤" Classes="section-heading"/>
+                                        <TextBlock Text="壁纸铺满主窗口并自动提取协调主题色；子窗口保持纯净底色，仅同步强调色。"
+                                                   Classes="field-hint"/>
+                                    </StackPanel>
+                                    <Border Grid.Column="1" VerticalAlignment="Center"
+                                            Padding="8,2" CornerRadius="10"
+                                            Background="{DynamicResource SettingsBadgeBg}"
+                                            BorderBrush="{DynamicResource SettingsNoticeBorder}" BorderThickness="1"
+                                            IsVisible="{Binding Wallpaper.IsAnalyzing}">
+                                        <TextBlock Text="分析取色中…" FontSize="11"
+                                                   Foreground="{DynamicResource SettingsBadgeFg}"/>
+                                    </Border>
+                                </Grid>
+
+                                <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
                                     <TextBox Text="{Binding Wallpaper.WallpaperPath}" IsReadOnly="True"
-                                             PlaceholderText="未设置壁纸"/>
-                                    <Button Grid.Column="1" Content="浏览…" Width="72" Click="BtnBrowseWallpaper_Click"/>
-                                    <Button Grid.Column="2" Content="清除壁纸" Width="82"
+                                             PlaceholderText="未设置壁纸，支持 JPG / PNG / WebP / BMP"/>
+                                    <Button Grid.Column="1" Content="浏览…" Width="70" Click="BtnBrowseWallpaper_Click"/>
+                                    <Button Grid.Column="2" Content="重置位置" Width="80"
+                                            IsEnabled="{Binding Wallpaper.HasWallpaper}"
+                                            Command="{Binding Wallpaper.ResetPositionCommand}"/>
+                                    <Button Grid.Column="3" Content="清除壁纸" Width="80"
+                                            IsEnabled="{Binding Wallpaper.HasWallpaper}"
                                             Command="{Binding Wallpaper.ClearWallpaperCommand}"/>
                                 </Grid>
 
-                                <Border Height="156" CornerRadius="6" ClipToBounds="True"
-                                        Background="{DynamicResource InputBgBrush}"
-                                        BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
-                                    <Grid>
-                                        <TextBlock Text="暂无壁纸预览" Classes="field-hint"
-                                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                        <Image Source="{Binding Wallpaper.PreviewData, Converter={StaticResource BytesToBitmap}}"
-                                               Stretch="Uniform"
-                                               Opacity="{Binding Wallpaper.Opacity}"/>
-                                    </Grid>
-                                </Border>
+                                <controls:WallpaperCropPreviewControl
+                                    x:Name="WallpaperCropPreview"
+                                    Height="196"
+                                    BorderBrush="{DynamicResource CtrlBorderBrush}"
+                                    PreviewImage="{Binding Wallpaper.PreviewBitmap}"
+                                    Zoom="{Binding Wallpaper.Zoom, Mode=TwoWay}"
+                                    OffsetXPercent="{Binding Wallpaper.OffsetXPercent, Mode=TwoWay}"
+                                    OffsetYPercent="{Binding Wallpaper.OffsetYPercent, Mode=TwoWay}"
+                                    BlurRadius="{Binding Wallpaper.BlurRadius}"
+                                    ImageFileDropped="WallpaperCropPreview_ImageFileDropped"/>
 
-                                <Grid ColumnDefinitions="*,*" ColumnSpacing="14">
-                                    <StackPanel Grid.Column="0" Spacing="4">
-                                        <TextBlock Text="拉伸方式" Classes="field-label"/>
-                                        <ComboBox SelectedIndex="{Binding Wallpaper.StretchIndex}" HorizontalAlignment="Stretch">
-                                            <ComboBoxItem>适应</ComboBoxItem>
-                                            <ComboBoxItem>填充（保持比例）</ComboBoxItem>
-                                            <ComboBoxItem>拉伸填充</ComboBoxItem>
-                                            <ComboBoxItem>原始大小</ComboBoxItem>
-                                        </ComboBox>
+                                <StackPanel Spacing="3" IsEnabled="{Binding Wallpaper.HasWallpaper}">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="图片缩放" Classes="field-label"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Wallpaper.ZoomText}" Classes="field-label"/>
+                                    </Grid>
+                                    <Slider Minimum="1.0" Maximum="2.6" Value="{Binding Wallpaper.Zoom}"
+                                            TickFrequency="0.02" IsSnapToTickEnabled="False"/>
+                                </StackPanel>
+
+                                <StackPanel Spacing="8" IsEnabled="{Binding Wallpaper.HasWallpaper}">
+                                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                                        <TextBlock Text="主题色" Classes="field-label" VerticalAlignment="Center"/>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                            <ItemsControl ItemsSource="{Binding Wallpaper.ExtractedSwatches}"
+                                                          IsVisible="{Binding Wallpaper.HasExtractedSwatches}">
+                                                <ItemsControl.ItemsPanel>
+                                                    <ItemsPanelTemplate>
+                                                        <StackPanel Orientation="Horizontal" Spacing="6"/>
+                                                    </ItemsPanelTemplate>
+                                                </ItemsControl.ItemsPanel>
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="vm:WallpaperColorSwatchItem">
+                                                        <Button Classes="swatch-dot"
+                                                                Classes.selected="{Binding IsSelected}"
+                                                                Click="BtnSwatch_Click"
+                                                                Tag="{Binding Hex}"
+                                                                ToolTip.Tip="{Binding Label}">
+                                                            <Border Width="20" Height="20" CornerRadius="10"
+                                                                    Background="{Binding SwatchBrush}"
+                                                                    BorderBrush="#33FFFFFF" BorderThickness="1"/>
+                                                        </Button>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+
+                                            <Border Width="1" Height="18"
+                                                    Background="{DynamicResource CtrlBorderBrush}"
+                                                    VerticalAlignment="Center"
+                                                    IsVisible="{Binding Wallpaper.HasExtractedSwatches}"/>
+
+                                            <ItemsControl ItemsSource="{Binding Wallpaper.ClassicSwatches}">
+                                                <ItemsControl.ItemsPanel>
+                                                    <ItemsPanelTemplate>
+                                                        <StackPanel Orientation="Horizontal" Spacing="6"/>
+                                                    </ItemsPanelTemplate>
+                                                </ItemsControl.ItemsPanel>
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="vm:WallpaperColorSwatchItem">
+                                                        <Button Classes="swatch-dot"
+                                                                Classes.selected="{Binding IsSelected}"
+                                                                Click="BtnSwatch_Click"
+                                                                Tag="{Binding Hex}"
+                                                                ToolTip.Tip="{Binding Label}">
+                                                            <Border Width="20" Height="20" CornerRadius="10"
+                                                                    Background="{Binding SwatchBrush}"
+                                                                    BorderBrush="#33FFFFFF" BorderThickness="1"/>
+                                                        </Button>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <CheckBox Content="自动跟随壁纸主题色（同时同步子窗口按钮与选中高亮色）"
+                                              IsChecked="{Binding Wallpaper.FollowAccent}"/>
+                                </StackPanel>
+
+                                <Grid ColumnDefinitions="*,*" ColumnSpacing="18"
+                                      IsEnabled="{Binding Wallpaper.HasWallpaper}">
+                                    <StackPanel Grid.Column="0" Spacing="3">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Text="壁纸可见度" Classes="field-label"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding Wallpaper.VisibilityText}" Classes="field-label"/>
+                                        </Grid>
+                                        <Slider Minimum="10" Maximum="95" Value="{Binding Wallpaper.VisibilityPercent}"
+                                                IsSnapToTickEnabled="True" TickFrequency="1"/>
                                     </StackPanel>
-                                    <StackPanel Grid.Column="1" Spacing="4">
-                                        <TextBlock Text="对齐方式" Classes="field-label"/>
-                                        <ComboBox SelectedIndex="{Binding Wallpaper.AlignmentIndex}" HorizontalAlignment="Stretch">
-                                            <ComboBoxItem>居中</ComboBoxItem>
-                                            <ComboBoxItem>左上</ComboBoxItem>
-                                            <ComboBoxItem>右上</ComboBoxItem>
-                                            <ComboBoxItem>左下</ComboBoxItem>
-                                            <ComboBoxItem>右下</ComboBoxItem>
-                                        </ComboBox>
+                                    <StackPanel Grid.Column="1" Spacing="3">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Text="模糊度" Classes="field-label"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding Wallpaper.BlurText}" Classes="field-label"/>
+                                        </Grid>
+                                        <Slider Minimum="0" Maximum="24" Value="{Binding Wallpaper.BlurRadius}"
+                                                IsSnapToTickEnabled="True" TickFrequency="1"/>
                                     </StackPanel>
                                 </Grid>
 
-                                <StackPanel Spacing="4">
-                                    <TextBlock Classes="field-label">
-                                        <Run Text="壁纸不透明度："/>
-                                        <Run Text="{Binding Wallpaper.OpacityText}"/>
-                                    </TextBlock>
-                                    <Slider Minimum="0.05" Maximum="1" Value="{Binding Wallpaper.Opacity}"
-                                            IsSnapToTickEnabled="True" TickFrequency="0.05"/>
-                                </StackPanel>
+                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12"
+                                      IsEnabled="{Binding Wallpaper.HasWallpaper}">
+                                    <TextBlock Text="文字与蒙版基调" Classes="field-label" VerticalAlignment="Center"/>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                                        <Button Content="自动匹配" Classes="tone-pill"
+                                                Classes.active="{Binding Wallpaper.IsAutoTone}"
+                                                Command="{Binding Wallpaper.SelectToneModeCommand}" CommandParameter="0"/>
+                                        <Button Content="深色透叠" Classes="tone-pill"
+                                                Classes.active="{Binding Wallpaper.IsDarkTone}"
+                                                Command="{Binding Wallpaper.SelectToneModeCommand}" CommandParameter="1"/>
+                                        <Button Content="浅色透叠" Classes="tone-pill"
+                                                Classes.active="{Binding Wallpaper.IsLightTone}"
+                                                Command="{Binding Wallpaper.SelectToneModeCommand}" CommandParameter="2"/>
+                                    </StackPanel>
+                                </Grid>
+
+                                <Border Padding="10,7" CornerRadius="6"
+                                        Background="{DynamicResource SettingsNoticeBg}"
+                                        BorderBrush="{DynamicResource SettingsNoticeBorder}" BorderThickness="1">
+                                    <TextBlock Text="{Binding Wallpaper.AnalysisSummaryText}" Classes="field-hint"/>
+                                </Border>
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -733,7 +885,7 @@
             </ScrollViewer>
 
             <!-- Footer action bar -->
-            <Border Grid.Row="2" ZIndex="1" Padding="24,12"
+            <Border Grid.Row="3" ZIndex="1" Padding="24,12"
                     Background="{DynamicResource SurfaceBrush}"
                     BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="0,1,0,0">
                 <Grid ColumnDefinitions="*,Auto">

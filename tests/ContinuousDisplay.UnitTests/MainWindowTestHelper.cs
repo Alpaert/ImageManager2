@@ -609,18 +609,19 @@ public sealed class FakeCharacterEmbeddingStore : ICharacterEmbeddingStore
     public void LoadVersioned(string storeDir) { }
 }
 
-public sealed class FakeDuplicateService : IDuplicateService
+public sealed class FakeCharacterMatchingService : ICharacterMatchingService
 {
-    public (int exactCount, int fuzzyCount) ResultToReturn { get; set; } = (0, 0);
-    public Func<IEnumerable<string>, string, CancellationToken, Task<(int exactCount, int fuzzyCount)>>? OnDetect { get; set; }
+    public Func<CharacterMatchRequest, IProgress<CharacterMatchProgress>?, CancellationToken, Task<CharacterMatchResult>>? OnMatch { get; set; }
 
-    public async Task<(int exactCount, int fuzzyCount)> DetectAndMoveDuplicatesAsync(
-        IEnumerable<string> filePaths, string targetDir, CancellationToken ct = default)
+    public async Task<CharacterMatchResult> MatchCharactersAsync(
+        CharacterMatchRequest request,
+        IProgress<CharacterMatchProgress>? progress = null,
+        CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        if (OnDetect != null)
-            return await OnDetect(filePaths, targetDir, ct);
-        return ResultToReturn;
+        if (OnMatch != null)
+            return await OnMatch(request, progress, ct);
+        return new CharacterMatchResult(0, 0, 0, 0, 0, true, false, null);
     }
 }
 
@@ -749,7 +750,7 @@ public sealed class MainWindowTestContext : IDisposable
     public FakeArtistEmbeddingStore ArtistStore { get; }
     public FakeChineseTagLibrary ChineseLib { get; }
     public FakeCharacterEmbeddingStore CharacterStore { get; }
-    public FakeDuplicateService DuplicateService { get; }
+    public FakeCharacterMatchingService CharacterMatchingService { get; }
     public FakeMediaMoveService MediaMoveService { get; }
     public ThumbnailCacheService CacheService { get; }
     public PageManager PageManager { get; }
@@ -786,7 +787,7 @@ public sealed class MainWindowTestContext : IDisposable
         ArtistStore = new FakeArtistEmbeddingStore();
         ChineseLib = new FakeChineseTagLibrary();
         CharacterStore = new FakeCharacterEmbeddingStore();
-        DuplicateService = new FakeDuplicateService();
+        CharacterMatchingService = new FakeCharacterMatchingService();
         MediaMoveService = mediaMoveService ?? new FakeMediaMoveService();
 
         var repoInstance = DispatchProxy.Create<IImageMetaRepository, TestMetaProxy>();
@@ -822,7 +823,7 @@ public sealed class MainWindowTestContext : IDisposable
             Dispatcher,
             new SearchWorkspaceViewModel(TagSearchEngine, Messenger, Dispatcher, SimilarService, RegionService),
             new FolderSidebarViewModel(FolderRepo, MetaRepo, CacheService, Dispatcher),
-            new BackgroundTaskCenterViewModel(DuplicateService, Messenger, Dispatcher),
+            new BackgroundTaskCenterViewModel(Messenger, Dispatcher, characterMatchingService: CharacterMatchingService),
             tagRepo: TagRepo,
             mediaMoveService: MediaMoveService,
             aiWorkspace: new AiWorkspaceDialogFactory(

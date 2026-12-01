@@ -3,12 +3,14 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using ImageManager.App.Models;
+using ImageManager.App.Services;
 using ImageManager.App.ViewModels;
 using ImageManager.Common.Helpers;
 using ImageManager.Core.Models;
+using ImageManager.Core.Services;
 
 namespace ImageManager.App.Views.Settings;
 
@@ -19,6 +21,7 @@ internal sealed class SettingsDialogCoordinator
 {
     private readonly Window _owner;
     private readonly Func<MainWindowViewModel> _getVm;
+    private CancellationTokenSource? _wallpaperApplyCts;
 
     public SettingsDialogCoordinator(Window owner, Func<MainWindowViewModel> getVm)
     {
@@ -74,25 +77,29 @@ internal sealed class SettingsDialogCoordinator
 
     public async Task SelectAndDetectDuplicatesAsync()
     {
-        AppLogger.Info("Menu.Tool.DetectDuplicates.Open");
-        var folders = await _owner.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
-        {
-            Title = "选择重复图片存放的目标文件夹",
-            AllowMultiple = false
-        });
-        if (folders.Count == 0) return;
+        AppLogger.Info("Menu.Tool.DuplicateWorkbench.Open");
+        var vm = _getVm();
+        var dupVm = vm.AiWorkspace.CreateDuplicateReviewViewModel(
+            vm.AppSettings,
+            vm.SaveSettingsAsync,
+            vm.CurrentLocation,
+            vm.SelectedFolderNode?.DisplayName,
+            async disposalResult =>
+            {
+                vm.InvalidatePageCache();
+                if (disposalResult.KeptPathsWithMergedMetadata.Count > 0 || disposalResult.DisposedCount > 0)
+                    await vm.RefreshTagsAfterExternalWriteAsync(disposalResult.KeptPathsWithMergedMetadata, refreshCounts: true);
 
-        var target = folders[0].Path.LocalPath;
-        AppLogger.Info($"Menu.Tool.DetectDuplicates.Target path={target}");
-        try
-        {
-            await _getVm().DetectDuplicatesCommand.ExecuteAsync(target);
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Error($"Menu.Tool.DetectDuplicates.Error type={ex.GetType().FullName} message={ex.Message}");
-            throw;
-        }
+                if (vm.IsVirtualLocation)
+                    await vm.RefreshFolderTreeAsync();
+                else if (!string.IsNullOrWhiteSpace(vm.CurrentFolder))
+                    await vm.LoadFolderAsync(vm.CurrentFolder, preserveCoverSelection: true);
+
+                vm.StatusText = $"查重清理完成：已处置 {disposalResult.DisposedCount} 张副本";
+            });
+
+        var window = new DuplicateReviewWindow { DataContext = dupVm };
+        await window.ShowDialog(_owner);
     }
 
     public async Task ShowMainSizeSettingsAsync(Window? owner = null)
@@ -141,49 +148,157 @@ internal sealed class SettingsDialogCoordinator
 
     public void ApplyWallpaper()
     {
-        var vm = _getVm();
-        var path = vm.AppSettings.WallpaperPath;
-        if (!string.IsNullOrEmpty(path) && File.Exists(path))
+        // 从 UI 线程启动，确保 _getVm() 与后续控件更新都在主线程上下文执行
+        _ = RunApplyWallpaperOnUiAsync();
+    }
+
+    private async Task RunApplyWallpaperOnUiAsync()
+    {
+        try
         {
-            try
-            {
-                if (_owner.Background is ImageBrush { Source: IDisposable oldBitmap })
-                    oldBitmap.Dispose();
-                var brush = new ImageBrush(new Bitmap(path))
-                {
-                    Opacity = vm.AppSettings.WallpaperOpacity,
-                    Stretch = vm.AppSettings.WallpaperStretch switch
-                    {
-                        "None" => Stretch.None,
-                        "Fill" => Stretch.Fill,
-                        "UniformToFill" => Stretch.UniformToFill,
-                        _ => Stretch.Uniform
-                    },
-                    AlignmentX = vm.AppSettings.WallpaperAlignment switch
-                    {
-                        "TopLeft" or "BottomLeft" => AlignmentX.Left,
-                        "TopRight" or "BottomRight" => AlignmentX.Right,
-                        _ => AlignmentX.Center
-                    },
-                    AlignmentY = vm.AppSettings.WallpaperAlignment switch
-                    {
-                        "TopLeft" or "TopRight" => AlignmentY.Top,
-                        "BottomLeft" or "BottomRight" => AlignmentY.Bottom,
-                        _ => AlignmentY.Center
-                    }
-                };
-                _owner.Background = brush;
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn($"应用壁纸失败: {path}, {ex.Message}");
-            }
+            await ApplyWallpaperAsync(saveSettings: false);
         }
-        else
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
         {
+            AppLogger.Error($"[WallpaperSkin] ApplyWallpaper 执行异常: {ex}");
+        }
+    }
+
+    public async Task ApplyWallpaperAsync(
+        bool saveSettings = true,
+        WallpaperAnalysisResult? cachedAnalysis = null,
+        byte[]? cachedDisplayBytes = null)
+    {
+        _wallpaperApplyCts?.Cancel();
+        _wallpaperApplyCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _wallpaperApplyCts = cts;
+        var ct = cts.Token;
+
+        var vm = _getVm();
+        var settings = vm.AppSettings;
+        var cfg = WallpaperSkinConfig.FromSettings(settings);
+        var isBaseDark = !string.Equals(settings.ThemeVariant, "Light", StringComparison.OrdinalIgnoreCase);
+
+        // 清理历史版本遗留在 Window.Background 上的旧 ImageBrush
+        if (_owner.Background is ImageBrush { Source: IDisposable legacyBitmap })
+        {
+            legacyBitmap.Dispose();
             _owner.ClearValue(TemplatedControl.BackgroundProperty);
         }
-        _ = vm.SaveSettingsAsync();
+
+        if (!cfg.HasWallpaper || !File.Exists(cfg.SourcePath))
+        {
+            ThemeSkinManager.ClearWallpaperSkin(_owner, isBaseDark);
+            if (saveSettings)
+                await vm.SaveSettingsAsync();
+            return;
+        }
+
+        try
+        {
+            var skinService = ThemeSkinManager.SkinService;
+            var needsSave = saveSettings;
+
+            WallpaperAnalysisResult? analysis = cachedAnalysis;
+            if (analysis is null && skinService is not null)
+                analysis = await skinService.AnalyzeImageAsync(cfg.SourcePath, cfg.ToneMode, ct);
+
+            if (ct.IsCancellationRequested)
+                return;
+
+            byte[]? displayBytes = null;
+            string? renderImagePath = cfg.SourcePath;
+
+            if (cfg.BlurRadius > 0.1)
+            {
+                var bakedPath = settings.WallpaperBakedPath;
+                var isLegacyJpg = !string.IsNullOrWhiteSpace(bakedPath)
+                    && bakedPath.EndsWith("wallpaper_skin_baked.jpg", StringComparison.OrdinalIgnoreCase);
+
+                if ((string.IsNullOrWhiteSpace(bakedPath) || !File.Exists(bakedPath) || isLegacyJpg) && skinService is not null)
+                {
+                    var (refW, refH) = GetMainViewportSize();
+                    bakedPath = await skinService.BakeWallpaperAsync(
+                        cfg,
+                        App.GetConfiguredCacheDirectory(),
+                        referenceViewportWidth: refW,
+                        referenceViewportHeight: refH,
+                        ct: ct) ?? string.Empty;
+                    if (ct.IsCancellationRequested)
+                        return;
+                    if (!string.IsNullOrWhiteSpace(bakedPath))
+                    {
+                        settings.WallpaperBakedPath = bakedPath;
+                        needsSave = true;
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(bakedPath) && File.Exists(bakedPath))
+                {
+                    renderImagePath = bakedPath;
+                    displayBytes = await Task.Run(() => File.ReadAllBytes(bakedPath), ct);
+                }
+            }
+            else
+            {
+                if (!string.IsNullOrWhiteSpace(settings.WallpaperBakedPath))
+                {
+                    settings.WallpaperBakedPath = string.Empty;
+                    needsSave = true;
+                }
+
+                if (cachedDisplayBytes is { Length: > 0 })
+                {
+                    displayBytes = cachedDisplayBytes;
+                }
+                else if (skinService is not null)
+                {
+                    displayBytes = await skinService.LoadDisplayImageBytesAsync(cfg.SourcePath, maxEdge: 4096, ct);
+                }
+                else
+                {
+                    displayBytes = await Task.Run(() => File.ReadAllBytes(cfg.SourcePath), ct);
+                }
+            }
+
+            if (ct.IsCancellationRequested)
+                return;
+
+            var accentHex = cfg.AccentHex ?? analysis?.PrimaryAccentHex;
+            if (string.IsNullOrWhiteSpace(settings.WallpaperAccentHex) && !string.IsNullOrWhiteSpace(accentHex))
+            {
+                settings.WallpaperAccentHex = accentHex;
+                needsSave = true;
+            }
+
+            var avgLum = analysis?.AverageLuminance ?? (isBaseDark ? 0.25 : 0.80);
+            var palette = DynamicThemePaletteGenerator.BuildPalette(
+                hasWallpaper: true,
+                isDarkThemeFallback: isBaseDark,
+                toneMode: cfg.ToneMode,
+                averageLuminance: avgLum,
+                followAccent: cfg.FollowAccent,
+                accentHex: accentHex,
+                visibility: cfg.Visibility);
+
+            ThemeSkinManager.ApplyBakedSkin(
+                _owner,
+                isBaseDark,
+                palette,
+                imagePath: renderImagePath,
+                config: cfg,
+                preloadedBytes: displayBytes);
+
+            if (needsSave)
+                await vm.SaveSettingsAsync();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[WallpaperSkin] 应用壁纸皮肤失败 ({cfg.SourcePath}): {ex.Message}");
+        }
     }
 
     public async Task ShowArchivedFoldersAsync(Window? owner = null)
@@ -281,7 +396,43 @@ internal sealed class SettingsDialogCoordinator
                     _ = vm.SaveSettingsAsync();
             });
 
-        var wallpaperVm = new WallpaperSettingViewModel(vm.AppSettings, ApplyWallpaper);
+        var wallpaperSaved = false;
+        WallpaperAnalysisResult? snapshotAnalysis = null;
+        byte[]? snapshotDisplayBytes = null;
+        WallpaperSettingViewModel? wallpaperVm = null;
+        wallpaperVm = new WallpaperSettingViewModel(
+            vm.AppSettings,
+            onApply: () =>
+            {
+                wallpaperSaved = true;
+                snapshotAnalysis = wallpaperVm?.LastAnalysis;
+                snapshotDisplayBytes = wallpaperVm?.CachedDisplayBytes;
+            },
+            skinService: ThemeSkinManager.SkinService,
+            cacheDirectory: App.GetConfiguredCacheDirectory(),
+            onLivePreview: (liveConfig, analysis, previewBytes) =>
+            {
+                var isBaseDark = !string.Equals(vm.AppSettings.ThemeVariant, "Light", StringComparison.OrdinalIgnoreCase);
+                if (!liveConfig.HasWallpaper)
+                {
+                    ThemeSkinManager.ClearWallpaperSkin(_owner, isBaseDark);
+                    return;
+                }
+
+                var avgLum = analysis?.AverageLuminance ?? (isBaseDark ? 0.25 : 0.80);
+                var accent = liveConfig.AccentHex ?? analysis?.PrimaryAccentHex;
+                var palette = DynamicThemePaletteGenerator.BuildPalette(
+                    hasWallpaper: true,
+                    isDarkThemeFallback: isBaseDark,
+                    toneMode: liveConfig.ToneMode,
+                    averageLuminance: avgLum,
+                    followAccent: liveConfig.FollowAccent,
+                    accentHex: accent,
+                    visibility: liveConfig.Visibility);
+                ThemeSkinManager.ApplyLivePreview(_owner, isBaseDark, palette, previewBytes, liveConfig);
+            },
+            onApplyAsync: () => vm.SaveSettingsAsync(),
+            getReferenceViewport: GetMainViewportSize);
 
         var thumbVm = new ThumbnailSettingViewModel(vm.AppSettings, () =>
         {
@@ -404,7 +555,45 @@ internal sealed class SettingsDialogCoordinator
             OpenArchivedFoldersAsync = owner => ShowArchivedFoldersAsync(owner)
         };
 
-        await win.ShowDialog(_owner);
+        var dialogAccepted = await win.ShowDialog<bool>(_owner);
+        var hasLivePreviewed = wallpaperVm.HasLivePreviewed;
+        if (dialogAccepted && wallpaperSaved)
+        {
+            // 延后一帧等待 Win32 ShowDialog 模态禁用态与子窗口销毁完全收尾，彻底消除重入卡死
+            Dispatcher.UIThread.Post(
+                () => _ = ApplyWallpaperSafeAsync(saveSettings: false, snapshotAnalysis, snapshotDisplayBytes),
+                DispatcherPriority.Background);
+        }
+        else if (!dialogAccepted && hasLivePreviewed)
+        {
+            Dispatcher.UIThread.Post(
+                () => _ = ApplyWallpaperSafeAsync(saveSettings: false, cachedAnalysis: null, cachedDisplayBytes: null),
+                DispatcherPriority.Background);
+        }
+    }
+
+    private async Task ApplyWallpaperSafeAsync(
+        bool saveSettings,
+        WallpaperAnalysisResult? cachedAnalysis,
+        byte[]? cachedDisplayBytes)
+    {
+        try
+        {
+            await ApplyWallpaperAsync(saveSettings, cachedAnalysis, cachedDisplayBytes);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            AppLogger.Error($"[WallpaperSkin] 关闭设置中心后应用壁纸失败: {ex}");
+        }
+    }
+
+    private (double Width, double Height) GetMainViewportSize()
+    {
+        var w = _owner.ClientSize.Width > 64 ? _owner.ClientSize.Width : _owner.Width;
+        var h = _owner.ClientSize.Height > 64 ? _owner.ClientSize.Height : _owner.Height;
+        return (w > 64 ? w : WallpaperBlurMath.DefaultReferenceViewportWidth,
+                h > 64 ? h : WallpaperBlurMath.DefaultReferenceViewportHeight);
     }
 
     private async Task ApplyAppearanceDisplayModeAsync(ImageDisplayMode displayMode)

@@ -436,13 +436,10 @@ public partial class MainWindowViewModel : ViewModelBase
             refreshTagsAfterExternalWriteAsync: files => RefreshTagsAfterExternalWriteAsync(files));
         BackgroundTasks.AttachHost(
             getAppSettings: () => AppSettings,
-            getCurrentFolder: () => CurrentFolder,
-            getAllFiles: () => _allFiles,
             getThumbnailDecodeWidth: () => _pageManager.ThumbnailDecodeWidth,
             setStatusText: text => StatusText = text,
             setBackgroundStatusText: text => BackgroundStatusText = text,
-            refreshTagsAfterWriteAsync: RefreshTagsAfterExternalWriteAsync,
-            reloadCurrentFolderAfterDuplicatesAsync: () => LoadFolderAsync(CurrentFolder, preserveCoverSelection: true));
+            refreshTagsAfterWriteAsync: RefreshTagsAfterExternalWriteAsync);
 
         SearchWorkspace.PropertyChanged += (_, e) =>
         {
@@ -663,10 +660,6 @@ public partial class MainWindowViewModel : ViewModelBase
     private void StopPreviewChangeNotifications() => _previewChanges.Stop();
 
     // ==================== Sub-Workspace Forwarders ====================
-    [RelayCommand]
-    public Task DetectDuplicatesAsync(string targetDir, CancellationToken ct = default) =>
-        BackgroundTasks.DetectDuplicatesAsync(targetDir, ct);
-
     public void CancelActiveBackgroundTasks()
     {
         SuspendRegionSearch();

@@ -39,7 +39,7 @@ var vm = new MainWindowViewModel(
     immediateDispatcher,
     new SearchWorkspaceViewModel(search, messenger, immediateDispatcher),
     new FolderSidebarViewModel(null!, repository, cache, immediateDispatcher),
-    new BackgroundTaskCenterViewModel(null!, messenger, immediateDispatcher));
+    new BackgroundTaskCenterViewModel(messenger, immediateDispatcher));
 
 var cacheFixtureDirectory = Path.Combine(Path.GetTempPath(), "ImageManager-CachedDimensions-" + Guid.NewGuid().ToString("N"));
 try
@@ -691,7 +691,7 @@ var raceVm = new MainWindowViewModel(
     raceDispatcher,
     new SearchWorkspaceViewModel(raceSearch, messenger, raceDispatcher),
     new FolderSidebarViewModel(null!, repository, cache, raceDispatcher),
-    new BackgroundTaskCenterViewModel(null!, messenger, raceDispatcher))
+    new BackgroundTaskCenterViewModel(messenger, raceDispatcher))
 {
     CurrentSortScope = ImageSortScope.AllFiles
 };
@@ -969,7 +969,7 @@ static async Task VerifyStableFilteredPagedDeletionAsync()
             d,
             new SearchWorkspaceViewModel(search, messenger, d),
             new FolderSidebarViewModel(null!, repository, cache, d),
-            new BackgroundTaskCenterViewModel(null!, messenger, d));
+            new BackgroundTaskCenterViewModel(messenger, d));
         var photos = Enumerable.Range(0, page.PageSize + 1)
             .Select(index => Path.Combine(directory, $"landscape-{index:D3}.jpg"))
             .ToArray();

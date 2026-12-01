@@ -138,6 +138,68 @@ public partial class ThumbnailCacheService : IThumbnailCacheService
         return (result.Data, result.Width, result.Height);
     }
 
+    public async Task<(byte[]? Data, int Width, int Height)> GetBestAvailableThumbnailAsync(
+        string filePath,
+        int preferredWidth,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || ct.IsCancellationRequested)
+            return (null, 0, 0);
+
+        var clampedPreferred = Math.Clamp(preferredWidth, 32, 2048);
+        var minAcceptable = clampedPreferred <= 160 ? 64 : Math.Max(160, clampedPreferred / 2);
+
+        var reused = await Task.Run(() =>
+        {
+            ct.ThrowIfCancellationRequested();
+            var version = GetPreviewVersion(filePath);
+            if (version == null)
+                return ((byte[]? Data, int Width, int Height)?)null;
+
+            if (!IsCoverMedia(filePath) &&
+                _index.TryGetValue(filePath, out var node) &&
+                node.Value.Version == version &&
+                node.Value.Data is { Length: > 0 } &&
+                node.Value.DecodeWidth >= minAcceptable)
+            {
+                PromoteToFront(node);
+                return (node.Value.Data, node.Value.Width, node.Value.Height);
+            }
+
+            var store = PreviewStore;
+            var diskHit = store.LoadBestWidth(filePath, clampedPreferred, minAcceptable, version, ValidEncodedImage);
+            if (diskHit is { } hit && hit.Entry.Data is { Length: > 0 })
+            {
+                if (!IsCoverMedia(filePath))
+                {
+                    if (!_index.TryGetValue(filePath, out var existing) ||
+                        existing.Value.Version != version ||
+                        existing.Value.DecodeWidth < hit.Width)
+                    {
+                        AddToMemory(filePath, hit.Entry.Data, hit.Width, hit.Entry.Width, hit.Entry.Height, version);
+                    }
+                }
+                return (hit.Entry.Data, hit.Entry.Width, hit.Entry.Height);
+            }
+
+            if (IsCoverMedia(filePath))
+            {
+                var cover = store.Load(filePath, "cover", version);
+                if (cover != null && ValidEncodedImage(cover) && cover.Data is { Length: > 0 })
+                    return (cover.Data, cover.Width, cover.Height);
+            }
+
+            return null;
+        }, ct).ConfigureAwait(false);
+
+        if (reused is { } hitResult)
+            return hitResult;
+
+        // 磁盘上完全没有可用缓存时，按主画廊标准宽度生成一次，后续主图库和查重台均可直接复用
+        var fallbackWidth = Math.Max(clampedPreferred, Math.Max(DecodeWidth, 384));
+        return await GetOrCreateThumbnailAsync(filePath, fallbackWidth, ct).ConfigureAwait(false);
+    }
+
     public async Task<ThumbnailCacheLoadResult> GetOrCreateThumbnailWithDiagnosticsAsync(
         string filePath,
         int decodeWidth,

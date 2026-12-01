@@ -1,4 +1,7 @@
+using ImageManager.App.Catalog.Duplicates;
 using ImageManager.App.ViewModels;
+using ImageManager.Core.Catalog;
+using ImageManager.Core.Catalog.Duplicates;
 using ImageManager.Core.Models;
 using ImageManager.Core.Search;
 using ImageManager.Core.Services;
@@ -6,7 +9,7 @@ using ImageManager.Core.Services;
 namespace ImageManager.App.Recognition;
 
 /// <summary>
-/// Owns AI, vector-index, and custom recognition-library dependencies and constructs their child ViewModels.
+/// Owns AI, vector-index, duplicate-workbench, and custom recognition-library dependencies and constructs their child ViewModels.
 /// </summary>
 public sealed class AiWorkspaceDialogFactory
 {
@@ -21,6 +24,10 @@ public sealed class AiWorkspaceDialogFactory
     private readonly IKaloscopeArtistService? _kaloscopeArtistService;
     private readonly IImageEmbeddingRepository? _imageEmbeddingRepo;
     private readonly IVectorStorageMaintenanceService? _vectorStorageMaintenance;
+    private readonly IDuplicateWorkbenchService? _duplicateWorkbenchService;
+    private readonly IDuplicateIgnoreRepository? _duplicateIgnoreRepository;
+    private readonly IFolderRepository? _folderRepository;
+    private readonly IVirtualFolderRepository? _virtualFolderRepository;
 
     public AiWorkspaceDialogFactory(
         IArtistEmbeddingStore artistStore,
@@ -37,7 +44,11 @@ public sealed class AiWorkspaceDialogFactory
         IArtistTagSuppressionRepository? artistTagSuppressionRepo = null,
         ICharacterTagSuppressionRepository? characterTagSuppressionRepo = null,
         IChineseTagLibrary? chineseLib = null,
-        IVectorStorageMaintenanceService? vectorStorageMaintenance = null)
+        IVectorStorageMaintenanceService? vectorStorageMaintenance = null,
+        IDuplicateWorkbenchService? duplicateWorkbenchService = null,
+        IDuplicateIgnoreRepository? duplicateIgnoreRepository = null,
+        IFolderRepository? folderRepository = null,
+        IVirtualFolderRepository? virtualFolderRepository = null)
     {
         _artistStore = artistStore;
         _characterStore = characterStore;
@@ -51,6 +62,10 @@ public sealed class AiWorkspaceDialogFactory
         RecognitionLibraryRepository = recognitionLibraryRepository;
         _imageEmbeddingRepo = imageEmbeddingRepository;
         _vectorStorageMaintenance = vectorStorageMaintenance;
+        _duplicateWorkbenchService = duplicateWorkbenchService;
+        _duplicateIgnoreRepository = duplicateIgnoreRepository;
+        _folderRepository = folderRepository;
+        _virtualFolderRepository = virtualFolderRepository;
         ArtistTagSuppressionRepository = artistTagSuppressionRepo;
         RecognitionTagSync = new RecognitionTagSyncService(
             characterTagSuppressionRepo,
@@ -79,6 +94,23 @@ public sealed class AiWorkspaceDialogFactory
         _vectorStorageMaintenance is not null
             ? new VectorStorageHealthViewModel(_vectorStorageMaintenance, onStorageChangedAsync)
             : null;
+
+    public DuplicateReviewViewModel CreateDuplicateReviewViewModel(
+        AppSettings appSettings,
+        Func<Task> saveSettingsAsync,
+        BrowseLocation? currentLocation,
+        string? currentLocationName,
+        Func<DuplicateDisposalResult, Task>? onLibraryMutatedAsync = null) => new(
+        _duplicateWorkbenchService ?? throw new InvalidOperationException("IDuplicateWorkbenchService is not registered."),
+        _duplicateIgnoreRepository ?? throw new InvalidOperationException("IDuplicateIgnoreRepository is not registered."),
+        _folderRepository,
+        _virtualFolderRepository,
+        _thumbCache,
+        appSettings,
+        saveSettingsAsync,
+        currentLocation,
+        currentLocationName,
+        onLibraryMutatedAsync);
 
     public void ReleaseKaloscopeSession(Action<string> setStatus)
     {

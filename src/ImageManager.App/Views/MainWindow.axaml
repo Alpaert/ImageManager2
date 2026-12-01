@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:chrome="using:Avalonia.Controls.Chrome"
         xmlns:vm="using:ImageManager.App.ViewModels"
         xmlns:appmodels="using:ImageManager.App.Models"
         xmlns:models="using:ImageManager.Core.Models"
@@ -11,7 +12,7 @@
         x:DataType="vm:MainWindowViewModel"
         Title="图片管理工具"
         Width="1200" Height="700"
-        Classes="workspace-window"
+        Classes="workspace-window sidebar-chrome main-rounded-chrome"
         Closing="Window_Closing">
 
 	<Window.Resources>
@@ -277,6 +278,16 @@
 		</Style>
 	</Window.Styles>
     <Grid x:Name="RootGrid" Focusable="True" ColumnDefinitions="210,*,0,0" RowDefinitions="Auto,Auto,*,Auto">
+        <!-- 全窗壁纸底层承载器（铺满含无边框顶栏/侧边栏/底栏，仅在启用壁纸时显示，不挡任何交互） -->
+        <Panel x:Name="WallpaperBackdropHost" Grid.ColumnSpan="4" Grid.RowSpan="4"
+               ClipToBounds="True" IsHitTestVisible="False" IsVisible="False">
+            <Canvas x:Name="WallpaperBackdropCanvas" ClipToBounds="True">
+                <Image x:Name="WallpaperBackdropImage" Stretch="Fill"
+                       RenderOptions.BitmapInterpolationMode="HighQuality"/>
+            </Canvas>
+            <Border x:Name="WallpaperBackdropScrim"/>
+        </Panel>
+
         <!-- 1x1 透明无交互 GPU 缓存清理钩子：仅在截图覆盖窗退出后触发单帧 GRContext.PurgeUnlockedResources -->
         <search:SkiaGpuCachePurger x:Name="GpuCachePurger" HorizontalAlignment="Left" VerticalAlignment="Top"/>
 
@@ -286,22 +297,26 @@
                 Background="{DynamicResource WorkspaceSidebarBrush}">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Top" Margin="12,0,12,5">
-                    <StackPanel Height="62" Orientation="Horizontal" Spacing="9" Margin="7,0,0,0">
-                        <Border Width="26" Height="26" CornerRadius="6" Margin="0,0,0,4"
-                                Background="{DynamicResource WorkspaceBrandBrush}" VerticalAlignment="Center">
-                            <TextBlock Text="&#xE91B;" FontFamily="Segoe MDL2 Assets" FontSize="14"
-                                       Foreground="White"
-                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                        <TextBlock Text="ImageManager2" FontSize="15" FontWeight="SemiBold"
-                                   Margin="0,0,0,4" VerticalAlignment="Center"/>
-                    </StackPanel>
-                    <Border Height="34" Padding="10,0" CornerRadius="5"
-                            Background="{DynamicResource WorkspaceSelectionBrush}">
+                    <Border Height="68" Padding="7,8,0,0" Background="Transparent"
+                            chrome:WindowDecorationProperties.ElementRole="TitleBar">
+                        <StackPanel Orientation="Horizontal" Spacing="9" IsHitTestVisible="False">
+                            <Border Width="26" Height="26" CornerRadius="6" Margin="0,0,0,4"
+                                    Background="{DynamicResource WorkspaceBrandBrush}" VerticalAlignment="Center">
+                                <TextBlock Text="&#xE91B;" FontFamily="Segoe MDL2 Assets" FontSize="14"
+                                           Foreground="{DynamicResource WorkspaceButtonFgBrush}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <TextBlock Text="ImageManager2" FontSize="15" FontWeight="SemiBold"
+                                       Margin="0,0,0,4" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Height="34" Padding="10,0" CornerRadius="6"
+                            Background="{DynamicResource WorkspaceNavActiveBgBrush}">
                         <StackPanel Orientation="Horizontal" Spacing="9">
                             <TextBlock Text="&#xE8B9;" FontFamily="Segoe MDL2 Assets" FontSize="14"
-                                       Foreground="{DynamicResource WorkspaceAccentBrush}" VerticalAlignment="Center"/>
-                            <TextBlock Text="文件夹浏览" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                       Foreground="{DynamicResource WorkspaceNavActiveFgBrush}" VerticalAlignment="Center"/>
+                            <TextBlock Text="文件夹浏览" FontSize="12" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource WorkspaceNavActiveFgBrush}" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Border>
                     <Grid ColumnDefinitions="*,Auto" Margin="9,21,0,0" Height="28">
@@ -378,7 +393,7 @@
                                 <MenuItem Header="标签管理" Click="MenuTagManage_Click"/>
                                 <MenuItem Header="归档文件夹" Click="MenuArchivedFolders_Click"/>
                                 <MenuItem Header="搜索索引与指纹维护" Click="MenuVectorIndexSettings_Click"/>
-                                <MenuItem Header="检测重复图片" Click="MenuDetectDuplicates_Click"/>
+                                <MenuItem Header="重复图片查重工作台…" Click="MenuDetectDuplicates_Click"/>
                             </MenuItem>
                             <MenuItem Header="帮助" Click="MenuHelp_Click"/>
                         </Menu>
@@ -480,10 +495,16 @@
             </DockPanel>
         </Border>
 
-        <Border x:Name="WorkspaceSearchBar" Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="3"
-                Padding="27,11,27,12" MinHeight="58"
-                BorderBrush="{DynamicResource WorkspaceLineBrush}" BorderThickness="0,0,0,1"
-                Background="{DynamicResource WorkspaceCanvasBrush}">
+        <Grid Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="3" RowDefinitions="30,Auto">
+            <!-- 样式 B：右侧最上方 30px 纯净留白同色拖动区（无文字、无底边分割线，右上角由 WindowCaptionButtons 承载 — □ ×） -->
+            <Border Grid.Row="0" Height="30"
+                    Background="{DynamicResource WorkspaceCanvasBrush}"
+                    chrome:WindowDecorationProperties.ElementRole="TitleBar"/>
+
+            <Border x:Name="WorkspaceSearchBar" Grid.Row="1"
+                    Padding="27,2,27,10" MinHeight="46"
+                    BorderBrush="{DynamicResource WorkspaceLineBrush}" BorderThickness="0,0,0,1"
+                    Background="{DynamicResource WorkspaceCanvasBrush}">
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="9">
                 <Grid>
                 <Grid ColumnDefinitions="Auto,*"
@@ -541,7 +562,7 @@
                     <Grid x:Name="WorkspaceSearchBodyA" Grid.Column="1" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
                         <StackPanel>
                             <Border x:Name="TagSearchBoxBorderA"
-                                    Background="{DynamicResource SurfaceBrush}"
+                                    Background="{DynamicResource WorkspaceInputBgBrush}"
                                     BorderBrush="{DynamicResource WorkspaceLineBrush}"
                                     BorderThickness="1" CornerRadius="5" Height="34" Padding="8,0,4,0">
                                 <Grid ColumnDefinitions="Auto,*">
@@ -648,18 +669,19 @@
             </Grid>
         </Border>
 
-        <!-- Keep the path and display controls above the scrolling gallery. -->
-        <Border Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="3" Padding="24,10"
-                IsVisible="{Binding IsRegionSearchActive}" Background="{DynamicResource WorkspaceCanvasBrush}">
-            <DockPanel>
-                <Button x:Name="RegionPreviewToggle" DockPanel.Dock="Right" Content="预览" Classes="workspace-quiet"
-                        Classes.workspace-preview-active="{Binding DetailsPane.IsOpen}" Click="PreviewToggle_Click"/>
-                <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                    <TextBlock Text="以图搜图" FontWeight="SemiBold" FontSize="18"/>
-                    <TextBlock Text="框选图片，发现相似内容" Classes="workspace-meta"/>
-                </StackPanel>
-            </DockPanel>
-        </Border>
+            <!-- Keep the path and display controls above the scrolling gallery. -->
+            <Border Grid.Row="1" Padding="24,2,24,10"
+                    IsVisible="{Binding IsRegionSearchActive}" Background="{DynamicResource WorkspaceCanvasBrush}">
+                <DockPanel>
+                    <Button x:Name="RegionPreviewToggle" DockPanel.Dock="Right" Content="预览" Classes="workspace-quiet"
+                            Classes.workspace-preview-active="{Binding DetailsPane.IsOpen}" Click="PreviewToggle_Click"/>
+                    <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                        <TextBlock Text="以图搜图" FontWeight="SemiBold" FontSize="18"/>
+                        <TextBlock Text="框选图片，发现相似内容" Classes="workspace-meta"/>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+        </Grid>
         <Border x:Name="RegionQueryStrip" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3"
                 IsVisible="{Binding IsRegionSearchActive}" Margin="24,0,24,10" Padding="14,10"
                 Background="{DynamicResource WorkspaceSurfaceBrush}" BorderBrush="{DynamicResource WorkspaceLineBrush}"
@@ -889,7 +911,7 @@
 
 
         <Border x:Name="WorkspaceFooter" Grid.Row="3" Grid.Column="1" Padding="27,2" MinHeight="35"
-                Background="{DynamicResource WorkspaceCanvasBrush}"
+                Background="{DynamicResource WorkspaceFooterBrush}"
                 BorderBrush="{DynamicResource WorkspaceLineBrush}" BorderThickness="0,1,0,0">
             <DockPanel LastChildFill="True">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8"

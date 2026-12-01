@@ -164,11 +164,25 @@ internal sealed class VersionedMediaStore(string root, string? fallbackRoot = nu
 
     public Entry? LoadAnyWidth(string path, int preferredWidth, string version, Func<Entry, bool> validate)
     {
+        return LoadBestWidth(path, preferredWidth, minAcceptableWidth: 1, version, validate)?.Entry;
+    }
+
+    public (Entry Entry, int Width)? LoadBestWidth(
+        string path,
+        int preferredWidth,
+        int minAcceptableWidth,
+        string version,
+        Func<Entry, bool> validate)
+    {
         var preferred = Load(path, "w" + preferredWidth, version);
-        if (preferred != null && validate(preferred)) return preferred;
+        if (preferred != null && validate(preferred))
+            return (preferred, preferredWidth);
+
         var directories = new List<string> { DirectoryFor(path) };
         if (!string.IsNullOrWhiteSpace(FallbackRoot))
             directories.Add(Path.Combine(FallbackRoot, "media_v2", Hash(Path.GetFullPath(path).ToUpperInvariant())));
+
+        var candidates = new List<(int Width, string Kind, string Directory)>();
         foreach (var directory in directories)
         {
             try
@@ -177,14 +191,31 @@ internal sealed class VersionedMediaStore(string root, string? fallbackRoot = nu
                 foreach (var file in Directory.EnumerateFiles(directory, "w*.json"))
                 {
                     var kind = Path.GetFileNameWithoutExtension(file);
-                    if (!int.TryParse(kind.AsSpan(1), out var width) || width <= 0 || width == preferredWidth) continue;
-                    var entry = LoadAt(path, kind, version, directory);
-                    if (entry != null && validate(entry)) return entry;
+                    if (!int.TryParse(kind.AsSpan(1), out var width) || width < minAcceptableWidth || width == preferredWidth)
+                        continue;
+                    candidates.Add((width, kind, directory));
                 }
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
+
+        // 优先选用 >= preferredWidth 中最接近目标的宽度（体积小、画质够），其次退而选用 < preferredWidth 中最清晰的宽度
+        candidates.Sort((a, b) =>
+        {
+            var aEnough = a.Width >= preferredWidth;
+            var bEnough = b.Width >= preferredWidth;
+            if (aEnough != bEnough) return aEnough ? -1 : 1;
+            return aEnough ? a.Width.CompareTo(b.Width) : b.Width.CompareTo(a.Width);
+        });
+
+        foreach (var (width, kind, directory) in candidates)
+        {
+            var entry = LoadAt(path, kind, version, directory);
+            if (entry != null && validate(entry))
+                return (entry, width);
+        }
+
         return null;
     }
 

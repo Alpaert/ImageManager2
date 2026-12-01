@@ -3,6 +3,7 @@
         xmlns:search="using:ImageManager.App.Search"
         x:Class="ImageManager.App.Search.ScreenCaptureOverlayWindow"
         Title="屏幕截图"
+        Classes="frameless-overlay"
         WindowDecorations="None"
         Topmost="True"
         ShowInTaskbar="False"

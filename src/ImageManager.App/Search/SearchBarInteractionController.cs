@@ -9,6 +9,7 @@ using Avalonia.LogicalTree;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using ImageManager.App.Services;
 using ImageManager.App.ViewModels;
 using ImageManager.Common.Constants;
 using ImageManager.Common.Helpers;
@@ -307,7 +308,11 @@ internal sealed class SearchBarInteractionController
         var vm = _requireVm();
         var dark = string.Equals(vm.AppSettings.ThemeVariant, "Light", StringComparison.OrdinalIgnoreCase);
         vm.AppSettings.ThemeVariant = dark ? "Dark" : "Light";
-        ImageManager.App.App.ApplyColors(dark);
+        ThemeSkinManager.RefreshAfterBaseThemeToggle(vm.AppSettings);
+        if (ThemeSkinManager.ActivePalette is { HasWallpaperSkin: true })
+            vm.StatusText = dark
+                ? "已切换基础主题为深色（主窗口透叠基调可在「设置中心 → 外观与主题」中调整）"
+                : "已切换基础主题为浅色（主窗口透叠基调可在「设置中心 → 外观与主题」中调整）";
         await vm.SaveSettingsAsync();
     }
 

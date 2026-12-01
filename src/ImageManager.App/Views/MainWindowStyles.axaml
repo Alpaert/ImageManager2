@@ -4,9 +4,12 @@
         <ResourceDictionary>
             <ResourceDictionary.ThemeDictionaries>
                 <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="MainWindowOpaqueBackingBrush" Color="#19191C"/>
                     <SolidColorBrush x:Key="WorkspaceCanvasBrush" Color="#19191C"/>
                     <SolidColorBrush x:Key="WorkspaceSidebarBrush" Color="#202024"/>
                     <SolidColorBrush x:Key="WorkspaceSurfaceBrush" Color="#27272B"/>
+                    <SolidColorBrush x:Key="WorkspaceFooterBrush" Color="#19191C"/>
+                    <SolidColorBrush x:Key="WorkspaceInputBgBrush" Color="#27272B"/>
                     <SolidColorBrush x:Key="WorkspaceLineBrush" Color="#333338"/>
                     <SolidColorBrush x:Key="WorkspaceTextBrush" Color="#E8E8ED"/>
                     <SolidColorBrush x:Key="WorkspaceAccentBrush" Color="#AAA8ED"/>
@@ -16,11 +19,17 @@
                     <SolidColorBrush x:Key="WorkspaceBrandBrush" Color="#7671C5"/>
                     <SolidColorBrush x:Key="WorkspaceButtonBrush" Color="#6761C5"/>
                     <SolidColorBrush x:Key="WorkspaceButtonHoverBrush" Color="#6B60CE"/>
+                    <SolidColorBrush x:Key="WorkspaceButtonFgBrush" Color="#FFFFFF"/>
+                    <SolidColorBrush x:Key="WorkspaceNavActiveBgBrush" Color="#30303E"/>
+                    <SolidColorBrush x:Key="WorkspaceNavActiveFgBrush" Color="#E8E8ED"/>
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="MainWindowOpaqueBackingBrush" Color="#F6F6F7"/>
                     <SolidColorBrush x:Key="WorkspaceCanvasBrush" Color="#F6F6F7"/>
                     <SolidColorBrush x:Key="WorkspaceSidebarBrush" Color="#EFEFF1"/>
                     <SolidColorBrush x:Key="WorkspaceSurfaceBrush" Color="#FFFFFF"/>
+                    <SolidColorBrush x:Key="WorkspaceFooterBrush" Color="#F6F6F7"/>
+                    <SolidColorBrush x:Key="WorkspaceInputBgBrush" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="WorkspaceLineBrush" Color="#DDDDE3"/>
                     <SolidColorBrush x:Key="WorkspaceTextBrush" Color="#292930"/>
                     <SolidColorBrush x:Key="WorkspaceAccentBrush" Color="#6560B8"/>
@@ -30,13 +39,16 @@
                     <SolidColorBrush x:Key="WorkspaceBrandBrush" Color="#7671C5"/>
                     <SolidColorBrush x:Key="WorkspaceButtonBrush" Color="#6761C5"/>
                     <SolidColorBrush x:Key="WorkspaceButtonHoverBrush" Color="#554AAD"/>
+                    <SolidColorBrush x:Key="WorkspaceButtonFgBrush" Color="#FFFFFF"/>
+                    <SolidColorBrush x:Key="WorkspaceNavActiveBgBrush" Color="#E4E3F2"/>
+                    <SolidColorBrush x:Key="WorkspaceNavActiveFgBrush" Color="#292930"/>
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
         </ResourceDictionary>
     </Styles.Resources>
 
-    <!-- A wallpaper is a local Background value; clearing it restores this style. -->
-    <Style Selector="Window.workspace-window">
+    <!-- MainWindow uses transparent host + rounded PART_WindowFrame; subwindows with workspace-window keep canvas brush. -->
+    <Style Selector="Window.workspace-window:not(.main-rounded-chrome)">
         <Setter Property="Background" Value="{DynamicResource WorkspaceCanvasBrush}"/>
     </Style>
 
@@ -115,7 +127,7 @@
     <Style Selector="Button.workspace-primary">
         <Setter Property="Background" Value="{DynamicResource WorkspaceButtonBrush}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource WorkspaceButtonBrush}"/>
-        <Setter Property="Foreground" Value="White"/>
+        <Setter Property="Foreground" Value="{DynamicResource WorkspaceButtonFgBrush}"/>
         <Setter Property="FontSize" Value="12"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
         <Setter Property="CornerRadius" Value="5"/>
@@ -127,13 +139,13 @@
     <Style Selector="Button.workspace-primary:pointerover, Button.workspace-primary:focus-visible">
         <Setter Property="Background" Value="{DynamicResource WorkspaceButtonHoverBrush}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource WorkspaceAccentBrush}"/>
-        <Setter Property="Foreground" Value="White"/>
+        <Setter Property="Foreground" Value="{DynamicResource WorkspaceButtonFgBrush}"/>
     </Style>
     <Style Selector="Button.workspace-primary:disabled">
         <Setter Property="Opacity" Value="0.55"/>
     </Style>
     <Style Selector="TextBox.toolbar-compact, ComboBox.toolbar-compact">
-        <Setter Property="Background" Value="{DynamicResource WorkspaceSurfaceBrush}"/>
+        <Setter Property="Background" Value="{DynamicResource WorkspaceInputBgBrush}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource WorkspaceLineBrush}"/>
     </Style>
     <Style Selector="TextBox.toolbar-compact:focus, ComboBox.toolbar-compact:focus-visible">

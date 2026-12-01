@@ -73,7 +73,7 @@ internal static class PersonalRatingNativeChecks
             dispatcher,
             new SearchWorkspaceViewModel(tags, messenger, dispatcher),
             new FolderSidebarViewModel(folders, repo, cache, dispatcher),
-            new BackgroundTaskCenterViewModel(null!, messenger, dispatcher),
+            new BackgroundTaskCenterViewModel(messenger, dispatcher),
             tagRepo: tagRepo);
         vm.AppSettings.ShowThumbnailPersonalRating = true;
         vm.SyncUISettingsFromAppData();

@@ -93,7 +93,7 @@ internal static class FolderCoverNativeChecks
             dispatcher,
             new SearchWorkspaceViewModel(tags, messenger, dispatcher),
             new FolderSidebarViewModel(folders, repo, cache, dispatcher, virtualFolderRepository: collections),
-            new BackgroundTaskCenterViewModel(null!, messenger, dispatcher),
+            new BackgroundTaskCenterViewModel(messenger, dispatcher),
             tagRepo: tagRepo);
         vm.SyncUISettingsFromAppData();
         var window = new TestMainWindow

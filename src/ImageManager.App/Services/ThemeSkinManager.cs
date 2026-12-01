@@ -1,0 +1,543 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Media.Immutable;
+using Avalonia.Styling;
+using Avalonia.Threading;
+using ImageManager.Common.Helpers;
+using ImageManager.Core.Models;
+using ImageManager.Core.Services;
+
+namespace ImageManager.App.Services;
+
+/// <summary>
+/// 全应用动态主题色与主窗口全窗壁纸皮肤管理器：
+/// 1) 全局 Application.Resources：子窗口保持纯净底色，仅同步壁纸提取的动态主题强调色；
+/// 2) 主窗口 MainWindow.Resources 与 WallpaperBackdropHost：
+///    使用原图（Blur=0）或全比例预模糊图（Blur&gt;0）配合 Canvas 精准定位 + HighQuality 重采样，
+///    适配任意窗口宽高与多显示器分辨率；
+/// 3) 状态差量更新：拖动缩放/偏移/模糊/可见度滑块时不重复重写全应用资源字典，杜绝卡顿。
+/// </summary>
+public static class ThemeSkinManager
+{
+    private static WeakReference<Window>? _mainWindowRef;
+    private static WeakReference<Window>? _styledMainWindowRef;
+    private static WeakReference<Application>? _styledAppRef;
+    private static WeakReference<Panel>? _attachedHostRef;
+    private static Bitmap? _ownedBackdropBitmap;
+    private static byte[]? _lastLivePreviewBytes;
+    private static DynamicThemePalette? _activePalette;
+    private static WallpaperSkinConfig? _activeBackdropConfig;
+    private static IWallpaperSkinService? _skinService;
+
+    private static string? _appliedBaseSignature;
+    private static string? _appliedMainPaletteSignature;
+    private static bool _appliedMainHasBackdrop;
+
+    public static DynamicThemePalette? ActivePalette => _activePalette;
+    public static IWallpaperSkinService? SkinService => _skinService;
+
+    public static void ConfigureSkinService(IWallpaperSkinService skinService)
+    {
+        _skinService = skinService;
+    }
+
+    public static void RegisterMainWindow(Window mainWindow)
+    {
+        _mainWindowRef = new WeakReference<Window>(mainWindow);
+    }
+
+    /// <summary>
+    /// 更新全应用基础浅/深色画刷，并在当前启用壁纸主题色时保持子窗口强调色同步（带状态差量跳过）。
+    /// </summary>
+    public static void ApplyBaseColors(bool dark, DynamicThemePalette? dynamicPalette = null)
+    {
+        var app = Application.Current;
+        if (app is null)
+            return;
+
+        if (dynamicPalette is not null)
+            _activePalette = dynamicPalette;
+
+        var palette = _activePalette;
+        var useDynamicAccent = palette is { HasWallpaperSkin: true };
+        var sig = useDynamicAccent
+            ? $"{dark}|1|{palette!.AccentHex}|{palette.AccentForegroundHex}|{palette.SelectionBgHex}|{palette.ToolbarDropBgHex}|{palette.ToolbarDropFgHex}"
+            : $"{dark}|0";
+
+        var sameApp = _styledAppRef is not null && _styledAppRef.TryGetTarget(out var prevApp) && ReferenceEquals(prevApp, app);
+        if (sameApp && string.Equals(_appliedBaseSignature, sig, StringComparison.Ordinal))
+            return;
+
+        _styledAppRef = new WeakReference<Application>(app);
+        _appliedBaseSignature = sig;
+        app.RequestedThemeVariant = dark ? ThemeVariant.Dark : ThemeVariant.Light;
+        var resources = app.Resources;
+
+        var accentBrush = useDynamicAccent
+            ? ParseBrush(palette!.AccentHex, "#FF6366F1")
+            : new ImmutableSolidColorBrush(Color.Parse("#6366F1"));
+        var accentFgBrush = useDynamicAccent
+            ? ParseBrush(palette!.AccentForegroundHex, "#FFFFFFFF")
+            : new ImmutableSolidColorBrush(Colors.White);
+        var selectedBrush = useDynamicAccent
+            ? ParseBrush(palette!.SelectionBgHex, dark ? "#FF4338CA" : "#FFC7DBFF")
+            : new ImmutableSolidColorBrush(Color.Parse(dark ? "#4338CA" : "#C7DBFF"));
+        var dropBgBrush = useDynamicAccent
+            ? ParseBrush(palette!.ToolbarDropBgHex, dark ? "#206366F1" : "#246366F1")
+            : new ImmutableSolidColorBrush(Color.Parse(dark ? "#206366F1" : "#246366F1"));
+        var dropFgBrush = useDynamicAccent
+            ? ParseBrush(palette!.ToolbarDropFgHex, dark ? "#FFAAB0FF" : "#FF4F46E5")
+            : new ImmutableSolidColorBrush(Color.Parse(dark ? "#AAB0FF" : "#4F46E5"));
+
+        if (dark)
+        {
+            resources["AppBgBrush"]       = new ImmutableSolidColorBrush(Color.Parse("#1A1A24"));
+            resources["AppFgBrush"]       = new ImmutableSolidColorBrush(Color.Parse("#E4E4E7"));
+            resources["CtrlBgBrush"]      = new ImmutableSolidColorBrush(Color.Parse("#3F3F46"));
+            resources["CtrlFgBrush"]      = new ImmutableSolidColorBrush(Color.Parse("#E4E4E7"));
+            resources["CtrlHoverBgBrush"] = new ImmutableSolidColorBrush(Color.Parse("#52525B"));
+            resources["CtrlBorderBrush"]  = new ImmutableSolidColorBrush(Color.Parse("#52525B"));
+            resources["InputBgBrush"]     = new ImmutableSolidColorBrush(Color.Parse("#1A1A24"));
+            resources["SidebarBgBrush"]   = new ImmutableSolidColorBrush(Color.Parse("#E8252530"));
+            resources["SurfaceBrush"]     = new ImmutableSolidColorBrush(Color.Parse("#252530"));
+            resources["HoverBgBrush"]     = new ImmutableSolidColorBrush(Color.Parse("#363648"));
+            resources["SecondaryFgBrush"] = new ImmutableSolidColorBrush(Color.Parse("#A1A1AA"));
+            resources["MutedFgBrush"]     = new ImmutableSolidColorBrush(Color.Parse("#71717A"));
+        }
+        else
+        {
+            resources["AppBgBrush"]       = new ImmutableSolidColorBrush(Color.Parse("#F3F3F3"));
+            resources["AppFgBrush"]       = new ImmutableSolidColorBrush(Color.Parse("#1A1A1A"));
+            resources["CtrlBgBrush"]      = new ImmutableSolidColorBrush(Color.Parse("#F9F9F9"));
+            resources["CtrlFgBrush"]      = new ImmutableSolidColorBrush(Color.Parse("#1A1A1A"));
+            resources["CtrlHoverBgBrush"] = new ImmutableSolidColorBrush(Color.Parse("#E8E8E8"));
+            resources["CtrlBorderBrush"]  = new ImmutableSolidColorBrush(Color.Parse("#D0D0D0"));
+            resources["InputBgBrush"]     = new ImmutableSolidColorBrush(Color.Parse("#FFFFFF"));
+            resources["SidebarBgBrush"]   = new ImmutableSolidColorBrush(Color.Parse("#E8E8EC"));
+            resources["SurfaceBrush"]     = new ImmutableSolidColorBrush(Color.Parse("#FFFFFF"));
+            resources["HoverBgBrush"]     = new ImmutableSolidColorBrush(Color.Parse("#E8E8EC"));
+            resources["SecondaryFgBrush"] = new ImmutableSolidColorBrush(Color.Parse("#666666"));
+            resources["MutedFgBrush"]     = new ImmutableSolidColorBrush(Color.Parse("#999999"));
+        }
+
+        resources["AccentBrush"]        = accentBrush;
+        resources["AccentFgBrush"]      = accentFgBrush;
+        resources["SelectedBgBrush"]    = selectedBrush;
+        resources["ToolbarDropBgBrush"] = dropBgBrush;
+        resources["ToolbarDropFgBrush"] = dropFgBrush;
+    }
+
+    /// <summary>
+    /// 应用已保存的壁纸皮肤到主窗口（Blur=0 使用原图直出，Blur&gt;0 使用全比例预模糊缓存），
+    /// 运行时通过 Canvas + GPU HighQuality 自适应任意窗口大小。
+    /// </summary>
+    public static void ApplyBakedSkin(
+        Window mainWindow,
+        bool isBaseDark,
+        DynamicThemePalette palette,
+        string? imagePath,
+        WallpaperSkinConfig? config = null,
+        byte[]? preloadedBytes = null)
+    {
+        RegisterMainWindow(mainWindow);
+        _activePalette = palette;
+        _lastLivePreviewBytes = null;
+
+        Bitmap? loaded = null;
+        if (palette.HasWallpaperSkin)
+        {
+            if (preloadedBytes is { Length: > 0 })
+            {
+                loaded = DecodeBitmapFromBytes(preloadedBytes, "已加载字节流");
+            }
+            else if (!string.IsNullOrWhiteSpace(imagePath) && File.Exists(imagePath))
+            {
+                try
+                {
+                    var bytes = File.ReadAllBytes(imagePath);
+                    loaded = DecodeBitmapFromBytes(bytes, imagePath);
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Warn($"[ThemeSkin] 读取壁纸文件失败 ({imagePath}): {ex.Message}");
+                }
+            }
+        }
+
+        ApplyToApplicationAndMainWindow(
+            mainWindow,
+            isBaseDark,
+            palette,
+            loaded,
+            takeOwnership: true,
+            backdropConfig: config,
+            applyGpuBlurEffect: false);
+    }
+
+    /// <summary>
+    /// 设置中心编辑过程中的 60fps 实时预览（复用高清预览字节流，不写入磁盘，支持立即取消回滚）。
+    /// </summary>
+    public static void ApplyLivePreview(
+        Window mainWindow,
+        bool isBaseDark,
+        DynamicThemePalette palette,
+        byte[]? previewImageBytes,
+        WallpaperSkinConfig? liveConfig)
+    {
+        RegisterMainWindow(mainWindow);
+        _activePalette = palette;
+
+        Bitmap? previewBmp = null;
+        if (palette.HasWallpaperSkin && previewImageBytes is { Length: > 0 })
+        {
+            if (ReferenceEquals(previewImageBytes, _lastLivePreviewBytes) && _ownedBackdropBitmap is not null)
+            {
+                previewBmp = _ownedBackdropBitmap;
+            }
+            else
+            {
+                previewBmp = DecodeBitmapFromBytes(previewImageBytes, "实时预览");
+                _lastLivePreviewBytes = previewBmp is not null ? previewImageBytes : null;
+            }
+        }
+        else
+        {
+            _lastLivePreviewBytes = null;
+        }
+
+        ApplyToApplicationAndMainWindow(
+            mainWindow,
+            isBaseDark,
+            palette,
+            previewBmp,
+            takeOwnership: true,
+            backdropConfig: liveConfig,
+            applyGpuBlurEffect: true);
+    }
+
+    /// <summary>
+    /// 清除壁纸皮肤并恢复默认纯净浅/深色主题。
+    /// </summary>
+    public static void ClearWallpaperSkin(Window? mainWindow, bool isBaseDark)
+    {
+        _lastLivePreviewBytes = null;
+        _activeBackdropConfig = null;
+        var fallbackPalette = DynamicThemePaletteGenerator.BuildPalette(
+            hasWallpaper: false,
+            isDarkThemeFallback: isBaseDark,
+            toneMode: WallpaperToneMode.Auto,
+            averageLuminance: isBaseDark ? 0.2 : 0.85,
+            followAccent: false,
+            accentHex: null,
+            visibility: 0.68);
+        _activePalette = fallbackPalette;
+
+        var target = mainWindow ?? (_mainWindowRef is not null && _mainWindowRef.TryGetTarget(out var w) ? w : null);
+        if (target is not null)
+            ApplyToApplicationAndMainWindow(target, isBaseDark, fallbackPalette, null, takeOwnership: false, backdropConfig: null, applyGpuBlurEffect: false);
+        else
+            ApplyBaseColors(isBaseDark, fallbackPalette);
+    }
+
+    /// <summary>
+    /// 当主窗口左下角 ◐ 按钮切换基础浅/深色时，同步刷新主窗与子窗口画刷。
+    /// </summary>
+    public static void RefreshAfterBaseThemeToggle(AppSettings settings)
+    {
+        var dark = !string.Equals(settings.ThemeVariant, "Light", StringComparison.OrdinalIgnoreCase);
+        var target = _mainWindowRef is not null && _mainWindowRef.TryGetTarget(out var w) ? w : null;
+        if (_activePalette is { HasWallpaperSkin: true } current)
+        {
+            ApplyBaseColors(dark, current);
+            return;
+        }
+
+        ClearWallpaperSkin(target, dark);
+    }
+
+    private static void ApplyToApplicationAndMainWindow(
+        Window mainWindow,
+        bool isBaseDark,
+        DynamicThemePalette palette,
+        Bitmap? backdropBitmap,
+        bool takeOwnership,
+        WallpaperSkinConfig? backdropConfig,
+        bool applyGpuBlurEffect)
+    {
+        // 1. 全应用资源（差量跳过，避免滑块拖动触发全树广播）
+        ApplyBaseColors(isBaseDark, palette);
+
+        var hasActiveBackdrop = palette.HasWallpaperSkin && backdropBitmap is not null;
+
+        // 2. 主窗口专属资源（仅在配色结构实质变化时才改写主窗口资源，可见度滑块只改 Scrim 不触发全树重算）
+        var mainSig = hasActiveBackdrop
+            ? string.Join('|',
+                palette.IsLightTone ? "L" : "D",
+                palette.AccentHex,
+                palette.AccentHoverHex,
+                palette.AccentForegroundHex,
+                palette.SelectionBgHex,
+                palette.WorkspaceCanvasBgHex,
+                palette.WorkspaceSidebarBgHex,
+                palette.WorkspaceSurfaceBgHex,
+                palette.WorkspaceFooterBgHex,
+                palette.WorkspaceInputBgHex,
+                palette.WorkspaceLineHex,
+                palette.WorkspaceTextHex,
+                palette.WorkspaceMutedHex,
+                palette.WorkspaceHoverBgHex)
+            : "OFF";
+
+        var sameMainWin = _styledMainWindowRef is not null
+            && _styledMainWindowRef.TryGetTarget(out var prevStyledWin)
+            && ReferenceEquals(prevStyledWin, mainWindow);
+
+        if (!sameMainWin ||
+            !string.Equals(_appliedMainPaletteSignature, mainSig, StringComparison.Ordinal) ||
+            _appliedMainHasBackdrop != hasActiveBackdrop)
+        {
+            _styledMainWindowRef = new WeakReference<Window>(mainWindow);
+            _appliedMainPaletteSignature = mainSig;
+            _appliedMainHasBackdrop = hasActiveBackdrop;
+
+            var winRes = mainWindow.Resources;
+            if (hasActiveBackdrop)
+            {
+                var targetVariant = palette.IsLightTone ? ThemeVariant.Light : ThemeVariant.Dark;
+                if (mainWindow.RequestedThemeVariant != targetVariant)
+                    mainWindow.RequestedThemeVariant = targetVariant;
+
+                winRes["MainWindowOpaqueBackingBrush"] = new ImmutableSolidColorBrush(Color.Parse(palette.IsLightTone ? "#FFF6F6F7" : "#FF19191C"));
+                winRes["WorkspaceCanvasBrush"]         = ParseBrush(palette.WorkspaceCanvasBgHex, "#6019191C");
+                winRes["WorkspaceSidebarBrush"]        = ParseBrush(palette.WorkspaceSidebarBgHex, "#9419191C");
+                winRes["WorkspaceSurfaceBrush"]        = ParseBrush(palette.WorkspaceSurfaceBgHex, "#A424242C");
+                winRes["WorkspaceFooterBrush"]         = ParseBrush(palette.WorkspaceFooterBgHex, "#BA19191C");
+                winRes["WorkspaceInputBgBrush"]        = ParseBrush(palette.WorkspaceInputBgHex, "#22FFFFFF");
+                winRes["WorkspaceLineBrush"]           = ParseBrush(palette.WorkspaceLineHex, "#22FFFFFF");
+                winRes["WorkspaceTextBrush"]           = ParseBrush(palette.WorkspaceTextHex, "#FFF3F3F7");
+                winRes["WorkspaceMutedBrush"]          = ParseBrush(palette.WorkspaceMutedHex, "#B8EBECF5");
+                winRes["WorkspaceHoverBrush"]          = ParseBrush(palette.WorkspaceHoverBgHex, "#1EFFFFFF");
+                winRes["WorkspaceAccentBrush"]         = ParseBrush(palette.AccentHex, "#FF7671C5");
+                winRes["WorkspaceSelectionBrush"]      = ParseBrush(palette.SelectionBgHex, "#487671C5");
+                winRes["WorkspaceBrandBrush"]          = ParseBrush(palette.AccentHex, "#FF7671C5");
+                winRes["WorkspaceButtonBrush"]         = ParseBrush(palette.AccentHex, "#FF7671C5");
+                winRes["WorkspaceButtonHoverBrush"]    = ParseBrush(palette.AccentHoverHex, "#FF6B60CE");
+                winRes["WorkspaceButtonFgBrush"]       = ParseBrush(palette.AccentForegroundHex, "#FFFFFFFF");
+                winRes["WorkspaceNavActiveBgBrush"]    = ParseBrush(palette.AccentHex, "#FF7671C5");
+                winRes["WorkspaceNavActiveFgBrush"]    = ParseBrush(palette.AccentForegroundHex, "#FFFFFFFF");
+
+                // 同步覆写主窗域内的 Surface / Input / Ctrl / Secondary 等键，
+                // 彻底避免“浅色基础主题 + 深色壁纸”时搜索范围按钮与文件夹卡片出现白底白字
+                winRes["AppFgBrush"]       = ParseBrush(palette.WorkspaceTextHex, "#FFF3F3F7");
+                winRes["HoverBgBrush"]     = ParseBrush(palette.WorkspaceHoverBgHex, "#1EFFFFFF");
+                winRes["SelectedBgBrush"]  = ParseBrush(palette.SelectionBgHex, "#487671C5");
+                winRes["InputBgBrush"]     = ParseBrush(palette.WorkspaceInputBgHex, palette.IsLightTone ? "#D8FFFFFF" : "#26FFFFFF");
+                winRes["SurfaceBrush"]     = new ImmutableSolidColorBrush(Color.Parse(palette.IsLightTone ? "#F4FFFFFF" : "#EE22242E"));
+                winRes["CtrlBgBrush"]      = new ImmutableSolidColorBrush(Color.Parse(palette.IsLightTone ? "#E6EEEEF4" : "#D9323442"));
+                winRes["CtrlFgBrush"]      = ParseBrush(palette.WorkspaceTextHex, "#FFF3F3F7");
+                winRes["CtrlHoverBgBrush"] = new ImmutableSolidColorBrush(Color.Parse(palette.IsLightTone ? "#F5E2E4EC" : "#E6434556"));
+                winRes["CtrlBorderBrush"]  = ParseBrush(palette.WorkspaceLineHex, palette.IsLightTone ? "#26141620" : "#2EFFFFFF");
+                winRes["SecondaryFgBrush"] = new ImmutableSolidColorBrush(Color.Parse(palette.IsLightTone ? "#FF4A4D5A" : "#FFD0D2DE"));
+                winRes["MutedFgBrush"]     = new ImmutableSolidColorBrush(Color.Parse(palette.IsLightTone ? "#FF686B78" : "#FFA8AAB8"));
+            }
+            else
+            {
+                if (mainWindow.RequestedThemeVariant != ThemeVariant.Default)
+                    mainWindow.RequestedThemeVariant = ThemeVariant.Default;
+                foreach (var key in MainWindowOverrideKeys)
+                    winRes.Remove(key);
+            }
+        }
+
+        // 3. 更新主窗口底层全窗壁纸节点与实时几何排版
+        var host = mainWindow.FindControl<Panel>("WallpaperBackdropHost");
+        var img = mainWindow.FindControl<Image>("WallpaperBackdropImage");
+        var scrim = mainWindow.FindControl<Border>("WallpaperBackdropScrim");
+
+        var previousOwned = _ownedBackdropBitmap;
+        _ownedBackdropBitmap = takeOwnership ? backdropBitmap : null;
+        _activeBackdropConfig = hasActiveBackdrop ? backdropConfig : null;
+
+        if (host is not null && img is not null && scrim is not null)
+        {
+            EnsureHostSizeListenerAttached(mainWindow, host, img);
+
+            if (hasActiveBackdrop)
+            {
+                if (!ReferenceEquals(img.Source, backdropBitmap))
+                    img.Source = backdropBitmap;
+
+                RenderOptions.SetBitmapInterpolationMode(img, BitmapInterpolationMode.HighQuality);
+                UpdateBackdropImageLayout(mainWindow, host, img, backdropBitmap!, backdropConfig);
+
+                if (applyGpuBlurEffect && backdropConfig is { BlurRadius: > 0.1 })
+                {
+                    var blurR = WallpaperBlurMath.ComputeLiveBlurEffectRadius(backdropConfig.BlurRadius);
+                    if (img.Effect is not BlurEffect existing || Math.Abs(existing.Radius - blurR) > 0.25)
+                        img.Effect = new BlurEffect { Radius = blurR };
+                }
+                else if (img.Effect is not null)
+                {
+                    img.Effect = null;
+                }
+
+                scrim.Background = ParseBrush(palette.ScrimBgHex, "#6619191C");
+                if (!host.IsVisible)
+                    host.IsVisible = true;
+            }
+            else
+            {
+                img.Source = null;
+                img.RenderTransform = null;
+                img.Effect = null;
+                scrim.Background = Brushes.Transparent;
+                if (host.IsVisible)
+                    host.IsVisible = false;
+            }
+        }
+
+        if (previousOwned is not null && !ReferenceEquals(previousOwned, backdropBitmap))
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                try { previousOwned.Dispose(); }
+                catch (Exception ex) { AppLogger.Warn($"[ThemeSkin] 释放旧壁纸位图失败: {ex.Message}"); }
+            }, DispatcherPriority.Background);
+        }
+    }
+
+    private static void EnsureHostSizeListenerAttached(Window mainWindow, Panel host, Image img)
+    {
+        if (_attachedHostRef is not null && _attachedHostRef.TryGetTarget(out var prevHost) && ReferenceEquals(prevHost, host))
+            return;
+
+        _attachedHostRef = new WeakReference<Panel>(host);
+        host.SizeChanged += (_, _) =>
+        {
+            if (!host.IsVisible || _ownedBackdropBitmap is not { } bmp)
+                return;
+            UpdateBackdropImageLayout(mainWindow, host, img, bmp, _activeBackdropConfig);
+        };
+    }
+
+    private static void UpdateBackdropImageLayout(
+        Window mainWindow,
+        Panel host,
+        Image img,
+        Bitmap bitmap,
+        WallpaperSkinConfig? config)
+    {
+        var viewW = host.Bounds.Width > 1
+            ? host.Bounds.Width
+            : (mainWindow.ClientSize.Width > 1 ? mainWindow.ClientSize.Width : Math.Max(400, mainWindow.Width));
+        var viewH = host.Bounds.Height > 1
+            ? host.Bounds.Height
+            : (mainWindow.ClientSize.Height > 1 ? mainWindow.ClientSize.Height : Math.Max(300, mainWindow.Height));
+
+        if (bitmap.PixelSize.Width <= 0 || bitmap.PixelSize.Height <= 0 || viewW <= 1 || viewH <= 1)
+            return;
+
+        var zoom = config is not null ? Math.Clamp(config.Zoom, 1.0, 2.6) : 1.0;
+        var offsetXPercent = config?.OffsetXPercent ?? 0.0;
+        var offsetYPercent = config?.OffsetYPercent ?? 0.0;
+
+        var srcRatio = (double)bitmap.PixelSize.Width / bitmap.PixelSize.Height;
+        var dstRatio = viewW / viewH;
+        double baseW, baseH;
+        if (srcRatio > dstRatio)
+        {
+            baseH = viewH;
+            baseW = viewH * srcRatio;
+        }
+        else
+        {
+            baseW = viewW;
+            baseH = viewW / srcRatio;
+        }
+
+        var drawW = baseW * zoom;
+        var drawH = baseH * zoom;
+        var maxTx = Math.Max(0, (drawW - viewW) * 0.5);
+        var maxTy = Math.Max(0, (drawH - viewH) * 0.5);
+        var tx = Math.Clamp(offsetXPercent / 100.0 * viewW, -maxTx, maxTx);
+        var ty = Math.Clamp(offsetYPercent / 100.0 * viewH, -maxTy, maxTy);
+        var left = (viewW - drawW) * 0.5 + tx;
+        var top = (viewH - drawH) * 0.5 + ty;
+
+        if (img.Parent is Canvas)
+        {
+            img.Width = drawW;
+            img.Height = drawH;
+            Canvas.SetLeft(img, left);
+            Canvas.SetTop(img, top);
+            img.RenderTransform = null;
+        }
+        else
+        {
+            img.RenderTransformOrigin = new RelativePoint(0.5, 0.5, RelativeUnit.Relative);
+            img.RenderTransform = new TransformGroup
+            {
+                Children =
+                {
+                    new ScaleTransform(zoom, zoom),
+                    new TranslateTransform(tx, ty)
+                }
+            };
+        }
+    }
+
+    private static Bitmap? DecodeBitmapFromBytes(byte[] bytes, string sourceLabel)
+    {
+        try
+        {
+            using var ms = new MemoryStream(bytes, writable: false);
+            return new Bitmap(ms);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ThemeSkin] 解码壁纸位图失败 ({sourceLabel}): {ex.Message}");
+            return null;
+        }
+    }
+
+    private static readonly string[] MainWindowOverrideKeys =
+    [
+        "MainWindowOpaqueBackingBrush",
+        "WorkspaceCanvasBrush",
+        "WorkspaceSidebarBrush",
+        "WorkspaceSurfaceBrush",
+        "WorkspaceFooterBrush",
+        "WorkspaceInputBgBrush",
+        "WorkspaceLineBrush",
+        "WorkspaceTextBrush",
+        "WorkspaceMutedBrush",
+        "WorkspaceHoverBrush",
+        "WorkspaceAccentBrush",
+        "WorkspaceSelectionBrush",
+        "WorkspaceBrandBrush",
+        "WorkspaceButtonBrush",
+        "WorkspaceButtonHoverBrush",
+        "WorkspaceButtonFgBrush",
+        "WorkspaceNavActiveBgBrush",
+        "WorkspaceNavActiveFgBrush",
+        "AppFgBrush",
+        "HoverBgBrush",
+        "SelectedBgBrush",
+        "InputBgBrush",
+        "SurfaceBrush",
+        "CtrlBgBrush",
+        "CtrlFgBrush",
+        "CtrlHoverBgBrush",
+        "CtrlBorderBrush",
+        "SecondaryFgBrush",
+        "MutedFgBrush"
+    ];
+
+    private static IBrush ParseBrush(string hex, string fallbackHex)
+    {
+        try { return new ImmutableSolidColorBrush(Color.Parse(hex)); }
+        catch { return new ImmutableSolidColorBrush(Color.Parse(fallbackHex)); }
+    }
+}

@@ -8,7 +8,7 @@ namespace ImageManager.Infrastructure.Data;
 /// </summary>
 public static class DatabaseInitializer
 {
-    private const int CurrentSchemaVersion = 6;
+    private const int CurrentSchemaVersion = 7;
 
     public static void Initialize(SqliteConnection conn)
     {
@@ -228,6 +228,15 @@ public static class DatabaseInitializer
                 CreatedAt       TEXT    NOT NULL DEFAULT (datetime('now')),
                 PRIMARY KEY (EntryId, VirtualFolderId)
             );
+
+            CREATE TABLE IF NOT EXISTS DuplicateIgnoredPair (
+                ImageIdA  INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
+                ImageIdB  INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
+                CreatedAt TEXT    NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (ImageIdA, ImageIdB),
+                CHECK (ImageIdA < ImageIdB)
+            );
+            CREATE INDEX IF NOT EXISTS idx_dupignore_b ON DuplicateIgnoredPair(ImageIdB);
             """;
         cmd.ExecuteNonQuery();
     }
@@ -323,6 +332,15 @@ public static class DatabaseInitializer
                 CreatedAt   TEXT NOT NULL DEFAULT (datetime('now')),
                 PRIMARY KEY (ImageMetaId, TagName)
             );
+
+            CREATE TABLE IF NOT EXISTS DuplicateIgnoredPair (
+                ImageIdA  INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
+                ImageIdB  INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
+                CreatedAt TEXT    NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (ImageIdA, ImageIdB),
+                CHECK (ImageIdA < ImageIdB)
+            );
+            CREATE INDEX IF NOT EXISTS idx_dupignore_b ON DuplicateIgnoredPair(ImageIdB);
             """;
         journalCmd.ExecuteNonQuery();
     }

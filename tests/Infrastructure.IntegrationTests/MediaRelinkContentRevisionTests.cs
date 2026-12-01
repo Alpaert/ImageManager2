@@ -239,7 +239,7 @@ public sealed class MediaRelinkContentRevisionTests : IDisposable
         var current = (await _media.GetByIdAsync(original.Id))!;
         Assert.Equal(original.FileHash, current.FileHash);
         Assert.Equal(0, current.SourceRevision);
-        Assert.Equal(6, connection.ExecuteScalar<int>("PRAGMA user_version"));
+        Assert.Equal(7, connection.ExecuteScalar<int>("PRAGMA user_version"));
     }
 
     public void Dispose()

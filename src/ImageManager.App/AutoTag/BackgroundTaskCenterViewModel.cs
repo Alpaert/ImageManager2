@@ -11,11 +11,10 @@ using ImageManager.Core.Services;
 namespace ImageManager.App.AutoTag;
 
 /// <summary>
-/// Coordinates long-running background inference, prewarming, and duplicate detection tasks.
+/// Coordinates long-running background inference and media prewarming tasks.
 /// </summary>
 public partial class BackgroundTaskCenterViewModel : ViewModelBase
 {
-    private readonly IDuplicateService _duplicateService;
     private readonly IMessenger _messenger;
     private readonly IDispatcher _dispatcher;
     private readonly ICharacterMatchingService? _characterMatchingService;
@@ -30,23 +29,18 @@ public partial class BackgroundTaskCenterViewModel : ViewModelBase
     private CancellationTokenSource? _artistMatchCts;
     private Task? _activeArtistMatchTask;
     private long _artistMatchOpId;
-    private CancellationTokenSource? _duplicateDetectCts;
     private volatile bool _isShuttingDown;
 
     private Func<AppSettings> _getAppSettings = () => new AppSettings();
-    private Func<string> _getCurrentFolder = () => string.Empty;
-    private Func<List<string>> _getAllFiles = () => [];
     private Func<int> _getThumbnailDecodeWidth = () => 320;
     private Action<string> _setStatusText = _ => { };
     private Action<string> _setBackgroundStatusText = _ => { };
     private Func<IEnumerable<string>, bool, Task> _refreshTagsAfterWriteAsync = (_, _) => Task.CompletedTask;
-    private Func<Task> _reloadCurrentFolderAfterDuplicatesAsync = () => Task.CompletedTask;
 
     [ObservableProperty] private bool _isAutoTagRunning;
     [ObservableProperty] private bool _isArtistMatchRunning;
 
     public BackgroundTaskCenterViewModel(
-        IDuplicateService duplicateService,
         IMessenger messenger,
         IDispatcher dispatcher,
         ICharacterMatchingService? characterMatchingService = null,
@@ -55,7 +49,6 @@ public partial class BackgroundTaskCenterViewModel : ViewModelBase
         IVideoOriginalFrameCacheService? videoOriginalFrameCacheService = null,
         IAutoTagOrchestrator? autoTagOrchestrator = null)
     {
-        _duplicateService = duplicateService;
         _messenger = messenger;
         _dispatcher = dispatcher;
         _characterMatchingService = characterMatchingService;
@@ -66,15 +59,14 @@ public partial class BackgroundTaskCenterViewModel : ViewModelBase
     }
 
     internal void AttachHost(
-        Func<AppSettings> getAppSettings, Func<string> getCurrentFolder, Func<List<string>> getAllFiles,
+        Func<AppSettings> getAppSettings,
         Func<int> getThumbnailDecodeWidth, Action<string> setStatusText, Action<string> setBackgroundStatusText,
-        Func<IEnumerable<string>, bool, Task> refreshTagsAfterWriteAsync, Func<Task> reloadCurrentFolderAfterDuplicatesAsync)
+        Func<IEnumerable<string>, bool, Task> refreshTagsAfterWriteAsync)
     {
-        _getAppSettings = getAppSettings; _getCurrentFolder = getCurrentFolder; _getAllFiles = getAllFiles;
+        _getAppSettings = getAppSettings;
         _getThumbnailDecodeWidth = getThumbnailDecodeWidth; _setStatusText = setStatusText;
         _setBackgroundStatusText = setBackgroundStatusText;
         _refreshTagsAfterWriteAsync = refreshTagsAfterWriteAsync;
-        _reloadCurrentFolderAfterDuplicatesAsync = reloadCurrentFolderAfterDuplicatesAsync;
     }
 
     private void CompleteWithStatus(string status) { _setBackgroundStatusText(""); _setStatusText(status); }
@@ -87,7 +79,6 @@ public partial class BackgroundTaskCenterViewModel : ViewModelBase
         {
             CancelSafely(_characterMatchCts);
             CancelSafely(_artistMatchCts);
-            CancelSafely(_duplicateDetectCts);
         }
     }
 
@@ -116,29 +107,6 @@ public partial class BackgroundTaskCenterViewModel : ViewModelBase
     {
         _setStatusText("正在停止 Kaloscope 画师识别…");
         CancelArtistMatch();
-    }
-
-    public async Task DetectDuplicatesAsync(string targetDir, CancellationToken ct = default)
-    {
-        if (string.IsNullOrWhiteSpace(targetDir)) return;
-        var cts = ReplaceCts(ref _duplicateDetectCts, ct, out var token);
-        _setStatusText("全局查重中...");
-        try
-        {
-            var (exact, fuzzy) = await _duplicateService.DetectAndMoveDuplicatesAsync(_getAllFiles(), targetDir, token);
-            if (token.IsCancellationRequested)
-            {
-                _setStatusText("查重已取消");
-                return;
-            }
-
-            _setStatusText($"查重完成: 精确 {exact} 张, 模糊 {fuzzy} 张");
-            if (!string.IsNullOrEmpty(_getCurrentFolder()))
-                await _reloadCurrentFolderAfterDuplicatesAsync();
-        }
-        catch (OperationCanceledException) { _setStatusText("查重已取消"); }
-        catch (Exception ex) { _setStatusText($"查重失败: {ex.Message}"); AppLogger.Error($"Duplicate detection failed: {ex}"); }
-        finally { ReleaseCts(ref _duplicateDetectCts, cts); }
     }
 
     public async Task RunCharacterMatchAsync(string? folderPath, CancellationToken ct = default)

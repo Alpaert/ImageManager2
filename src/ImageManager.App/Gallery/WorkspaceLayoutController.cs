@@ -112,7 +112,7 @@ internal sealed class WorkspaceLayoutController
         var searchGutter = Math.Round(Math.Clamp(width * 0.021, 16, 32));
         var narrowGallery = layout.GalleryWidth <= 520;
         var gutter = narrowGallery ? 12 : searchGutter;
-        _controls.WorkspaceSearchBar.Padding = new Thickness(searchGutter, 10, searchGutter, 10);
+        _controls.WorkspaceSearchBar.Padding = new Thickness(searchGutter, 2, searchGutter, 10);
         _controls.WorkspaceHeader.Padding = new Thickness(gutter, 12, gutter, 8);
         // Both native card templates already contribute 5 DIP of outer margin.
         _controls.WorkspaceGallery.Margin = new Thickness(gutter - 5, 0, gutter - 5, 0);

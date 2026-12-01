@@ -76,7 +76,7 @@ internal static class VirtualFolderNativeChecks
             dispatcher,
             new SearchWorkspaceViewModel(tags, messenger, dispatcher),
             new FolderSidebarViewModel(folders, repo, cache, dispatcher, virtualFolderRepository: virtualFolders, mediaRelinkService: relink),
-            new BackgroundTaskCenterViewModel(null!, messenger, dispatcher),
+            new BackgroundTaskCenterViewModel(messenger, dispatcher),
             tagRepo: tagRepo);
         vm.AppSettings.ShowThumbnailPersonalRating = true;
         vm.AppSettings.ImageSortScope = nameof(ImageSortScope.AllFiles);

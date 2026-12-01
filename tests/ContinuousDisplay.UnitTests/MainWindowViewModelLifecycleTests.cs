@@ -14,14 +14,14 @@ public sealed class MainWindowViewModelLifecycleTests
         await ctx.ViewModel.LoadFolderAsync(folder);
 
         var startedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        ctx.DuplicateService.OnDetect = async (files, dir, ct) =>
+        ctx.CharacterMatchingService.OnMatch = async (req, prog, ct) =>
         {
             startedTcs.TrySetResult();
             await Task.Delay(Timeout.Infinite, ct);
-            return (1, 1);
+            return new ImageManager.Core.Models.CharacterMatchResult(1, 1, 0, 1, 1, true, false, null);
         };
 
-        var detectTask = ctx.ViewModel.DetectDuplicatesAsync(@"C:\some\target");
+        var matchTask = ctx.ViewModel.BackgroundTasks.RunCharacterMatchAsync(folder);
         await startedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         var folderWorkToken = ctx.ViewModel.CurrentFolderWorkToken;
@@ -31,8 +31,8 @@ public sealed class MainWindowViewModelLifecycleTests
 
         // Assert 1: Background tokens are cancelled and active task exits
         Assert.True(folderWorkToken.IsCancellationRequested);
-        await detectTask.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal("查重已取消", ctx.ViewModel.StatusText);
+        await matchTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("人物 Embedding 匹配已取消", ctx.ViewModel.StatusText);
 
         // Act 2: Second call ensures idempotence (no ObjectDisposedException or crash)
         ctx.ViewModel.ShutdownBackgroundWork();
@@ -43,31 +43,32 @@ public sealed class MainWindowViewModelLifecycleTests
     {
         using var ctx = new MainWindowTestContext();
         var startedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        ctx.DuplicateService.OnDetect = async (files, dir, ct) =>
+        ctx.CharacterMatchingService.OnMatch = async (req, prog, ct) =>
         {
             startedTcs.TrySetResult();
             await Task.Delay(Timeout.Infinite, ct);
-            return (1, 1);
+            return new ImageManager.Core.Models.CharacterMatchResult(1, 1, 0, 1, 1, true, false, null);
         };
 
-        // Act 1: Start detect duplicates in background
-        var detectTask = ctx.ViewModel.DetectDuplicatesAsync(@"C:\some\target");
+        // Act 1: Start character match in background
+        var matchTask = ctx.ViewModel.BackgroundTasks.RunCharacterMatchAsync(null);
 
-        // Wait until it enters OnDetect
+        // Wait until it enters OnMatch
         await startedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         // Cancel while it's running
         ctx.ViewModel.CancelActiveBackgroundTasks();
-        await detectTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await matchTask.WaitAsync(TimeSpan.FromSeconds(5));
 
         // Assert: Status was set to cancelled
-        Assert.Equal("查重已取消", ctx.ViewModel.StatusText);
+        Assert.Equal("人物 Embedding 匹配已取消", ctx.ViewModel.StatusText);
 
         // Act 2: Subsequent operation recovery - execute normal operation cleanly
-        ctx.DuplicateService.OnDetect = (files, dir, ct) => Task.FromResult((2, 1));
-        await ctx.ViewModel.DetectDuplicatesAsync(@"C:\recovery\target").WaitAsync(TimeSpan.FromSeconds(5));
+        ctx.CharacterMatchingService.OnMatch = (req, prog, ct) =>
+            Task.FromResult(new ImageManager.Core.Models.CharacterMatchResult(3, 3, 0, 2, 2, true, false, null));
+        await ctx.ViewModel.BackgroundTasks.RunCharacterMatchAsync(null).WaitAsync(TimeSpan.FromSeconds(5));
 
-        Assert.Equal("查重完成: 精确 2 张, 模糊 1 张", ctx.ViewModel.StatusText);
+        Assert.Contains("人物 Embedding 匹配完成", ctx.ViewModel.StatusText);
     }
 
     [Fact]

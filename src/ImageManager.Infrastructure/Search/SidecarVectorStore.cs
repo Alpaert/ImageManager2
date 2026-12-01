@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using ImageManager.Common.Helpers;
+using ImageManager.Core.Catalog.Duplicates;
 using ImageManager.Core.Search;
 using ImageManager.Infrastructure.Data;
 
@@ -130,6 +131,59 @@ public sealed class SidecarVectorStore : ISidecarVectorStore
                 queryEmbedding.Span,
                 allowedImageMetaIds,
                 limit,
+                ct), ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    internal async Task<SidecarClusterScanOutput> FindDerivativeDuplicatesAsync(
+        string modelKey,
+        string modelVersion,
+        int expectedDimension,
+        DuplicateScopeFilter scopeFilter,
+        IReadOnlySet<long>? skipImageIds,
+        DuplicateSensitivityPreset sensitivity,
+        IReadOnlySet<(long, long)> ignoredPairs,
+        CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (expectedDimension <= 0)
+            return new SidecarClusterScanOutput([], 0, 0);
+
+        var gate = GetGate(modelKey, modelVersion);
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var dir = GetModelDirectory(modelKey, modelVersion);
+            var header = TryReadHeader(dir);
+            if (header is null ||
+                header.FormatVersion != CurrentFormatVersion ||
+                header.Dimension != expectedDimension ||
+                header.TotalSlots <= 0 ||
+                header.ActiveSlots <= 0)
+            {
+                return new SidecarClusterScanOutput([], 0, 0);
+            }
+
+            var recPath = Path.Combine(dir, "records.bin");
+            var sq8Path = Path.Combine(dir, "vectors_sq8.bin");
+            var bq1Path = Path.Combine(dir, "vectors_bq1.bin");
+            var totalSlots = header.TotalSlots;
+            var dim = header.Dimension;
+
+            return await Task.Run(() => SscdDuplicateClusterer.FindDerivativeDuplicates(
+                recPath,
+                sq8Path,
+                bq1Path,
+                totalSlots,
+                dim,
+                in scopeFilter,
+                skipImageIds,
+                sensitivity,
+                ignoredPairs,
                 ct), ct).ConfigureAwait(false);
         }
         finally

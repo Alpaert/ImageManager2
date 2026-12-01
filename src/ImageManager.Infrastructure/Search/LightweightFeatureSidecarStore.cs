@@ -1,3 +1,4 @@
+using ImageManager.Core.Catalog.Duplicates;
 using ImageManager.Core.Search;
 using ImageManager.Infrastructure.Data;
 
@@ -32,6 +33,14 @@ public sealed class LightweightFeatureSidecarStore : ILightweightFeatureSidecarS
         CancellationToken ct = default)
         => _perceptual.SearchTopKAsync(
             averageHash, differenceHash, perceptualHash, histogram, allowedImageIds, limit, ct);
+
+    internal Task<SidecarClusterScanOutput> FindPerceptualNearDuplicatesAsync(
+        DuplicateScopeFilter scopeFilter,
+        IReadOnlySet<long>? skipImageIds,
+        DuplicateSensitivityPreset sensitivity,
+        IReadOnlySet<(long, long)> ignoredPairs,
+        CancellationToken ct = default)
+        => _perceptual.FindNearDuplicatesAsync(scopeFilter, skipImageIds, sensitivity, ignoredPairs, ct);
 
     public Task EnsureSignatureSyncedAsync(
         LightweightSignatureKind kind,

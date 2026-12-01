@@ -8,6 +8,11 @@ public interface IThumbnailCacheService
 {
     string CacheDirectory { get; set; }
     Task<(byte[]? Data, int Width, int Height)> GetOrCreateThumbnailAsync(string filePath, int decodeWidth, CancellationToken ct = default);
+    /// <summary>
+    /// 优先复用任意已存在宽度的内存/磁盘缩略图缓存，避免为次级小尺寸重复全图解码和写盘；仅在完全无合适缓存时按建议宽度生成。
+    /// </summary>
+    Task<(byte[]? Data, int Width, int Height)> GetBestAvailableThumbnailAsync(string filePath, int preferredWidth, CancellationToken ct = default)
+        => GetOrCreateThumbnailAsync(filePath, preferredWidth, ct);
     Task ClearAsync();
     long EstimatedMemoryBytes { get; }
     void Trim(long maxBytes, string? protectedKey = null);
