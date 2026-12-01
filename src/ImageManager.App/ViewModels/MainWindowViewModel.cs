@@ -189,7 +189,9 @@ public partial class MainWindowViewModel : ViewModelBase
     public bool ShowAnyThumbnailText => ShowFileName || ShowTags || ShowOrientation;
 
     // ==================== Filters & Status ====================
-    [ObservableProperty] private string _tagSearchText = string.Empty;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasTagSearchContent))]
+    private string _tagSearchText = string.Empty;
     [ObservableProperty] private string _currentTagFilter = string.Empty;
     [ObservableProperty] private ObservableCollection<TagCount> _tagSearchSuggestions = new();
     [ObservableProperty] private bool _isTagSearchPopupOpen;
@@ -205,6 +207,7 @@ public partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty] private bool _isShowingSearchResult;
 
     public bool IsSuggestionCoTagMode => SearchWorkspace.TagSuggestions.IsSuggestionCoTagMode;
+    public bool HasTagSearchContent => SearchWorkspace.TagPills.HasChips || !string.IsNullOrEmpty(TagSearchText);
 
     public int GetCoTagState(string tagName) => SearchWorkspace.TagPills.GetChipState(tagName);
 
@@ -401,6 +404,7 @@ public partial class MainWindowViewModel : ViewModelBase
             list => TagSearchSuggestions = list, open => IsTagSearchPopupOpen = open,
             ApplyTagSearchDisplayAsync,
             () => OnPropertyChanged(nameof(IsSuggestionCoTagMode)));
+        SearchWorkspace.TagPills.ChipsChanged += () => OnPropertyChanged(nameof(HasTagSearchContent));
 
         TagCatalog = new ImageTagCatalogCoordinator(
             metaRepo: _metaRepo,

@@ -1,5 +1,7 @@
 <Styles xmlns="https://github.com/avaloniaui"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:sys="using:System"
+        xmlns:acrylic="using:Fluid.Avalonia.Acrylic">
     <Styles.Resources>
         <ResourceDictionary>
             <ResourceDictionary.ThemeDictionaries>
@@ -22,6 +24,26 @@
                     <SolidColorBrush x:Key="WorkspaceButtonFgBrush" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="WorkspaceNavActiveBgBrush" Color="#30303E"/>
                     <SolidColorBrush x:Key="WorkspaceNavActiveFgBrush" Color="#E8E8ED"/>
+                    <SolidColorBrush x:Key="TagSearchClearHoverBrush" Color="#22FFFFFF"/>
+                    <SolidColorBrush x:Key="TagSearchClearPressedBrush" Color="#34FFFFFF"/>
+                    <Color x:Key="TagPopupGlassSurfaceColor">#761A1B24</Color>
+                    <Color x:Key="TagPopupGlassInnerShadowColor">#16FFFFFF</Color>
+                    <Color x:Key="TagPopupGlassRevealColor">#99FFFFFF</Color>
+                    <sys:Double x:Key="TagPopupGlassHighlightOpacity">0.44</sys:Double>
+                    <SolidColorBrush x:Key="TagSuggestionInputBgBrush" Color="#26FFFFFF"/>
+                    <SolidColorBrush x:Key="TagSuggestionInputHoverBgBrush" Color="#32FFFFFF"/>
+                    <SolidColorBrush x:Key="TagSuggestionInputFocusBgBrush" Color="#38FFFFFF"/>
+                    <SolidColorBrush x:Key="TagSuggestionChipBgBrush" Color="#1EFFFFFF"/>
+                    <SolidColorBrush x:Key="TagSuggestionChipHoverBgBrush" Color="#34FFFFFF"/>
+                    <SolidColorBrush x:Key="TagSuggestionChipPressedBgBrush" Color="#44FFFFFF"/>
+                    <SolidColorBrush x:Key="TagSuggestionChipBorderBrush" Color="#2BFFFFFF"/>
+                    <SolidColorBrush x:Key="TagSuggestionChipHoverBorderBrush" Color="#4DFFFFFF"/>
+                    <SolidColorBrush x:Key="TagSuggestionCoTagAndBgBrush" Color="#5C2E9E6B"/>
+                    <SolidColorBrush x:Key="TagSuggestionCoTagAndBorderBrush" Color="#B84ADE80"/>
+                    <SolidColorBrush x:Key="TagSuggestionCoTagOrBgBrush" Color="#583B82F6"/>
+                    <SolidColorBrush x:Key="TagSuggestionCoTagOrBorderBrush" Color="#B860A5FA"/>
+                    <SolidColorBrush x:Key="TagSuggestionCoTagNotBgBrush" Color="#58E05252"/>
+                    <SolidColorBrush x:Key="TagSuggestionCoTagNotBorderBrush" Color="#B8F87171"/>
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Light">
                     <SolidColorBrush x:Key="MainWindowOpaqueBackingBrush" Color="#F6F6F7"/>
@@ -42,6 +64,26 @@
                     <SolidColorBrush x:Key="WorkspaceButtonFgBrush" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="WorkspaceNavActiveBgBrush" Color="#E4E3F2"/>
                     <SolidColorBrush x:Key="WorkspaceNavActiveFgBrush" Color="#292930"/>
+                    <SolidColorBrush x:Key="TagSearchClearHoverBrush" Color="#18000000"/>
+                    <SolidColorBrush x:Key="TagSearchClearPressedBrush" Color="#28000000"/>
+                    <Color x:Key="TagPopupGlassSurfaceColor">#54F6F7FA</Color>
+                    <Color x:Key="TagPopupGlassInnerShadowColor">#24FFFFFF</Color>
+                    <Color x:Key="TagPopupGlassRevealColor">#D4FFFFFF</Color>
+                    <sys:Double x:Key="TagPopupGlassHighlightOpacity">0.85</sys:Double>
+                    <SolidColorBrush x:Key="TagSuggestionInputBgBrush" Color="#7AFFFFFF"/>
+                    <SolidColorBrush x:Key="TagSuggestionInputHoverBgBrush" Color="#96FFFFFF"/>
+                    <SolidColorBrush x:Key="TagSuggestionInputFocusBgBrush" Color="#B0FFFFFF"/>
+                    <SolidColorBrush x:Key="TagSuggestionChipBgBrush" Color="#60FFFFFF"/>
+                    <SolidColorBrush x:Key="TagSuggestionChipHoverBgBrush" Color="#9CFFFFFF"/>
+                    <SolidColorBrush x:Key="TagSuggestionChipPressedBgBrush" Color="#BEFFFFFF"/>
+                    <SolidColorBrush x:Key="TagSuggestionChipBorderBrush" Color="#2A181C2A"/>
+                    <SolidColorBrush x:Key="TagSuggestionChipHoverBorderBrush" Color="#48181C2A"/>
+                    <SolidColorBrush x:Key="TagSuggestionCoTagAndBgBrush" Color="#522E9E6B"/>
+                    <SolidColorBrush x:Key="TagSuggestionCoTagAndBorderBrush" Color="#A8228B5B"/>
+                    <SolidColorBrush x:Key="TagSuggestionCoTagOrBgBrush" Color="#4C3B82F6"/>
+                    <SolidColorBrush x:Key="TagSuggestionCoTagOrBorderBrush" Color="#A82563EB"/>
+                    <SolidColorBrush x:Key="TagSuggestionCoTagNotBgBrush" Color="#4CE05252"/>
+                    <SolidColorBrush x:Key="TagSuggestionCoTagNotBorderBrush" Color="#A8DC2626"/>
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
         </ResourceDictionary>
@@ -317,5 +359,175 @@
     <Style Selector="TextBox.tag-pill-input:focus /template/ Border#PART_BorderElement, TextBox.tag-pill-input:pointerover /template/ Border#PART_BorderElement">
         <Setter Property="Background" Value="Transparent"/>
         <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+    <Style Selector="Button.tag-search-clear">
+        <Setter Property="Width" Value="24"/>
+        <Setter Property="Height" Value="24"/>
+        <Setter Property="Margin" Value="2,0,0,0"/>
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="MinWidth" Value="0"/>
+        <Setter Property="MinHeight" Value="0"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="CornerRadius" Value="4"/>
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="HorizontalAlignment" Value="Center"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Border Background="{TemplateBinding Background}"
+                        CornerRadius="{TemplateBinding CornerRadius}">
+                    <Path Name="PART_ClearGlyph"
+                          Data="M 1.5,1.5 L 8.5,8.5 M 8.5,1.5 L 1.5,8.5"
+                          Stroke="{DynamicResource WorkspaceMutedBrush}"
+                          StrokeThickness="1.35"
+                          StrokeLineCap="Round"
+                          Width="9" Height="9"
+                          Stretch="Uniform"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Center"/>
+                </Border>
+            </ControlTemplate>
+        </Setter>
+    </Style>
+    <Style Selector="Button.tag-search-clear:pointerover">
+        <Setter Property="Background" Value="{DynamicResource TagSearchClearHoverBrush}"/>
+    </Style>
+    <Style Selector="Button.tag-search-clear:pointerover /template/ Path#PART_ClearGlyph">
+        <Setter Property="Stroke" Value="{DynamicResource WorkspaceTextBrush}"/>
+    </Style>
+    <Style Selector="Button.tag-search-clear:pressed">
+        <Setter Property="Background" Value="{DynamicResource TagSearchClearPressedBrush}"/>
+    </Style>
+    <Style Selector="acrylic|AcrylicSurface.tag-suggestions-glass">
+        <Setter Property="CornerRadius" Value="14"/>
+        <Setter Property="BlurRadius" Value="13"/>
+        <Setter Property="Vibrancy" Value="1.40"/>
+        <Setter Property="RefractionHeight" Value="10"/>
+        <Setter Property="RefractionAmount" Value="18"/>
+        <Setter Property="DepthEffect" Value="True"/>
+        <Setter Property="ChromaticAberration" Value="False"/>
+        <!-- Keep TintColor Transparent: Fluid.Avalonia.Acrylic applies TintColor via SKBlendMode.Hue,
+             which would strip real backdrop colors into grayscale for low-chroma tints.
+             Use SurfaceColor (SrcOver) to preserve real thumbnail/wallpaper colors while tinting to the theme tone. -->
+        <Setter Property="TintColor" Value="Transparent"/>
+        <Setter Property="SurfaceColor" Value="{DynamicResource TagPopupGlassSurfaceColor}"/>
+        <Setter Property="HighlightEnabled" Value="True"/>
+        <Setter Property="HighlightWidth" Value="1.0"/>
+        <Setter Property="HighlightBlurRadius" Value="0.5"/>
+        <Setter Property="HighlightOpacity" Value="{DynamicResource TagPopupGlassHighlightOpacity}"/>
+        <Setter Property="HighlightAngle" Value="45"/>
+        <Setter Property="HighlightFalloff" Value="1.0"/>
+        <Setter Property="InnerShadowEnabled" Value="True"/>
+        <Setter Property="InnerShadowRadius" Value="14"/>
+        <Setter Property="InnerShadowOffset" Value="0,2"/>
+        <Setter Property="InnerShadowColor" Value="{DynamicResource TagPopupGlassInnerShadowColor}"/>
+        <Setter Property="InnerShadowOpacity" Value="1"/>
+        <Setter Property="RevealBorderEnabled" Value="True"/>
+        <Setter Property="RevealBorderWidth" Value="1.2"/>
+        <Setter Property="RevealBorderRadius" Value="140"/>
+        <Setter Property="RevealBorderColor" Value="{DynamicResource TagPopupGlassRevealColor}"/>
+        <Setter Property="RevealBorderIntensity" Value="0.55"/>
+        <Setter Property="RevealProximityDistance" Value="48"/>
+        <Setter Property="ShadowEnabled" Value="False"/>
+    </Style>
+    <Style Selector="TextBox.tag-suggestion-filter">
+        <Setter Property="Background" Value="{DynamicResource TagSuggestionInputBgBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource TagSuggestionChipBorderBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="8"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="MinHeight" Value="28"/>
+        <Setter Property="Padding" Value="8,4"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="TextBox.tag-suggestion-filter:pointerover /template/ Border#PART_BorderElement">
+        <Setter Property="Background" Value="{DynamicResource TagSuggestionInputHoverBgBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource TagSuggestionChipHoverBorderBrush}"/>
+    </Style>
+    <Style Selector="TextBox.tag-suggestion-filter:focus /template/ Border#PART_BorderElement">
+        <Setter Property="Background" Value="{DynamicResource TagSuggestionInputFocusBgBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource WorkspaceAccentBrush}"/>
+    </Style>
+    <Style Selector="Button.tag-suggestion-action">
+        <Setter Property="Background" Value="{DynamicResource TagSuggestionChipBgBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource TagSuggestionChipBorderBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="8"/>
+        <Setter Property="Padding" Value="10,4"/>
+        <Setter Property="MinHeight" Value="28"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="Foreground" Value="{DynamicResource WorkspaceTextBrush}"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Border Background="{TemplateBinding Background}"
+                        BorderBrush="{TemplateBinding BorderBrush}"
+                        BorderThickness="{TemplateBinding BorderThickness}"
+                        CornerRadius="{TemplateBinding CornerRadius}"
+                        Padding="{TemplateBinding Padding}">
+                    <ContentPresenter Content="{TemplateBinding Content}"
+                                      ContentTemplate="{TemplateBinding ContentTemplate}"
+                                      HorizontalAlignment="Center"
+                                      VerticalAlignment="Center"/>
+                </Border>
+            </ControlTemplate>
+        </Setter>
+    </Style>
+    <Style Selector="Button.tag-suggestion-action:pointerover">
+        <Setter Property="Background" Value="{DynamicResource TagSuggestionChipHoverBgBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource TagSuggestionChipHoverBorderBrush}"/>
+    </Style>
+    <Style Selector="Button.tag-suggestion-action:pressed">
+        <Setter Property="Background" Value="{DynamicResource TagSuggestionChipPressedBgBrush}"/>
+    </Style>
+    <Style Selector="TextBlock.tag-suggestion-hint">
+        <Setter Property="FontSize" Value="11"/>
+        <Setter Property="Foreground" Value="{DynamicResource WorkspaceMutedBrush}"/>
+        <Setter Property="Margin" Value="2,0,0,0"/>
+    </Style>
+    <Style Selector="Button.tag-suggestion-chip">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Margin" Value="2.5"/>
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="MinWidth" Value="0"/>
+        <Setter Property="MinHeight" Value="0"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="Foreground" Value="{DynamicResource WorkspaceTextBrush}"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Template">
+            <ControlTemplate>
+                <ContentPresenter Content="{TemplateBinding Content}"
+                                  ContentTemplate="{TemplateBinding ContentTemplate}"/>
+            </ControlTemplate>
+        </Setter>
+    </Style>
+    <Style Selector="Border.tag-suggestion-chip-inner">
+        <Setter Property="Background" Value="{DynamicResource TagSuggestionChipBgBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource TagSuggestionChipBorderBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="7"/>
+        <Setter Property="Padding" Value="7,3.5"/>
+    </Style>
+    <Style Selector="Button.tag-suggestion-chip:pointerover Border.tag-suggestion-chip-inner:not(.co-tag-and):not(.co-tag-or):not(.co-tag-not)">
+        <Setter Property="Background" Value="{DynamicResource TagSuggestionChipHoverBgBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource TagSuggestionChipHoverBorderBrush}"/>
+    </Style>
+    <Style Selector="Button.tag-suggestion-chip:pressed Border.tag-suggestion-chip-inner:not(.co-tag-and):not(.co-tag-or):not(.co-tag-not)">
+        <Setter Property="Background" Value="{DynamicResource TagSuggestionChipPressedBgBrush}"/>
+    </Style>
+    <Style Selector="Border.tag-suggestion-chip-inner.co-tag-and">
+        <Setter Property="Background" Value="{DynamicResource TagSuggestionCoTagAndBgBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource TagSuggestionCoTagAndBorderBrush}"/>
+    </Style>
+    <Style Selector="Border.tag-suggestion-chip-inner.co-tag-or">
+        <Setter Property="Background" Value="{DynamicResource TagSuggestionCoTagOrBgBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource TagSuggestionCoTagOrBorderBrush}"/>
+    </Style>
+    <Style Selector="Border.tag-suggestion-chip-inner.co-tag-not">
+        <Setter Property="Background" Value="{DynamicResource TagSuggestionCoTagNotBgBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource TagSuggestionCoTagNotBorderBrush}"/>
     </Style>
 </Styles>

@@ -571,6 +571,7 @@ public partial class MainWindow : Window
     private async void TagSuggestion_Click(object? sender, RoutedEventArgs e) => await _searchBarController.TagSuggestion_ClickAsync(sender);
     private void TagPill_Click(object? sender, RoutedEventArgs e) => _searchBarController.TagPill_Click(sender);
     private void TagPillRemove_Click(object? sender, RoutedEventArgs e) => _searchBarController.TagPillRemove_Click(sender);
+    private void ClearTagSearchInput_Click(object? sender, RoutedEventArgs e) => _searchBarController.ClearTagSearchInput_Click();
     private void TagUntaggedShortcut_Click(object? sender, RoutedEventArgs e) => _searchBarController.TagUntaggedShortcut_Click();
     private void TxtTagSearch_GotFocus(object? sender, RoutedEventArgs e) => _searchBarController.TxtTagSearch_GotFocus(sender);
     private async void TxtTagSearch_KeyDown(object? sender, KeyEventArgs e) => await _searchBarController.TxtTagSearch_KeyDownAsync(sender, e);

@@ -37,6 +37,14 @@ public partial class MainWindowViewModel
     }
 
     [RelayCommand]
+    private void ClearTagSearchInput()
+    {
+        SearchWorkspace.TagPills.Clear();
+        SearchWorkspace.TagSuggestions.SetTagSearchTextWithoutRefresh(string.Empty);
+        DismissTagSearchSuggestions();
+    }
+
+    [RelayCommand]
     private Task SelectTagSuggestion(TagCount tag) => SearchWorkspace.TagSuggestions.SelectSuggestion(tag);
 
     partial void OnTagSearchTextChanged(string value) => SearchWorkspace.TagSuggestions.OnTagSearchTextChanged(value);

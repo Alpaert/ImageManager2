@@ -81,7 +81,17 @@ public sealed record DynamicThemePalette(
     string WorkspaceLineHex,
     string WorkspaceTextHex,
     string WorkspaceMutedHex,
-    double AccentContrastRatio);
+    double AccentContrastRatio,
+    string GlassSurfaceBgHex = "#54F6F7FA",
+    string GlassRevealHex = "#D4FFFFFF",
+    string GlassInputBgHex = "#80FFFFFF",
+    string GlassInputHoverBgHex = "#9CFFFFFF",
+    string GlassInputFocusBgHex = "#B4FFFFFF",
+    string GlassChipBgHex = "#68FFFFFF",
+    string GlassChipHoverBgHex = "#A2FFFFFF",
+    string GlassChipPressedBgHex = "#C2FFFFFF",
+    string GlassChipBorderHex = "#2A181C2A",
+    string GlassChipHoverBorderHex = "#48181C2A");
 
 /// <summary>
 /// 统一对齐 Avalonia GPU BlurEffect、设置页小裁切框与 Skia 离线预模糊的高斯模糊换算：

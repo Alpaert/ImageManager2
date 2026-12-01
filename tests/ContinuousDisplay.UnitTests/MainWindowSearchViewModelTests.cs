@@ -1,5 +1,6 @@
 using ImageManager.App.ViewModels;
 using ImageManager.Core.Models;
+using ImageManager.Core.Search;
 using Xunit;
 
 namespace ContinuousDisplay.UnitTests;
@@ -128,5 +129,80 @@ public sealed class MainWindowSearchViewModelTests
         Assert.Empty(context.ViewModel.SearchResultInfo);
         Assert.Equal(folderB, context.ViewModel.CurrentFolder);
         Assert.Equal(2, context.ViewModel.Images.Count);
+    }
+
+    [Fact]
+    public void HasTagSearchContent_TracksPillsAndInputTextNotifications()
+    {
+        using var context = new MainWindowTestContext();
+        var vm = context.ViewModel;
+        var notified = 0;
+        vm.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(MainWindowViewModel.HasTagSearchContent))
+                notified++;
+        };
+
+        Assert.False(vm.HasTagSearchContent);
+
+        vm.TagSearchText = "黑";
+        Assert.True(vm.HasTagSearchContent);
+        Assert.True(notified > 0);
+
+        vm.TagSearchText = string.Empty;
+        Assert.False(vm.HasTagSearchContent);
+
+        notified = 0;
+        vm.SearchWorkspace.TagPills.AddOrUpdateChip("黑丝", TagFilterKind.IncludeAll);
+        Assert.True(vm.HasTagSearchContent);
+        Assert.Equal(1, notified);
+
+        vm.SearchWorkspace.TagPills.Clear();
+        Assert.False(vm.HasTagSearchContent);
+        Assert.Equal(2, notified);
+
+        vm.SearchWorkspace.TagPills.SetOnlyUntagged();
+        Assert.True(vm.HasTagSearchContent);
+    }
+
+    [Fact]
+    public async Task ClearTagSearchInputCommand_ClearsPillsTextAndPopupWithoutExitingSearchResults()
+    {
+        using var context = new MainWindowTestContext();
+        var folder = context.CreateTempFolderWithImages(imageCount: 3);
+        await context.ViewModel.LoadFolderAsync(folder);
+
+        var vm = context.ViewModel;
+        var firstFile = vm.Images[0].FilePath;
+        var secondFile = vm.Images[1].FilePath;
+
+        context.SimilarService.ResultsToReturn = new List<SimilaritySearchResult>
+        {
+            new(firstFile, 1.0f, SimilarityMatchKind.PerceptualStrict),
+            new(secondFile, 0.92f, SimilarityMatchKind.PerceptualStrict)
+        };
+        await vm.SearchSimilarCommand.ExecuteAsync(firstFile);
+        Assert.True(vm.IsShowingSearchResult);
+        Assert.Equal(2, vm.Images.Count);
+
+        vm.SearchWorkspace.TagPills.AddOrUpdateChip("洛茜", TagFilterKind.IncludeAll);
+        vm.SearchWorkspace.TagPills.AddOrUpdateChip("白丝", TagFilterKind.IncludeAny);
+        vm.SearchWorkspace.TagPills.AddOrUpdateChip("模糊", TagFilterKind.Exclude);
+        vm.TagSearchText = "制服";
+        vm.IsTagSearchPopupOpen = true;
+
+        Assert.True(vm.HasTagSearchContent);
+
+        vm.ClearTagSearchInputCommand.Execute(null);
+
+        Assert.Empty(vm.SearchWorkspace.TagPills.Chips);
+        Assert.Equal(string.Empty, vm.TagSearchText);
+        Assert.False(vm.HasTagSearchContent);
+        Assert.False(vm.IsTagSearchPopupOpen);
+
+        // 选项 A：仅清空搜索框，不退出或改动当前画廊搜索结果
+        Assert.True(vm.IsShowingSearchResult);
+        Assert.True(vm.HasSearchResults);
+        Assert.Equal(2, vm.Images.Count);
     }
 }

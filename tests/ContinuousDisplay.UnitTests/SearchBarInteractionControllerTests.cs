@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Fluid.Avalonia.Acrylic;
 using ImageManager.App.Search;
 using Xunit;
 
@@ -83,5 +84,64 @@ public sealed class SearchBarInteractionControllerTests
         bool expected)
     {
         Assert.Equal(expected, SearchBarInteractionController.ShouldUpdatePopupPosition(isLocked, trigger));
+    }
+
+    [Fact]
+    public void IsPointerOutsideSearchUi_RecognizesNestedAcrylicSurfaceAndGlassChips()
+    {
+        var root = new Grid();
+        var searchBoxBorder = new Border();
+        var toggleButton = new Button();
+
+        var popupBorder = new Border();
+        var glassSurface = new AcrylicSurface();
+        var chipButton = new Button();
+        var chipInner = new Border();
+        var chipText = new TextBlock { Text = "长发" };
+        chipInner.Child = chipText;
+        chipButton.Content = chipInner;
+        glassSurface.Content = chipButton;
+        popupBorder.Child = glassSurface;
+
+        var galleryArea = new Border();
+        root.Children.Add(searchBoxBorder);
+        root.Children.Add(popupBorder);
+        root.Children.Add(toggleButton);
+        root.Children.Add(galleryArea);
+
+        Assert.False(SearchBarInteractionController.IsPointerOutsideSearchUi(
+            glassSurface, searchBoxBorder, popupBorder, toggleButton));
+        Assert.False(SearchBarInteractionController.IsPointerOutsideSearchUi(
+            chipInner, searchBoxBorder, popupBorder, toggleButton));
+        Assert.False(SearchBarInteractionController.IsPointerOutsideSearchUi(
+            chipText, searchBoxBorder, popupBorder, toggleButton));
+        Assert.True(SearchBarInteractionController.IsPointerOutsideSearchUi(
+            galleryArea, searchBoxBorder, popupBorder, toggleButton));
+    }
+
+    [Fact]
+    public void ApplyCoTagChipState_TogglesMutuallyExclusiveGlassStateClasses()
+    {
+        var border = new Border();
+
+        SearchBarInteractionController.ApplyCoTagChipState(border, 1);
+        Assert.Contains("co-tag-and", border.Classes);
+        Assert.DoesNotContain("co-tag-or", border.Classes);
+        Assert.DoesNotContain("co-tag-not", border.Classes);
+
+        SearchBarInteractionController.ApplyCoTagChipState(border, 2);
+        Assert.DoesNotContain("co-tag-and", border.Classes);
+        Assert.Contains("co-tag-or", border.Classes);
+        Assert.DoesNotContain("co-tag-not", border.Classes);
+
+        SearchBarInteractionController.ApplyCoTagChipState(border, 3);
+        Assert.DoesNotContain("co-tag-and", border.Classes);
+        Assert.DoesNotContain("co-tag-or", border.Classes);
+        Assert.Contains("co-tag-not", border.Classes);
+
+        SearchBarInteractionController.ApplyCoTagChipState(border, 0);
+        Assert.DoesNotContain("co-tag-and", border.Classes);
+        Assert.DoesNotContain("co-tag-or", border.Classes);
+        Assert.DoesNotContain("co-tag-not", border.Classes);
     }
 }

@@ -30,7 +30,7 @@ public enum PopupPositionTrigger
 /// </summary>
 internal sealed class SearchBarInteractionController
 {
-    private const double DefaultPopupMaxWidth = 320;
+    private const double DefaultPopupMaxWidth = 344;
 
     private readonly Window _window;
     private readonly Grid _rootGrid;
@@ -326,16 +326,7 @@ internal sealed class SearchBarInteractionController
             await vm.SelectTagSuggestionCommand.ExecuteAsync(tag);
 
             if (wasCoTagMode && btn.Content is Border border)
-            {
-                var state = vm.GetCoTagState(tag.Name);
-                border.Background = state switch
-                {
-                    1 => new SolidColorBrush(Color.Parse("#86D9B0")), // green: AND
-                    2 => new SolidColorBrush(Color.Parse("#8CB8E8")), // blue: AND-each
-                    3 => new SolidColorBrush(Color.Parse("#E8A0A0")), // red: NOT
-                    _ => null
-                };
-            }
+                ApplyCoTagChipState(border, vm.GetCoTagState(tag.Name));
 
             _preserveTagSuggestionModeOnNextFocus = true;
             if (wasCoTagMode)
@@ -347,6 +338,13 @@ internal sealed class SearchBarInteractionController
             if (!wasCoTagMode)
                 ScheduleUpdatePopupPosition(PopupPositionTrigger.PopupOpen);
         }
+    }
+
+    internal static void ApplyCoTagChipState(Border border, int state)
+    {
+        border.Classes.Set("co-tag-and", state == 1);
+        border.Classes.Set("co-tag-or", state == 2);
+        border.Classes.Set("co-tag-not", state == 3);
     }
 
     public void TagPill_Click(object? sender)
@@ -366,6 +364,15 @@ internal sealed class SearchBarInteractionController
             _requireVm().SearchWorkspace.TagPills.RemoveChip(chip);
             ScheduleUpdatePopupPosition(PopupPositionTrigger.LayoutOrScroll);
         }
+    }
+
+    public void ClearTagSearchInput_Click()
+    {
+        _preserveTagSuggestionModeOnNextFocus = false;
+        _popupPositionLocked = false;
+        _requireVm().ClearTagSearchInputCommand.Execute(null);
+        _tagPillScrollViewer.Offset = new Vector(0, _tagPillScrollViewer.Offset.Y);
+        BlurTagSearchInputs();
     }
 
     public void TagUntaggedShortcut_Click()
@@ -538,6 +545,8 @@ internal sealed class SearchBarInteractionController
     private void AttachPopupRootDeactivated()
     {
         var popupRoot = TopLevel.GetTopLevel(_tagSuggestionsBorder) as WindowBase;
+        if (ReferenceEquals(popupRoot, _window))
+            popupRoot = null;
         if (ReferenceEquals(popupRoot, _attachedPopupRoot))
             return;
 
@@ -665,8 +674,10 @@ internal sealed class SearchBarInteractionController
     {
         var caretX = ResolveCaretXRelativeToSearchBox();
         var searchBoxWidth = _tagSearchBoxBorder.Bounds.Width;
-        var popupWidth = _tagSuggestionsBorder.Bounds.Width > 0
-            ? _tagSuggestionsBorder.Bounds.Width
+        var horizontalPadding = _tagSuggestionsBorder.Padding.Left + _tagSuggestionsBorder.Padding.Right;
+        var measuredGlassWidth = _tagSuggestionsBorder.Bounds.Width - horizontalPadding;
+        var popupWidth = measuredGlassWidth > 0
+            ? measuredGlassWidth
             : DefaultPopupMaxWidth;
         var clampedX = ClampPopupHorizontalOffset(caretX, searchBoxWidth, popupWidth);
         var anchorHeight = Math.Max(1, _tagSearchBoxBorder.Bounds.Height);

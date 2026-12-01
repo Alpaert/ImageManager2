@@ -194,6 +194,12 @@ public static class DynamicThemePaletteGenerator
         var clampedVis = Math.Clamp(visibility, 0.10, 0.95);
         var scrimAlpha = (byte)Math.Clamp(Math.Round((1.0 - clampedVis * 0.72) * 255.0), 40, 238);
 
+        // 液态玻璃浮层（仅做低饱和同色系微染，配合 SrcOver 保留后方缩略图与壁纸的真实色彩）
+        var glassSat = hasWallpaper && followAccent ? Math.Clamp(asat * 0.55, 0.14, 0.34) : 0.06;
+        var (gr, gg, gb) = HslToRgb(ah, glassSat, isLight ? 0.92 : 0.14);
+        var (cr, cg, cb) = HslToRgb(ah, Math.Min(0.30, glassSat * 0.80), isLight ? 0.96 : 0.88);
+        var (br, bg, bb) = HslToRgb(ah, Math.Min(0.28, glassSat), isLight ? 0.16 : 0.88);
+
         if (!hasWallpaper)
         {
             return isLight
@@ -207,7 +213,17 @@ public static class DynamicThemePaletteGenerator
                     WorkspaceSurfaceBgHex: "#FFFFFFFF", WorkspaceFooterBgHex: "#FFF6F6F7",
                     WorkspaceInputBgHex: "#FFFFFFFF", WorkspaceHoverBgHex: "#FFE5E5EA",
                     WorkspaceLineHex: "#FFDDDDE3", WorkspaceTextHex: "#FF292930", WorkspaceMutedHex: "#FF656571",
-                    AccentContrastRatio: bestContrast)
+                    AccentContrastRatio: bestContrast,
+                    GlassSurfaceBgHex: "#54F6F7FA",
+                    GlassRevealHex: "#D4FFFFFF",
+                    GlassInputBgHex: "#80FFFFFF",
+                    GlassInputHoverBgHex: "#9CFFFFFF",
+                    GlassInputFocusBgHex: "#B4FFFFFF",
+                    GlassChipBgHex: "#68FFFFFF",
+                    GlassChipHoverBgHex: "#A2FFFFFF",
+                    GlassChipPressedBgHex: "#C2FFFFFF",
+                    GlassChipBorderHex: "#2A181C2A",
+                    GlassChipHoverBorderHex: "#48181C2A")
                 : new DynamicThemePalette(
                     IsLightTone: false, HasWallpaperSkin: false,
                     AccentHex: FormatArgb(255, ar, ag, ab), AccentHoverHex: accentHover, AccentForegroundHex: accentFg,
@@ -218,7 +234,17 @@ public static class DynamicThemePaletteGenerator
                     WorkspaceSurfaceBgHex: "#FF27272B", WorkspaceFooterBgHex: "#FF19191C",
                     WorkspaceInputBgHex: "#FF27272B", WorkspaceHoverBgHex: "#FF2B2B31",
                     WorkspaceLineHex: "#FF333338", WorkspaceTextHex: "#FFE8E8ED", WorkspaceMutedHex: "#FFA5A5AF",
-                    AccentContrastRatio: bestContrast);
+                    AccentContrastRatio: bestContrast,
+                    GlassSurfaceBgHex: "#761A1B24",
+                    GlassRevealHex: "#99FFFFFF",
+                    GlassInputBgHex: "#24FFFFFF",
+                    GlassInputHoverBgHex: "#32FFFFFF",
+                    GlassInputFocusBgHex: "#3CFFFFFF",
+                    GlassChipBgHex: "#1CFFFFFF",
+                    GlassChipHoverBgHex: "#34FFFFFF",
+                    GlassChipPressedBgHex: "#46FFFFFF",
+                    GlassChipBorderHex: "#2BFFFFFF",
+                    GlassChipHoverBorderHex: "#4DFFFFFF");
         }
 
         if (isLight)
@@ -238,7 +264,17 @@ public static class DynamicThemePaletteGenerator
                 WorkspaceLineHex: "#20141620",
                 WorkspaceTextHex: "#FF1F2028",
                 WorkspaceMutedHex: "#B8232530",
-                AccentContrastRatio: bestContrast);
+                AccentContrastRatio: bestContrast,
+                GlassSurfaceBgHex: FormatArgb(0x56, gr, gg, gb),
+                GlassRevealHex: FormatArgb(0xD8, cr, cg, cb),
+                GlassInputBgHex: FormatArgb(0x88, cr, cg, cb),
+                GlassInputHoverBgHex: FormatArgb(0xA4, cr, cg, cb),
+                GlassInputFocusBgHex: FormatArgb(0xBE, cr, cg, cb),
+                GlassChipBgHex: FormatArgb(0x70, cr, cg, cb),
+                GlassChipHoverBgHex: FormatArgb(0xA6, cr, cg, cb),
+                GlassChipPressedBgHex: FormatArgb(0xC6, cr, cg, cb),
+                GlassChipBorderHex: FormatArgb(0x28, br, bg, bb),
+                GlassChipHoverBorderHex: FormatArgb(0x48, br, bg, bb));
         }
 
         var sr = (byte)Math.Min(255, tr + 14);
@@ -259,7 +295,17 @@ public static class DynamicThemePaletteGenerator
             WorkspaceLineHex: "#22FFFFFF",
             WorkspaceTextHex: "#FFF3F3F7",
             WorkspaceMutedHex: "#B8EBECF5",
-            AccentContrastRatio: bestContrast);
+            AccentContrastRatio: bestContrast,
+            GlassSurfaceBgHex: FormatArgb(0x7A, gr, gg, gb),
+            GlassRevealHex: FormatArgb(0x9E, cr, cg, cb),
+            GlassInputBgHex: FormatArgb(0x24, cr, cg, cb),
+            GlassInputHoverBgHex: FormatArgb(0x32, cr, cg, cb),
+            GlassInputFocusBgHex: FormatArgb(0x3C, cr, cg, cb),
+            GlassChipBgHex: FormatArgb(0x1D, cr, cg, cb),
+            GlassChipHoverBgHex: FormatArgb(0x36, cr, cg, cb),
+            GlassChipPressedBgHex: FormatArgb(0x48, cr, cg, cb),
+            GlassChipBorderHex: FormatArgb(0x2E, br, bg, bb),
+            GlassChipHoverBorderHex: FormatArgb(0x4E, br, bg, bb));
     }
 
     public static double ComputeContrastRatio(byte r1, byte g1, byte b1, byte r2, byte g2, byte b2)

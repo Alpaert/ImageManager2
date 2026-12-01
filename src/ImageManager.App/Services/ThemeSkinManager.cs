@@ -287,7 +287,9 @@ public static class ThemeSkinManager
                 palette.WorkspaceLineHex,
                 palette.WorkspaceTextHex,
                 palette.WorkspaceMutedHex,
-                palette.WorkspaceHoverBgHex)
+                palette.WorkspaceHoverBgHex,
+                palette.GlassSurfaceBgHex,
+                palette.GlassChipBgHex)
             : "OFF";
 
         var sameMainWin = _styledMainWindowRef is not null
@@ -341,6 +343,20 @@ public static class ThemeSkinManager
                 winRes["CtrlBorderBrush"]  = ParseBrush(palette.WorkspaceLineHex, palette.IsLightTone ? "#26141620" : "#2EFFFFFF");
                 winRes["SecondaryFgBrush"] = new ImmutableSolidColorBrush(Color.Parse(palette.IsLightTone ? "#FF4A4D5A" : "#FFD0D2DE"));
                 winRes["MutedFgBrush"]     = new ImmutableSolidColorBrush(Color.Parse(palette.IsLightTone ? "#FF686B78" : "#FFA8AAB8"));
+
+                // 同步液态玻璃浮层与内部半透芯片色调，自动跟随壁纸主题主色与明暗透叠基调
+                winRes["TagPopupGlassSurfaceColor"]         = ParseColor(palette.GlassSurfaceBgHex, palette.IsLightTone ? "#56F6F7FA" : "#7A1A1B24");
+                winRes["TagPopupGlassRevealColor"]          = ParseColor(palette.GlassRevealHex, palette.IsLightTone ? "#D8FFFFFF" : "#9EFFFFFF");
+                winRes["TagPopupGlassInnerShadowColor"]     = Color.Parse(palette.IsLightTone ? "#24FFFFFF" : "#16FFFFFF");
+                winRes["TagPopupGlassHighlightOpacity"]     = palette.IsLightTone ? 0.85 : 0.44;
+                winRes["TagSuggestionInputBgBrush"]         = ParseBrush(palette.GlassInputBgHex, palette.IsLightTone ? "#88FFFFFF" : "#24FFFFFF");
+                winRes["TagSuggestionInputHoverBgBrush"]    = ParseBrush(palette.GlassInputHoverBgHex, palette.IsLightTone ? "#A4FFFFFF" : "#32FFFFFF");
+                winRes["TagSuggestionInputFocusBgBrush"]    = ParseBrush(palette.GlassInputFocusBgHex, palette.IsLightTone ? "#BEFFFFFF" : "#3CFFFFFF");
+                winRes["TagSuggestionChipBgBrush"]          = ParseBrush(palette.GlassChipBgHex, palette.IsLightTone ? "#70FFFFFF" : "#1DFFFFFF");
+                winRes["TagSuggestionChipHoverBgBrush"]     = ParseBrush(palette.GlassChipHoverBgHex, palette.IsLightTone ? "#A6FFFFFF" : "#36FFFFFF");
+                winRes["TagSuggestionChipPressedBgBrush"]   = ParseBrush(palette.GlassChipPressedBgHex, palette.IsLightTone ? "#C6FFFFFF" : "#48FFFFFF");
+                winRes["TagSuggestionChipBorderBrush"]      = ParseBrush(palette.GlassChipBorderHex, palette.IsLightTone ? "#28181C2A" : "#2EFFFFFF");
+                winRes["TagSuggestionChipHoverBorderBrush"] = ParseBrush(palette.GlassChipHoverBorderHex, palette.IsLightTone ? "#48181C2A" : "#4EFFFFFF");
             }
             else
             {
@@ -532,8 +548,26 @@ public static class ThemeSkinManager
         "CtrlHoverBgBrush",
         "CtrlBorderBrush",
         "SecondaryFgBrush",
-        "MutedFgBrush"
+        "MutedFgBrush",
+        "TagPopupGlassSurfaceColor",
+        "TagPopupGlassRevealColor",
+        "TagPopupGlassInnerShadowColor",
+        "TagPopupGlassHighlightOpacity",
+        "TagSuggestionInputBgBrush",
+        "TagSuggestionInputHoverBgBrush",
+        "TagSuggestionInputFocusBgBrush",
+        "TagSuggestionChipBgBrush",
+        "TagSuggestionChipHoverBgBrush",
+        "TagSuggestionChipPressedBgBrush",
+        "TagSuggestionChipBorderBrush",
+        "TagSuggestionChipHoverBorderBrush"
     ];
+
+    private static Color ParseColor(string hex, string fallbackHex)
+    {
+        try { return Color.Parse(hex); }
+        catch { return Color.Parse(fallbackHex); }
+    }
 
     private static IBrush ParseBrush(string hex, string fallbackHex)
     {

@@ -157,6 +157,50 @@ public sealed class WallpaperSkinTests
     }
 
     [Fact]
+    public void BuildPalette_LiquidGlassTokensFollowWallpaperAccentHueAndToneMode()
+    {
+        var warmLight = DynamicThemePaletteGenerator.BuildPalette(
+            hasWallpaper: true,
+            isDarkThemeFallback: false,
+            toneMode: WallpaperToneMode.Light,
+            averageLuminance: 0.78,
+            followAccent: true,
+            accentHex: "#C89B4B",
+            visibility: 0.68);
+
+        var coolLight = DynamicThemePaletteGenerator.BuildPalette(
+            hasWallpaper: true,
+            isDarkThemeFallback: false,
+            toneMode: WallpaperToneMode.Light,
+            averageLuminance: 0.78,
+            followAccent: true,
+            accentHex: "#3B82F6",
+            visibility: 0.68);
+
+        var warmDark = DynamicThemePaletteGenerator.BuildPalette(
+            hasWallpaper: true,
+            isDarkThemeFallback: true,
+            toneMode: WallpaperToneMode.Dark,
+            averageLuminance: 0.24,
+            followAccent: true,
+            accentHex: "#C89B4B",
+            visibility: 0.68);
+
+        Assert.True(DynamicThemePaletteGenerator.TryParseHex(warmLight.GlassSurfaceBgHex, out var wlr, out _, out var wlb));
+        Assert.True(DynamicThemePaletteGenerator.TryParseHex(coolLight.GlassSurfaceBgHex, out var clr, out _, out var clb));
+        Assert.True(DynamicThemePaletteGenerator.TryParseHex(warmDark.GlassSurfaceBgHex, out var wdr, out _, out var wdb));
+
+        // 暖色壁纸玻璃偏暖（R > B），冷蓝壁纸玻璃偏冷（B > R）
+        Assert.True(wlr > wlb, $"Expected warm light glass R>B, got {warmLight.GlassSurfaceBgHex}");
+        Assert.True(clb > clr, $"Expected cool light glass B>R, got {coolLight.GlassSurfaceBgHex}");
+        Assert.True(wdr > wdb, $"Expected warm dark glass R>B, got {warmDark.GlassSurfaceBgHex}");
+
+        // 浅色透叠玻璃显著亮于深色透叠玻璃，且保持半透以透出后方真实色彩
+        Assert.True(wlr > 200 && wdr < 80, $"Expected light/dark glass contrast, got {warmLight.GlassSurfaceBgHex} vs {warmDark.GlassSurfaceBgHex}");
+        Assert.NotEqual(warmLight.GlassChipBgHex, coolLight.GlassChipBgHex);
+    }
+
+    [Fact]
     public void WallpaperSkinConfig_FromSettingsClampsOutOfRangeValues()
     {
         var cfg = WallpaperSkinConfig.FromSettings(new AppSettings
