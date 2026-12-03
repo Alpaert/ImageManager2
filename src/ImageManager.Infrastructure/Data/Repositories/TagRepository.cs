@@ -106,40 +106,50 @@ public class TagRepository : ITagRepository
         _tagBitmapCache?.InvalidateTagIds([oldId.Value, newId.Value]);
     }
 
-    public async Task<List<string>> GetFavoritesAsync()
+    public Task<List<string>> GetFavoritesAsync()
     {
-        using var conn = _dbFactory.CreateConnection();
-        var results = await conn.QueryAsync<string>(
-            "SELECT Name FROM FavoriteTag ORDER BY Name");
-        return results.ToList();
+        return Task.Run(async () =>
+        {
+            using var conn = _dbFactory.CreateConnection();
+            var results = await conn.QueryAsync<string>(
+                "SELECT Name FROM FavoriteTag ORDER BY Name").ConfigureAwait(false);
+            return results.ToList();
+        });
     }
 
-    public async Task DeleteTagAsync(string tagName)
+    public Task DeleteTagAsync(string tagName)
     {
-        using var conn = _dbFactory.CreateConnection();
-        using var txn = conn.BeginTransaction();
-        var tagId = await conn.ExecuteScalarAsync<long?>(
-            "SELECT Id FROM Tag WHERE Name = @Name COLLATE NOCASE",
-            new { Name = tagName.Trim() }, txn);
-        if (tagId == null) return;
+        var trimmed = tagName.Trim();
+        return Task.Run(async () =>
+        {
+            using var conn = _dbFactory.CreateConnection();
+            using var txn = conn.BeginTransaction();
+            var tagId = await conn.ExecuteScalarAsync<long?>(
+                "SELECT Id FROM Tag WHERE Name = @Name COLLATE NOCASE",
+                new { Name = trimmed }, txn).ConfigureAwait(false);
+            if (tagId == null) return;
 
-        await conn.ExecuteAsync(
-            "DELETE FROM ImageTag WHERE TagId = @Id", new { Id = tagId.Value }, txn);
-        await conn.ExecuteAsync(
-            "DELETE FROM Tag WHERE Id = @Id", new { Id = tagId.Value }, txn);
-        txn.Commit();
-        _tagBitmapCache?.InvalidateTagIds([tagId.Value]);
+            await conn.ExecuteAsync(
+                "DELETE FROM ImageTag WHERE TagId = @Id", new { Id = tagId.Value }, txn).ConfigureAwait(false);
+            await conn.ExecuteAsync(
+                "DELETE FROM Tag WHERE Id = @Id", new { Id = tagId.Value }, txn).ConfigureAwait(false);
+            txn.Commit();
+            _tagBitmapCache?.InvalidateTagIds([tagId.Value]);
+        });
     }
 
-    public async Task<List<string>> SearchTagsAsync(string keyword, int limit = 50)
+    public Task<List<string>> SearchTagsAsync(string keyword, int limit = 50)
     {
-        using var conn = _dbFactory.CreateConnection();
-        var results = await conn.QueryAsync<string>(@"
-            SELECT Name FROM Tag
-            WHERE Name LIKE @Keyword
-            ORDER BY Name
-            LIMIT @Limit",
-            new { Keyword = $"%{keyword}%", Limit = limit });
-        return results.ToList();
+        return Task.Run(async () =>
+        {
+            using var conn = _dbFactory.CreateConnection();
+            var results = await conn.QueryAsync<string>(@"
+                SELECT Name FROM Tag
+                WHERE Name LIKE @Keyword
+                ORDER BY Name
+                LIMIT @Limit",
+                new { Keyword = $"%{keyword}%", Limit = limit }).ConfigureAwait(false);
+            return results.ToList();
+        });
     }
 }

@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.IO;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using ImageManager.Common.Helpers;
 using ImageManager.Core.Models;
 using ImageManager.Core.Services;
 
@@ -1175,7 +1176,8 @@ public sealed partial class CustomLibraryManagerViewModel : ViewModelBase, IDisp
             if (currentTab == LibraryBuildTarget.Artist)
             {
                 int gpuMemMb = _appSettings.KaloscopeGpuMemLimitMb > 0 ? _appSettings.KaloscopeGpuMemLimitMb : 2048;
-                _kaloscopeArtistService?.ConfigureGpuMemLimitMb(gpuMemMb);
+                if (_kaloscopeArtistService != null)
+                    await Task.Run(() => _kaloscopeArtistService.ConfigureGpuMemLimitMb(gpuMemMb), ct);
             }
 
             int batchSize = currentTab == LibraryBuildTarget.Artist
@@ -1234,7 +1236,8 @@ public sealed partial class CustomLibraryManagerViewModel : ViewModelBase, IDisp
                 _appSettings.KaloscopeAutoReleaseSessionOnIdle &&
                 _kaloscopeArtistService?.IsModelLoaded == true)
             {
-                try { _kaloscopeArtistService.ReleaseSession(); } catch { }
+                try { await Task.Run(() => _kaloscopeArtistService.ReleaseSession()); }
+                catch (Exception ex) { AppLogger.Warn($"Release Kaloscope session failed: {ex.Message}"); }
             }
 
             IsCancelling = false;

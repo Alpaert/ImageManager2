@@ -168,7 +168,7 @@ public partial class CustomLibraryManagerWindow : Window
         bool hasSubdirs = false;
         try
         {
-            hasSubdirs = Directory.EnumerateDirectories(path).Any();
+            hasSubdirs = await Task.Run(() => Directory.EnumerateDirectories(path).Any());
         }
         catch
         {

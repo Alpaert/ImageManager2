@@ -64,7 +64,7 @@ public sealed class SidecarVectorStore : ISidecarVectorStore
         _synchronizer = dbFactory is not null ? new SidecarVectorSynchronizer(dbFactory) : null;
     }
 
-    public async Task EnsureSyncedFromDatabaseAsync(
+    public Task EnsureSyncedFromDatabaseAsync(
         string modelKey,
         string modelVersion,
         int expectedDimension,
@@ -72,19 +72,23 @@ public sealed class SidecarVectorStore : ISidecarVectorStore
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (_synchronizer is null)
-            return;
+            return Task.CompletedTask;
 
-        var gate = GetGate(modelKey, modelVersion);
-        await gate.WaitAsync(ct).ConfigureAwait(false);
-        try
+        return Task.Run(async () =>
         {
-            await _synchronizer.EnsureSyncedLockedAsync(this, modelKey, modelVersion, expectedDimension, ct)
-                .ConfigureAwait(false);
-        }
-        finally
-        {
-            gate.Release();
-        }
+            ct.ThrowIfCancellationRequested();
+            var gate = GetGate(modelKey, modelVersion);
+            await gate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await _synchronizer.EnsureSyncedLockedAsync(this, modelKey, modelVersion, expectedDimension, ct)
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }, CancellationToken.None);
     }
 
     public async Task<SidecarVectorSearchResult> SearchTopKAsync(

@@ -95,53 +95,56 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
         }
     }
 
-    public async Task<List<SimilaritySearchResult>> SearchByTextAsync(
+    public Task<List<SimilaritySearchResult>> SearchByTextAsync(
         string query,
         IEnumerable<string> candidates,
         int limit = 50,
         CancellationToken ct = default)
     {
         var candidatePaths = candidates.ToArray();
-        var watch = Stopwatch.StartNew();
-        AppLogger.Memory($"SimilarSearch.Start kind=text mode={SimilaritySearchMode.Semantic} candidates={candidatePaths.Length} managedMB={GetManagedMemoryMb():F1}");
-        List<SimilaritySearchResult>? results = null;
-        try
+        return Task.Run(async () =>
         {
-            var embeddingWatch = Stopwatch.StartNew();
-            float[] queryVector;
+            var watch = Stopwatch.StartNew();
+            AppLogger.Memory($"SimilarSearch.Start kind=text mode={SimilaritySearchMode.Semantic} candidates={candidatePaths.Length} managedMB={GetManagedMemoryMb():F1}");
+            List<SimilaritySearchResult>? results = null;
             try
             {
-                queryVector = await _semanticEmbedding.GetTextEmbeddingAsync(query, ct);
-            }
-            finally
-            {
-                AppLogger.Memory($"SimilarSearch.TextEmbedding elapsedMs={embeddingWatch.ElapsedMilliseconds}");
-            }
+                var embeddingWatch = Stopwatch.StartNew();
+                float[] queryVector;
+                try
+                {
+                    queryVector = await _semanticEmbedding.GetTextEmbeddingAsync(query, ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    AppLogger.Memory($"SimilarSearch.TextEmbedding elapsedMs={embeddingWatch.ElapsedMilliseconds}");
+                }
 
-            var vectorWatch = Stopwatch.StartNew();
-            try
-            {
-                results = await SearchVectorsAsync(
-                    queryVector,
-                    candidatePaths,
-                    SimilaritySearchMode.Semantic,
-                    null,
-                    limit,
-                    ct);
+                var vectorWatch = Stopwatch.StartNew();
+                try
+                {
+                    results = await SearchVectorsAsync(
+                        queryVector,
+                        candidatePaths,
+                        SimilaritySearchMode.Semantic,
+                        null,
+                        limit,
+                        ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    AppLogger.Memory($"SimilarSearch.VectorStage elapsedMs={vectorWatch.ElapsedMilliseconds} results={results?.Count ?? -1}");
+                }
+                return results;
             }
             finally
             {
-                AppLogger.Memory($"SimilarSearch.VectorStage elapsedMs={vectorWatch.ElapsedMilliseconds} results={results?.Count ?? -1}");
+                AppLogger.Memory($"SimilarSearch.End kind=text mode={SimilaritySearchMode.Semantic} elapsedMs={watch.ElapsedMilliseconds} results={results?.Count ?? -1} managedMB={GetManagedMemoryMb():F1}");
             }
-            return results;
-        }
-        finally
-        {
-            AppLogger.Memory($"SimilarSearch.End kind=text mode={SimilaritySearchMode.Semantic} elapsedMs={watch.ElapsedMilliseconds} results={results?.Count ?? -1} managedMB={GetManagedMemoryMb():F1}");
-        }
+        }, CancellationToken.None);
     }
 
-    public async Task<List<SimilaritySearchResult>> SearchByImageInScopeAsync(
+    public Task<List<SimilaritySearchResult>> SearchByImageInScopeAsync(
         string baseFilePath,
         SearchIdScope scope,
         SimilaritySearchMode mode,
@@ -150,33 +153,36 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
     {
         ArgumentNullException.ThrowIfNull(scope);
         if (limit <= 0 || scope.IsEmpty)
-            return [];
+            return Task.FromResult<List<SimilaritySearchResult>>([]);
         if (_scopeResolver is null)
             throw new InvalidOperationException("ID-scope search requires ISearchScopeResolver.");
 
-        var watch = Stopwatch.StartNew();
-        var excludedId = await _scopeResolver.GetImageIdByPathAsync(baseFilePath, ct);
-        var effectiveScope = excludedId is { } id ? scope.Excluding(id) : scope;
-        if (effectiveScope.IsEmpty)
-            return [];
-
-        if (mode == SimilaritySearchMode.Perceptual)
-            return await SearchPerceptualByIdScopeAsync(baseFilePath, effectiveScope, limit, watch, ct);
-
-        var queryVector = mode switch
+        return Task.Run(async () =>
         {
-            SimilaritySearchMode.Semantic => await _semanticEmbedding.GetImageEmbeddingAsync(baseFilePath, ct),
-            SimilaritySearchMode.Atmosphere => await Task.Run(() => ImageSignatureService.ComputeAtmosphere(baseFilePath), ct),
-            SimilaritySearchMode.Color => await Task.Run(() => ImageSignatureService.ComputeColor(baseFilePath), ct),
-            _ => []
-        };
-        if (queryVector.Length == 0)
-            return [];
+            var watch = Stopwatch.StartNew();
+            var excludedId = await _scopeResolver.GetImageIdByPathAsync(baseFilePath, ct).ConfigureAwait(false);
+            var effectiveScope = excludedId is { } id ? scope.Excluding(id) : scope;
+            if (effectiveScope.IsEmpty)
+                return [];
 
-        return await SearchVectorByIdScopeAsync(queryVector, effectiveScope, mode, limit, watch, ct);
+            if (mode == SimilaritySearchMode.Perceptual)
+                return await SearchPerceptualByIdScopeAsync(baseFilePath, effectiveScope, limit, watch, ct).ConfigureAwait(false);
+
+            var queryVector = mode switch
+            {
+                SimilaritySearchMode.Semantic => await _semanticEmbedding.GetImageEmbeddingAsync(baseFilePath, ct).ConfigureAwait(false),
+                SimilaritySearchMode.Atmosphere => ImageSignatureService.ComputeAtmosphere(baseFilePath),
+                SimilaritySearchMode.Color => ImageSignatureService.ComputeColor(baseFilePath),
+                _ => []
+            };
+            if (queryVector.Length == 0)
+                return [];
+
+            return await SearchVectorByIdScopeAsync(queryVector, effectiveScope, mode, limit, watch, ct).ConfigureAwait(false);
+        }, CancellationToken.None);
     }
 
-    public async Task<List<SimilaritySearchResult>> SearchByTextInScopeAsync(
+    public Task<List<SimilaritySearchResult>> SearchByTextInScopeAsync(
         string query,
         SearchIdScope scope,
         int limit = 50,
@@ -184,16 +190,19 @@ public sealed class SimilarImageService : ISimilarImageService, IDisposable
     {
         ArgumentNullException.ThrowIfNull(scope);
         if (limit <= 0 || scope.IsEmpty)
-            return [];
+            return Task.FromResult<List<SimilaritySearchResult>>([]);
         if (_scopeResolver is null)
             throw new InvalidOperationException("ID-scope search requires ISearchScopeResolver.");
 
-        var watch = Stopwatch.StartNew();
-        var queryVector = await _semanticEmbedding.GetTextEmbeddingAsync(query, ct);
-        if (queryVector.Length == 0)
-            return [];
+        return Task.Run(async () =>
+        {
+            var watch = Stopwatch.StartNew();
+            var queryVector = await _semanticEmbedding.GetTextEmbeddingAsync(query, ct).ConfigureAwait(false);
+            if (queryVector.Length == 0)
+                return [];
 
-        return await SearchVectorByIdScopeAsync(queryVector, scope, SimilaritySearchMode.Semantic, limit, watch, ct);
+            return await SearchVectorByIdScopeAsync(queryVector, scope, SimilaritySearchMode.Semantic, limit, watch, ct).ConfigureAwait(false);
+        }, CancellationToken.None);
     }
 
     private async Task<List<SimilaritySearchResult>> SearchVectorByIdScopeAsync(

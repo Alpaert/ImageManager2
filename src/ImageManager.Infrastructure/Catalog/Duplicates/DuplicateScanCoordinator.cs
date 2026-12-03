@@ -43,12 +43,21 @@ public sealed class DuplicateScanCoordinator
         _hydrator = new DuplicateCandidateHydrator(dbFactory);
     }
 
-    public async Task<DuplicateScanResult> ScanAsync(
+    public Task<DuplicateScanResult> ScanAsync(
         DuplicateScanRequest request,
         IProgress<DuplicateScanProgress>? progress = null,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        return Task.Run(() => ScanCoreAsync(request, progress, ct), CancellationToken.None);
+    }
+
+    private async Task<DuplicateScanResult> ScanCoreAsync(
+        DuplicateScanRequest request,
+        IProgress<DuplicateScanProgress>? progress,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
         var watch = Stopwatch.StartNew();
 
         try

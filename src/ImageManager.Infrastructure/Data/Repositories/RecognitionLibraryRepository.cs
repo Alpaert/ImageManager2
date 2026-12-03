@@ -316,21 +316,24 @@ public sealed class RecognitionLibraryRepository : IRecognitionLibraryRepository
             return 0;
         }, ct);
 
-    public Task<int> ImportRootFoldersAsEntriesAsync(
+    public async Task<int> ImportRootFoldersAsEntriesAsync(
         LibraryBuildTarget target,
         string rootDirectory,
         bool includeSubdirs = false,
         CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(rootDirectory) || !Directory.Exists(rootDirectory))
-            throw new DirectoryNotFoundException($"参考根目录不存在: {rootDirectory}");
-
-        var subDirs = Directory.GetDirectories(rootDirectory);
+        var subDirs = await Task.Run(() =>
+        {
+            ct.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(rootDirectory) || !Directory.Exists(rootDirectory))
+                throw new DirectoryNotFoundException($"参考根目录不存在: {rootDirectory}");
+            return Directory.GetDirectories(rootDirectory);
+        }, CancellationToken.None).ConfigureAwait(false);
         if (subDirs.Length == 0)
-            return Task.FromResult(0);
+            return 0;
 
         var targetStr = ToDbTarget(target);
-        return WriteAsync(async (conn, txn, token) =>
+        return await WriteAsync(async (conn, txn, token) =>
         {
             var nowUtc = DateTime.UtcNow.ToString("o");
             var existingEntries = (await conn.QueryAsync<EntryDbRow>(Cmd(

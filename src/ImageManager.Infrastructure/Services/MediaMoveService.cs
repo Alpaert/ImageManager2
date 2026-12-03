@@ -35,12 +35,20 @@ public sealed class MediaMoveService : IMediaMoveService
         _versionTracker = versionTracker;
     }
 
-    public async Task<MediaMoveBatchResult> MoveFilesAsync(
+    public Task<MediaMoveBatchResult> MoveFilesAsync(
         MediaMoveRequest request,
         IProgress<MediaMoveProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        return Task.Run(() => MoveFilesCoreAsync(request, progress, cancellationToken), CancellationToken.None);
+    }
+
+    private async Task<MediaMoveBatchResult> MoveFilesCoreAsync(
+        MediaMoveRequest request,
+        IProgress<MediaMoveProgress>? progress,
+        CancellationToken cancellationToken)
+    {
         var sourcePaths = request.SourcePaths ?? [];
         var targetDir = request.TargetDirectory;
         var opId = request.OperationId ?? Guid.NewGuid().ToString("N");
@@ -224,12 +232,20 @@ public sealed class MediaMoveService : IMediaMoveService
             compensationFailedCount);
     }
 
-    public async Task<MediaMoveItemResult> MoveDirectoryAsync(
+    public Task<MediaMoveItemResult> MoveDirectoryAsync(
         DirectoryMoveRequest request,
         IProgress<MediaMoveProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        return Task.Run(() => MoveDirectoryCoreAsync(request, progress, cancellationToken), CancellationToken.None);
+    }
+
+    private async Task<MediaMoveItemResult> MoveDirectoryCoreAsync(
+        DirectoryMoveRequest request,
+        IProgress<MediaMoveProgress>? progress,
+        CancellationToken cancellationToken)
+    {
         var sourceDir = request.SourceDirectory;
         var targetParentDir = request.TargetParentDirectory;
         var opId = request.OperationId ?? Guid.NewGuid().ToString("N");
@@ -374,9 +390,14 @@ public sealed class MediaMoveService : IMediaMoveService
         }
     }
 
-    public async Task<IReadOnlyList<MediaMoveItemResult>> RecoverPendingMovesAsync(
+    public Task<IReadOnlyList<MediaMoveItemResult>> RecoverPendingMovesAsync(
         CancellationToken cancellationToken = default)
+        => Task.Run(() => RecoverPendingMovesCoreAsync(cancellationToken), CancellationToken.None);
+
+    private async Task<IReadOnlyList<MediaMoveItemResult>> RecoverPendingMovesCoreAsync(
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         using var conn = _dbFactory.CreateConnection();
         var pending = (await conn.QueryAsync<(long Id, string OperationId, string ItemType, string SourcePath, string TargetPath, long? TargetFolderId, string State)>(@"
             SELECT Id, OperationId, ItemType, SourcePath, TargetPath, TargetFolderId, State

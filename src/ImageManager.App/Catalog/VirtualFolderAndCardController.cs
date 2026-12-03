@@ -371,8 +371,10 @@ internal sealed class VirtualFolderAndCardController
             "选择要重新生成缩略图的文件夹范围。", "开始生成", true);
         if (recursive == null) return;
 
-        var items = MediaContextActionCoordinator.CreateTemporaryImageItems(
-            FolderContentOperations.EnumerateMediaFiles(_folderCardPath, recursive.Value));
+        vm.StatusText = "正在扫描文件夹媒体…";
+        var mediaPaths = await Task.Run(() => FolderContentOperations.EnumerateMediaFiles(_folderCardPath, recursive.Value));
+        var items = MediaContextActionCoordinator.CreateTemporaryImageItems(mediaPaths);
+        vm.StatusText = $"正在重新生成 {items.Count} 个缩略图…";
         await vm.PageManager.RegenerateThumbnailsAsync(items);
         vm.RefreshDetailsForFiles(items.Select(item => item.FilePath), reloadThumbnail: true);
         await vm.RefreshFolderItemsAsync();

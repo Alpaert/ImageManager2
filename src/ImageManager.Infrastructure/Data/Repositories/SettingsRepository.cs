@@ -16,11 +16,11 @@ public class SettingsRepository : ISettingsRepository, IDisposable
 
     public SettingsRepository(IDbContextFactory dbFactory) => _dbFactory = dbFactory;
 
-    public async Task<AppSettings> LoadAsync()
+    public Task<AppSettings> LoadAsync() => Task.Run(async () =>
     {
         using var conn = _dbFactory.CreateConnection();
         var rows = await conn.QueryAsync<(string Key, string Value)>(
-            "SELECT Key, Value FROM AppSetting");
+            "SELECT Key, Value FROM AppSetting").ConfigureAwait(false);
         var dict = rows.ToDictionary(r => r.Key, r => r.Value, StringComparer.OrdinalIgnoreCase);
         if (!dict.ContainsKey(nameof(AppSettings.PerceptualSearchResultMode)) &&
             dict.TryGetValue("VectorSearchResultMode", out var legacySearchMode))
@@ -45,17 +45,17 @@ public class SettingsRepository : ISettingsRepository, IDisposable
         }
 
         return settings;
-    }
+    });
 
-    public async Task SaveAsync(AppSettings settings)
+    public Task SaveAsync(AppSettings settings) => Task.Run(async () =>
     {
-        await _saveLock.WaitAsync();
+        await _saveLock.WaitAsync().ConfigureAwait(false);
         try
         {
             using var conn = _dbFactory.CreateConnection();
             using var txn = conn.BeginTransaction();
 
-            await conn.ExecuteAsync("DELETE FROM AppSetting", transaction: txn);
+            await conn.ExecuteAsync("DELETE FROM AppSetting", transaction: txn).ConfigureAwait(false);
 
             var props = AppSettingProperties;
             foreach (var prop in props)
@@ -75,7 +75,7 @@ public class SettingsRepository : ISettingsRepository, IDisposable
 
                 await conn.ExecuteAsync(
                     "INSERT OR REPLACE INTO AppSetting (Key, Value) VALUES (@Key, @Value)",
-                    new { Key = prop.Name, Value = str }, txn);
+                    new { Key = prop.Name, Value = str }, txn).ConfigureAwait(false);
             }
 
             txn.Commit();
@@ -84,7 +84,7 @@ public class SettingsRepository : ISettingsRepository, IDisposable
         {
             _saveLock.Release();
         }
-    }
+    });
 
     public void Dispose() => _saveLock.Dispose();
 

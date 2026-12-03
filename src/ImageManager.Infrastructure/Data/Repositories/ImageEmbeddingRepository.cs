@@ -980,103 +980,111 @@ public sealed class ImageEmbeddingRepository : IImageEmbeddingRepository
         return result;
     }
 
-    public async Task<Dictionary<string, int>> GetTagHitCountsBySourceAsync(
+    public Task<Dictionary<string, int>> GetTagHitCountsBySourceAsync(
         IReadOnlyCollection<string> sources,
         CancellationToken ct = default)
     {
-        var result = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         if (sources == null || sources.Count == 0)
-            return result;
+            return Task.FromResult(new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase));
 
         var validSources = sources.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct().ToArray();
         if (validSources.Length == 0)
+            return Task.FromResult(new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase));
+
+        return Task.Run(async () =>
+        {
+            ct.ThrowIfCancellationRequested();
+            var result = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            bool allKaloscope = validSources.All(s =>
+                s is KaloscopeArtistConstants.SelfTrainedTagSource or KaloscopeArtistConstants.BuiltInTagSource);
+            bool isCharacterOnly = validSources.Length == 1 &&
+                string.Equals(validSources[0], "CharacterEmbedding", StringComparison.Ordinal);
+
+            string sql;
+            object? param = null;
+            if (allKaloscope)
+            {
+                sql = $"""
+                    SELECT t.Name, COUNT(DISTINCT it.ImageMetaId) AS HitCount
+                    FROM ImageTag it
+                    INNER JOIN Tag t ON t.Id = it.TagId
+                    WHERE it.Source IN ('{KaloscopeArtistConstants.SelfTrainedTagSource}', '{KaloscopeArtistConstants.BuiltInTagSource}')
+                      AND it.Source IN @Sources
+                    GROUP BY t.Name
+                    """;
+                param = new { Sources = validSources };
+            }
+            else if (isCharacterOnly)
+            {
+                sql = """
+                    SELECT t.Name, COUNT(DISTINCT it.ImageMetaId) AS HitCount
+                    FROM ImageTag it
+                    INNER JOIN Tag t ON t.Id = it.TagId
+                    WHERE it.Source = 'CharacterEmbedding'
+                    GROUP BY t.Name
+                    """;
+            }
+            else
+            {
+                sql = """
+                    SELECT t.Name, COUNT(DISTINCT it.ImageMetaId) AS HitCount
+                    FROM ImageTag it
+                    INNER JOIN Tag t ON t.Id = it.TagId
+                    WHERE it.Source IN @Sources
+                    GROUP BY t.Name
+                    """;
+                param = new { Sources = validSources };
+            }
+
+            using var conn = _dbFactory.CreateConnection();
+            var rows = await conn.QueryAsync<(string Name, int HitCount)>(new CommandDefinition(
+                sql,
+                param,
+                cancellationToken: ct)).ConfigureAwait(false);
+
+            foreach (var row in rows)
+            {
+                if (string.IsNullOrWhiteSpace(row.Name))
+                    continue;
+                result[row.Name] = result.GetValueOrDefault(row.Name) + row.HitCount;
+            }
+
             return result;
-
-        bool allKaloscope = validSources.All(s =>
-            s is KaloscopeArtistConstants.SelfTrainedTagSource or KaloscopeArtistConstants.BuiltInTagSource);
-        bool isCharacterOnly = validSources.Length == 1 &&
-            string.Equals(validSources[0], "CharacterEmbedding", StringComparison.Ordinal);
-
-        string sql;
-        object? param = null;
-        if (allKaloscope)
-        {
-            sql = $"""
-                SELECT t.Name, COUNT(DISTINCT it.ImageMetaId) AS HitCount
-                FROM ImageTag it
-                INNER JOIN Tag t ON t.Id = it.TagId
-                WHERE it.Source IN ('{KaloscopeArtistConstants.SelfTrainedTagSource}', '{KaloscopeArtistConstants.BuiltInTagSource}')
-                  AND it.Source IN @Sources
-                GROUP BY t.Name
-                """;
-            param = new { Sources = validSources };
-        }
-        else if (isCharacterOnly)
-        {
-            sql = """
-                SELECT t.Name, COUNT(DISTINCT it.ImageMetaId) AS HitCount
-                FROM ImageTag it
-                INNER JOIN Tag t ON t.Id = it.TagId
-                WHERE it.Source = 'CharacterEmbedding'
-                GROUP BY t.Name
-                """;
-        }
-        else
-        {
-            sql = """
-                SELECT t.Name, COUNT(DISTINCT it.ImageMetaId) AS HitCount
-                FROM ImageTag it
-                INNER JOIN Tag t ON t.Id = it.TagId
-                WHERE it.Source IN @Sources
-                GROUP BY t.Name
-                """;
-            param = new { Sources = validSources };
-        }
-
-        using var conn = _dbFactory.CreateConnection();
-        var rows = await conn.QueryAsync<(string Name, int HitCount)>(new CommandDefinition(
-            sql,
-            param,
-            cancellationToken: ct)).ConfigureAwait(false);
-
-        foreach (var row in rows)
-        {
-            if (string.IsNullOrWhiteSpace(row.Name))
-                continue;
-            result[row.Name] = result.GetValueOrDefault(row.Name) + row.HitCount;
-        }
-
-        return result;
+        }, CancellationToken.None);
     }
 
-    public async Task<int> DeleteTagsByNameAndSourcesAsync(
+    public Task<int> DeleteTagsByNameAndSourcesAsync(
         string tagName,
         IReadOnlyCollection<string> sources,
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(tagName) || sources == null || sources.Count == 0)
-            return 0;
+            return Task.FromResult(0);
 
         var trimmed = tagName.Trim();
         var validSources = sources.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct().ToArray();
         if (validSources.Length == 0)
-            return 0;
+            return Task.FromResult(0);
 
-        using var writer = await MetadataWriteCoordinator.EnterAsync(_dbFactory, ct).ConfigureAwait(false);
-        using var conn = _dbFactory.CreateConnection();
-        using var txn = conn.BeginTransaction(deferred: false);
+        return Task.Run(async () =>
+        {
+            ct.ThrowIfCancellationRequested();
+            using var writer = await MetadataWriteCoordinator.EnterAsync(_dbFactory, ct).ConfigureAwait(false);
+            using var conn = _dbFactory.CreateConnection();
+            using var txn = conn.BeginTransaction(deferred: false);
 
-        var deleted = await conn.ExecuteAsync(new CommandDefinition("""
-            DELETE FROM ImageTag
-            WHERE TagId IN (SELECT Id FROM Tag WHERE Name = @TagName COLLATE NOCASE)
-              AND Source IN @Sources
-            """,
-            new { TagName = trimmed, Sources = validSources },
-            txn,
-            cancellationToken: ct)).ConfigureAwait(false);
+            var deleted = await conn.ExecuteAsync(new CommandDefinition("""
+                DELETE FROM ImageTag
+                WHERE TagId IN (SELECT Id FROM Tag WHERE Name = @TagName COLLATE NOCASE)
+                  AND Source IN @Sources
+                """,
+                new { TagName = trimmed, Sources = validSources },
+                txn,
+                cancellationToken: ct)).ConfigureAwait(false);
 
-        txn.Commit();
-        return deleted;
+            txn.Commit();
+            return deleted;
+        }, CancellationToken.None);
     }
 
     private sealed class ReusableEmbeddingRow

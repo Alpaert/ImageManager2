@@ -23,21 +23,26 @@ public sealed class CharacterTagSuppressionRepository : ICharacterTagSuppression
         return SuppressBatchAsync(rows);
     }
 
-    public async Task SuppressBatchAsync(IReadOnlyList<(long ImageMetaId, string TagName)> suppressions)
+    public Task SuppressBatchAsync(IReadOnlyList<(long ImageMetaId, string TagName)> suppressions)
     {
-        if (suppressions.Count == 0) return;
+        if (suppressions.Count == 0) return Task.CompletedTask;
+        var normalized = Normalize(suppressions).ToArray();
+        if (normalized.Length == 0) return Task.CompletedTask;
 
-        using var conn = _dbFactory.CreateConnection();
-        using var txn = conn.BeginTransaction();
-        foreach (var (imageMetaId, tagName) in Normalize(suppressions))
+        return Task.Run(async () =>
         {
-            await conn.ExecuteAsync(@"
-                INSERT OR IGNORE INTO SuppressedCharacterTag (ImageMetaId, TagName)
-                VALUES (@ImageMetaId, @TagName)",
-                new { ImageMetaId = imageMetaId, TagName = tagName },
-                txn);
-        }
-        txn.Commit();
+            using var conn = _dbFactory.CreateConnection();
+            using var txn = conn.BeginTransaction();
+            foreach (var (imageMetaId, tagName) in normalized)
+            {
+                await conn.ExecuteAsync(@"
+                    INSERT OR IGNORE INTO SuppressedCharacterTag (ImageMetaId, TagName)
+                    VALUES (@ImageMetaId, @TagName)",
+                    new { ImageMetaId = imageMetaId, TagName = tagName },
+                    txn).ConfigureAwait(false);
+            }
+            txn.Commit();
+        });
     }
 
     public Task UnsuppressAsync(long imageMetaId, IEnumerable<string> tagNames)
@@ -51,22 +56,27 @@ public sealed class CharacterTagSuppressionRepository : ICharacterTagSuppression
         return UnsuppressBatchAsync(rows);
     }
 
-    public async Task UnsuppressBatchAsync(IReadOnlyList<(long ImageMetaId, string TagName)> suppressions)
+    public Task UnsuppressBatchAsync(IReadOnlyList<(long ImageMetaId, string TagName)> suppressions)
     {
-        if (suppressions.Count == 0) return;
+        if (suppressions.Count == 0) return Task.CompletedTask;
+        var normalized = Normalize(suppressions).ToArray();
+        if (normalized.Length == 0) return Task.CompletedTask;
 
-        using var conn = _dbFactory.CreateConnection();
-        using var txn = conn.BeginTransaction();
-        foreach (var (imageMetaId, tagName) in Normalize(suppressions))
+        return Task.Run(async () =>
         {
-            await conn.ExecuteAsync(@"
-                DELETE FROM SuppressedCharacterTag
-                WHERE ImageMetaId = @ImageMetaId
-                  AND TagName = @TagName COLLATE NOCASE",
-                new { ImageMetaId = imageMetaId, TagName = tagName },
-                txn);
-        }
-        txn.Commit();
+            using var conn = _dbFactory.CreateConnection();
+            using var txn = conn.BeginTransaction();
+            foreach (var (imageMetaId, tagName) in normalized)
+            {
+                await conn.ExecuteAsync(@"
+                    DELETE FROM SuppressedCharacterTag
+                    WHERE ImageMetaId = @ImageMetaId
+                      AND TagName = @TagName COLLATE NOCASE",
+                    new { ImageMetaId = imageMetaId, TagName = tagName },
+                    txn).ConfigureAwait(false);
+            }
+            txn.Commit();
+        });
     }
 
     public async Task<HashSet<string>> GetSuppressedTagsAsync(long imageMetaId)

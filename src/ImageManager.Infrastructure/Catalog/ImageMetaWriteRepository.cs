@@ -149,13 +149,13 @@ public sealed class ImageMetaWriteRepository : IImageMetaWriteRepository
             new { FolderId = folderId, FilePath = filePath });
     }
 
-    public async Task<int> UnlinkFolderIdAsync(long folderId)
+    public Task<int> UnlinkFolderIdAsync(long folderId) => Task.Run(async () =>
     {
         using var conn = _dbFactory.CreateConnection();
         return await conn.ExecuteAsync(
             "UPDATE ImageMeta SET FolderId = 0 WHERE FolderId = @FolderId",
-            new { FolderId = folderId });
-    }
+            new { FolderId = folderId }).ConfigureAwait(false);
+    });
 
     public async Task<int> UnlinkOrphanFolderIdsAsync()
     {

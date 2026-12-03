@@ -1,3 +1,4 @@
+using ImageManager.App.Helpers;
 using ImageManager.App.Services;
 using ImageManager.Common.Helpers;
 using ImageManager.Core.Catalog;
@@ -97,10 +98,11 @@ public sealed class MediaFileTransferCoordinator
 
         var cts = ReplaceCts(ref _mediaMoveCts, ct, out var token);
         _setStatusText("正在移动...");
-        var progress = new Progress<MediaMoveProgress>(p => _setStatusText($"正在移动文件 ({p.Processed}/{p.Total})..."));
+        var progress = new CoalescingProgress<MediaMoveProgress>(p => _setStatusText($"正在移动文件 ({p.Processed}/{p.Total})..."));
         try
         {
             var result = await _mediaMoveService.MoveFilesAsync(new MediaMoveRequest(filePaths, targetDir), progress, cancellationToken: token);
+            progress.Stop();
             var moved = result.Items.Where(item => item.Status == MediaMoveItemStatus.Success).ToArray();
             foreach (var item in moved)
             {
@@ -135,15 +137,18 @@ public sealed class MediaFileTransferCoordinator
         }
         catch (OperationCanceledException)
         {
+            progress.Stop();
             _setStatusText("文件移动已取消");
         }
         catch (Exception ex)
         {
+            progress.Stop();
             _setStatusText($"移动文件失败: {ex.Message}");
             AppLogger.Error($"Move files failed: {ex}");
         }
         finally
         {
+            progress.Stop();
             ReleaseCts(ref _mediaMoveCts, cts);
         }
     }
@@ -162,12 +167,13 @@ public sealed class MediaFileTransferCoordinator
         var cts = ReplaceCts(ref _mediaMoveCts, ct, out var token);
         var dirName = Path.GetFileName(sourceDir.TrimEnd('\\', '/'));
         _setStatusText($"正在移动文件夹：{dirName}…");
-        var progress = new Progress<MediaMoveProgress>(p => _setStatusText($"{p.CurrentStage}：{dirName}"));
+        var progress = new CoalescingProgress<MediaMoveProgress>(p => _setStatusText($"{p.CurrentStage}：{dirName}"));
 
         try
         {
             _suppressDeletedEvent();
             var result = await _mediaMoveService.MoveDirectoryAsync(new DirectoryMoveRequest(sourceDir, targetParentDir), progress, token);
+            progress.Stop();
             if (result.Status == MediaMoveItemStatus.Success)
             {
                 await _handleLocalFolderMovedAsync(sourceDir, result.TargetPath ?? Path.Combine(targetParentDir, dirName));
@@ -191,17 +197,20 @@ public sealed class MediaFileTransferCoordinator
         }
         catch (OperationCanceledException)
         {
+            progress.Stop();
             _setStatusText($"移动文件夹已取消：{dirName}");
             return new MediaMoveItemResult(sourceDir, null, MediaMoveItemStatus.Cancelled);
         }
         catch (Exception ex)
         {
+            progress.Stop();
             _setStatusText($"移动文件夹失败: {ex.Message}");
             AppLogger.Error($"Move directory failed: {ex}");
             return new MediaMoveItemResult(sourceDir, null, MediaMoveItemStatus.Failed, ex.Message);
         }
         finally
         {
+            progress.Stop();
             _restoreDeletedEvent();
             ReleaseCts(ref _mediaMoveCts, cts);
         }

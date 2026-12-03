@@ -288,12 +288,16 @@ public sealed class ImageTagCatalogCoordinator
 
         if (paths.Count > 0)
         {
-            var tagMap = await _metaRepo.GetTagMapByPathsAsync(paths);
-            lock (_tagCacheLock)
+            var tagMap = await Task.Run(async () =>
             {
-                foreach (var path in paths)
-                    SetTagCacheLocked(path, tagMap.TryGetValue(path, out var tags) ? InternTagListLocked(tags) : new List<string>());
-            }
+                var loaded = await _metaRepo.GetTagMapByPathsAsync(paths).ConfigureAwait(false);
+                lock (_tagCacheLock)
+                {
+                    foreach (var path in paths)
+                        SetTagCacheLocked(path, loaded.TryGetValue(path, out var tags) ? InternTagListLocked(tags) : new List<string>());
+                }
+                return loaded;
+            });
             await _dispatcher.InvokeAsync(() =>
             {
                 foreach (var item in _getMaterializedThumbnailItems(paths))
@@ -344,12 +348,14 @@ public sealed class ImageTagCatalogCoordinator
 
     public async Task DeleteTagFromAllImagesAsync(string tagName)
     {
-        await _tagRepo.DeleteTagAsync(tagName);
+        await Task.Run(async () =>
+        {
+            await _tagRepo.DeleteTagAsync(tagName).ConfigureAwait(false);
+            lock (_tagCacheLock)
+                foreach (var kv in _tagCacheByPath)
+                    kv.Value.RemoveAll(t => string.Equals(t, tagName, StringComparison.OrdinalIgnoreCase));
+        });
         _refreshDetailsForFiles(null);
-
-        lock (_tagCacheLock)
-            foreach (var kv in _tagCacheByPath)
-                kv.Value.RemoveAll(t => string.Equals(t, tagName, StringComparison.OrdinalIgnoreCase));
 
         foreach (var img in _getDisplayedImages())
         {
@@ -464,12 +470,16 @@ public sealed class ImageTagCatalogCoordinator
             }
         }
 
-        var pathToId = await _metaRepo.GetIdsByPathsAsync(filePaths);
-        if (pathToId.Count > 0)
+        var pathSnapshot = filePaths.ToList();
+        await Task.Run(async () =>
         {
-            await _recognitionSync.UnsuppressBatchForAddedTagAsync(pathToId.Values, tag);
-            await _metaRepo.AddTagToImagesAsync(pathToId.Values.ToList(), tag);
-        }
+            var pathToId = await _metaRepo.GetIdsByPathsAsync(pathSnapshot).ConfigureAwait(false);
+            if (pathToId.Count > 0)
+            {
+                await _recognitionSync.UnsuppressBatchForAddedTagAsync(pathToId.Values, tag).ConfigureAwait(false);
+                await _metaRepo.AddTagToImagesAsync(pathToId.Values.ToList(), tag).ConfigureAwait(false);
+            }
+        });
 
         _refreshDetailsForFiles(filePaths);
         InvalidateTagCountsCache();
@@ -485,13 +495,17 @@ public sealed class ImageTagCatalogCoordinator
                     tags.RemoveAll(t => string.Equals(t, tag, StringComparison.OrdinalIgnoreCase));
         }
 
-        var pathToId = await _metaRepo.GetIdsByPathsAsync(filePaths);
-        if (pathToId.Count > 0)
+        var pathSnapshot = filePaths.ToList();
+        await Task.Run(async () =>
         {
-            var artistSuppressions = await _recognitionSync.CaptureArtistSuppressionsBeforeBatchRemoveAsync(pathToId.Values, tag);
-            await _metaRepo.RemoveTagFromImagesAsync(pathToId.Values.ToList(), tag);
-            await _recognitionSync.SuppressBatchAfterRemoveAsync(pathToId.Values, tag, artistSuppressions);
-        }
+            var pathToId = await _metaRepo.GetIdsByPathsAsync(pathSnapshot).ConfigureAwait(false);
+            if (pathToId.Count > 0)
+            {
+                var artistSuppressions = await _recognitionSync.CaptureArtistSuppressionsBeforeBatchRemoveAsync(pathToId.Values, tag).ConfigureAwait(false);
+                await _metaRepo.RemoveTagFromImagesAsync(pathToId.Values.ToList(), tag).ConfigureAwait(false);
+                await _recognitionSync.SuppressBatchAfterRemoveAsync(pathToId.Values, tag, artistSuppressions).ConfigureAwait(false);
+            }
+        });
 
         _refreshDetailsForFiles(filePaths);
         InvalidateTagCountsCache();
@@ -584,11 +598,14 @@ public sealed class ImageTagCatalogCoordinator
         {
             try
             {
-                var tagMap = await _metaRepo.GetTagMapByPathsAsync(missingPaths);
-                lock (_tagCacheLock)
-                    foreach (var path in missingPaths)
-                        if (!_tagCacheByPath.ContainsKey(path))
-                            SetTagCacheLocked(path, tagMap.TryGetValue(path, out var found) ? InternTagListLocked(found) : new List<string>());
+                await Task.Run(async () =>
+                {
+                    var tagMap = await _metaRepo.GetTagMapByPathsAsync(missingPaths).ConfigureAwait(false);
+                    lock (_tagCacheLock)
+                        foreach (var path in missingPaths)
+                            if (!_tagCacheByPath.ContainsKey(path))
+                                SetTagCacheLocked(path, tagMap.TryGetValue(path, out var found) ? InternTagListLocked(found) : new List<string>());
+                });
             }
             catch (Exception ex)
             {

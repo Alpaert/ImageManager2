@@ -22,17 +22,37 @@ public sealed class MediaThumbnailPrewarmService : IMediaThumbnailPrewarmService
         _videoOriginalFrames = videoOriginalFrames;
     }
 
-    public async Task<MediaThumbnailPrewarmResult> PrewarmAsync(
+    public Task<MediaThumbnailPrewarmResult> PrewarmAsync(
         IReadOnlyCollection<string> filePaths,
         int decodeWidth,
         IProgress<MediaThumbnailPrewarmProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(filePaths);
-        var paths = filePaths
-            .Where(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path) && FileTypeConstants.IsMediaFile(path))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+        var pathSnapshot = filePaths is string[] array ? array : filePaths.ToArray();
+        return Task.Run(() => PrewarmCoreAsync(pathSnapshot, decodeWidth, progress, cancellationToken), CancellationToken.None);
+    }
+
+    private async Task<MediaThumbnailPrewarmResult> PrewarmCoreAsync(
+        string[] pathSnapshot,
+        int decodeWidth,
+        IProgress<MediaThumbnailPrewarmProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var filtered = new List<string>(pathSnapshot.Length);
+        foreach (var path in pathSnapshot)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!string.IsNullOrWhiteSpace(path) &&
+                FileTypeConstants.IsMediaFile(path) &&
+                seen.Add(path) &&
+                File.Exists(path))
+            {
+                filtered.Add(path);
+            }
+        }
+        var paths = filtered.ToArray();
         var counts = new Counts(paths.Length);
         Report(progress, counts, null);
 

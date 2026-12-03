@@ -542,18 +542,12 @@ public class PageManager : IDisposable
         if (targetPaths.Count == 0)
             return (0, 0, 0, 0);
 
-        var cachedItems = _cache.GetAllItems()
-            .Where(item => targetPaths.Contains(item.FilePath))
-            .ToList();
-
-        // Context commands may start with temporary items. Include every cached
-        // projection so a successful regeneration is visible immediately.
+        var cachedItems = _cache.GetAllItems().Where(item => targetPaths.Contains(item.FilePath)).ToList();
+        var cachedSet = new HashSet<ImageViewItem>(cachedItems, ReferenceEqualityComparer.Instance);
+        var seenItems = new HashSet<ImageViewItem>(ReferenceEqualityComparer.Instance);
         var affectedItems = new List<ImageViewItem>();
-        foreach (var item in items.Concat(cachedItems).Where(item => targetPaths.Contains(item.FilePath)))
-        {
-            if (!affectedItems.Any(existing => ReferenceEquals(existing, item)))
-                affectedItems.Add(item);
-        }
+        foreach (var item in items.Concat(cachedItems))
+            if (targetPaths.Contains(item.FilePath) && seenItems.Add(item)) affectedItems.Add(item);
 
         int invalidationNotSaved = 0;
         await Task.Run(() =>
@@ -568,6 +562,7 @@ public class PageManager : IDisposable
             }
         });
 
+        bool notifyAllItems = affectedItems.Count <= 200;
         foreach (var item in affectedItems)
         {
             item.ThumbnailVersion = null;
@@ -576,14 +571,15 @@ public class PageManager : IDisposable
             item.IsRefreshingThumbnail = false;
             item.IsLoaded = false;
             item.IsLoading = true;
-            item.NotifyAll();
+            if (notifyAllItems || cachedSet.Contains(item)) item.NotifyAll();
         }
 
         int generated = 0, noArtwork = 0, failed = 0;
+        var pendingPublish = new List<ImageViewItem>(32);
         foreach (var group in affectedItems.GroupBy(item => item.FilePath, StringComparer.OrdinalIgnoreCase))
         {
             var primary = group.First();
-            await LoadSingleThumbnailAsync(primary, source: ThumbnailLoadSource.Viewport);
+            await LoadSingleThumbnailAsync(primary, source: ThumbnailLoadSource.Viewport).ConfigureAwait(false);
             if (primary.ThumbnailData is { Length: > 0 }) generated++;
             else if (primary.HasNoPreview && primary.IsLoaded) noArtwork++;
             else failed++;
@@ -597,8 +593,11 @@ public class PageManager : IDisposable
                 item.IsRefreshingThumbnail = primary.IsRefreshingThumbnail;
                 item.IsLoaded = primary.IsLoaded;
             }
-            PostLoadedItems(group);
+            foreach (var item in group)
+                if (notifyAllItems || cachedSet.Contains(item)) pendingPublish.Add(item);
+            if (pendingPublish.Count >= 32) { PostLoadedItems(pendingPublish.ToArray()); pendingPublish.Clear(); }
         }
+        if (pendingPublish.Count > 0) PostLoadedItems(pendingPublish.ToArray());
         return (generated, noArtwork, failed, invalidationNotSaved);
     }
 

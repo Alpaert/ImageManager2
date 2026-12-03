@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using ImageManager.App.Helpers;
 using ImageManager.App.ViewModels;
 using ImageManager.App.Views.Settings;
 using ImageManager.Common.Constants;
@@ -246,10 +247,10 @@ internal sealed class FolderBatchMenuCoordinator
         vm.StatusText = "正在停止 Kaloscope 画师识别…";
     }
 
-    public void ReleaseKaloscopeSession()
+    public async Task ReleaseKaloscopeSessionAsync()
     {
         var vm = _getVm();
-        vm.AiWorkspace.ReleaseKaloscopeSession(msg => vm.StatusText = msg);
+        await vm.AiWorkspace.ReleaseKaloscopeSessionAsync(msg => vm.StatusText = msg);
     }
 
     public void StopVideoOriginalFrames()
@@ -300,11 +301,19 @@ internal sealed class FolderBatchMenuCoordinator
             if (paths.Count == 0) { vm.StatusText = "文件夹及子文件夹中没有支持的媒体文件"; return; }
 
             vm.StatusText = $"正在预生成 {paths.Count} 个媒体缩略图…";
-            var progress = new Progress<MediaThumbnailPrewarmProgress>(u =>
+            var progress = new CoalescingProgress<MediaThumbnailPrewarmProgress>(u =>
                 vm.BackgroundStatusText = $"媒体缩略图 {u.Completed}/{u.Total} | 命中 {u.Cached} / 生成 {u.Generated} / 无封面 {u.NoPreview} / 跳过视频 {u.SkippedVideos} / 失败 {u.Failed}");
-            var result = await vm.BackgroundTasks.PrewarmMediaThumbnailsAsync(paths, progress, token);
-            if (result is { } val)
-                vm.StatusText = $"媒体缩略图预生成完成: 总数 {val.Total}, 命中 {val.Cached}, 生成 {val.Generated}, 无封面 {val.NoPreview}, 跳过视频 {val.SkippedVideos}, 失败 {val.Failed}";
+            try
+            {
+                var result = await vm.BackgroundTasks.PrewarmMediaThumbnailsAsync(paths, progress, token);
+                progress.Stop();
+                if (result is { } val)
+                    vm.StatusText = $"媒体缩略图预生成完成: 总数 {val.Total}, 命中 {val.Cached}, 生成 {val.Generated}, 无封面 {val.NoPreview}, 跳过视频 {val.SkippedVideos}, 失败 {val.Failed}";
+            }
+            finally
+            {
+                progress.Stop();
+            }
         }
         catch (OperationCanceledException) { vm.StatusText = "媒体缩略图预生成已停止"; }
         catch (Exception ex) { AppLogger.Error($"Media thumbnail prewarm failed: {ex}"); vm.StatusText = $"媒体缩略图预生成失败: {ex.Message}"; }

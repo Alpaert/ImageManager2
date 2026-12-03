@@ -677,8 +677,8 @@ public partial class MainWindow : Window
     private void MenuStopArtistMatch_Click(object? sender, RoutedEventArgs e) =>
         _folderBatchMenu.StopArtistMatch();
 
-    private void MenuReleaseKaloscopeSession_Click(object? sender, RoutedEventArgs e) =>
-        _folderBatchMenu.ReleaseKaloscopeSession();
+    private async void MenuReleaseKaloscopeSession_Click(object? sender, RoutedEventArgs e) =>
+        await _folderBatchMenu.ReleaseKaloscopeSessionAsync();
 
     private void MenuStopVideoOriginalFrames_Click(object? sender, RoutedEventArgs e) =>
         _folderBatchMenu.StopVideoOriginalFrames();

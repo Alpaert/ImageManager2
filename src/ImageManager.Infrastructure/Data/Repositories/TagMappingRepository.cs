@@ -10,23 +10,23 @@ public class TagMappingRepository : ITagMappingRepository
 
     public TagMappingRepository(IDbContextFactory dbFactory) => _dbFactory = dbFactory;
 
-    public async Task<TagMapping?> GetByEnglishNameAsync(string englishName)
+    public Task<TagMapping?> GetByEnglishNameAsync(string englishName) => Task.Run(async () =>
     {
         using var conn = _dbFactory.CreateConnection();
         return await conn.QuerySingleOrDefaultAsync<TagMapping>(
             "SELECT * FROM TagMapping WHERE EnglishName = @Name COLLATE NOCASE",
-            new { Name = englishName.Trim() });
-    }
+            new { Name = englishName.Trim() }).ConfigureAwait(false);
+    });
 
-    public async Task<List<TagMapping>> GetAllAsync()
+    public Task<List<TagMapping>> GetAllAsync() => Task.Run(async () =>
     {
         using var conn = _dbFactory.CreateConnection();
         var results = await conn.QueryAsync<TagMapping>(
-            "SELECT * FROM TagMapping ORDER BY EnglishName");
+            "SELECT * FROM TagMapping ORDER BY EnglishName").ConfigureAwait(false);
         return results.ToList();
-    }
+    });
 
-    public async Task UpsertAsync(string englishName, string chineseName)
+    public Task UpsertAsync(string englishName, string chineseName) => Task.Run(async () =>
     {
         using var conn = _dbFactory.CreateConnection();
         await conn.ExecuteAsync(@"
@@ -34,14 +34,14 @@ public class TagMappingRepository : ITagMappingRepository
             VALUES (@English, @Chinese)
             ON CONFLICT(EnglishName COLLATE NOCASE) DO UPDATE SET
                 ChineseName = @Chinese, UpdatedAt = datetime('now')",
-            new { English = englishName.Trim(), Chinese = chineseName.Trim() });
-    }
+            new { English = englishName.Trim(), Chinese = chineseName.Trim() }).ConfigureAwait(false);
+    });
 
-    public async Task DeleteAsync(string englishName)
+    public Task DeleteAsync(string englishName) => Task.Run(async () =>
     {
         using var conn = _dbFactory.CreateConnection();
         await conn.ExecuteAsync(
             "DELETE FROM TagMapping WHERE EnglishName = @Name COLLATE NOCASE",
-            new { Name = englishName.Trim() });
-    }
+            new { Name = englishName.Trim() }).ConfigureAwait(false);
+    });
 }

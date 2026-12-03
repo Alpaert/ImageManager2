@@ -123,19 +123,27 @@ internal sealed class FolderSidebarCoordinator
 
         if (folder.DbId > 0 || !string.IsNullOrEmpty(folder.Path))
         {
+            var folderDbId = folder.DbId;
+            var folderPath = folder.Path;
             try
             {
-                if (folder.DbId > 0)
+                await Task.Run(async () =>
                 {
-                    var unlinked = await _metaRepo.UnlinkFolderIdAsync(folder.DbId);
-                    AppLogger.Info($"RemoveFolder unlink folderId={folder.DbId} path={folder.Path} count={unlinked}");
-                }
+                    IReadOnlyList<string> pathsToInvalidate;
+                    if (folderDbId > 0)
+                    {
+                        pathsToInvalidate = await _metaRepo.GetFilePathsByFolderIdAsync(folderDbId).ConfigureAwait(false) ?? [];
+                        var unlinked = await _metaRepo.UnlinkFolderIdAsync(folderDbId).ConfigureAwait(false);
+                        AppLogger.Info($"RemoveFolder unlink folderId={folderDbId} path={folderPath} count={unlinked}");
+                    }
+                    else
+                    {
+                        var sortMetas = await _metaRepo.GetSortMetadataByFolderAsync(folderPath, recursive: true).ConfigureAwait(false) ?? [];
+                        pathsToInvalidate = sortMetas.Select(m => m.FilePath).ToArray();
+                    }
 
-                var metas = await _metaRepo.GetByFolderAsync(folder.Path);
-                await Task.Run(() =>
-                {
-                    foreach (var meta in metas)
-                        _thumbCache.InvalidateThumbnail(meta.FilePath);
+                    foreach (var path in pathsToInvalidate)
+                        _thumbCache.InvalidateThumbnail(path);
                 });
             }
             catch (Exception ex)

@@ -99,7 +99,7 @@ public sealed class ImageMetaReadRepository : IImageMetaReadRepository
         return metas;
     }
 
-    public async Task<IReadOnlyList<ImageSortMetadata>> GetSortMetadataByFolderAsync(
+    public Task<IReadOnlyList<ImageSortMetadata>> GetSortMetadataByFolderAsync(
         string folderPath,
         bool recursive,
         CancellationToken cancellationToken = default)
@@ -107,77 +107,89 @@ public sealed class ImageMetaReadRepository : IImageMetaReadRepository
         ArgumentNullException.ThrowIfNull(folderPath);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var normalized = PathHelper.NormalizeFolderPath(folderPath);
-        var relativePath = "substr(FilePath, length(@Prefix) + 1)";
-        var directFilesPredicate = recursive
-            ? string.Empty
-            : $" AND instr({relativePath}, @DirectorySeparator) = 0"
-                + $" AND instr({relativePath}, @AlternateDirectorySeparator) = 0";
+        return Task.Run<IReadOnlyList<ImageSortMetadata>>(async () =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var normalized = PathHelper.NormalizeFolderPath(folderPath);
+            var relativePath = "substr(FilePath, length(@Prefix) + 1)";
+            var directFilesPredicate = recursive
+                ? string.Empty
+                : $" AND instr({relativePath}, @DirectorySeparator) = 0"
+                    + $" AND instr({relativePath}, @AlternateDirectorySeparator) = 0";
 
-        using var conn = _dbFactory.CreateConnection();
-        var command = new CommandDefinition($@"
-            SELECT FilePath, FileSize, LastWriteTicks, Width, Height, PersonalRating
-            FROM ImageMeta
-            WHERE substr(FilePath, 1, length(@Prefix)) COLLATE NOCASE = @Prefix
-              {directFilesPredicate}",
-            new
-            {
-                Prefix = normalized,
-                DirectorySeparator = Path.DirectorySeparatorChar.ToString(),
-                AlternateDirectorySeparator = Path.AltDirectorySeparatorChar.ToString()
-            },
-            cancellationToken: cancellationToken);
+            using var conn = _dbFactory.CreateConnection();
+            var command = new CommandDefinition($@"
+                SELECT FilePath, FileSize, LastWriteTicks, Width, Height, PersonalRating
+                FROM ImageMeta
+                WHERE substr(FilePath, 1, length(@Prefix)) COLLATE NOCASE = @Prefix
+                  {directFilesPredicate}",
+                new
+                {
+                    Prefix = normalized,
+                    DirectorySeparator = Path.DirectorySeparatorChar.ToString(),
+                    AlternateDirectorySeparator = Path.AltDirectorySeparatorChar.ToString()
+                },
+                cancellationToken: cancellationToken);
 
-        var rows = await conn.QueryAsync<ImageSortMetadata>(command);
-        cancellationToken.ThrowIfCancellationRequested();
-        return rows.AsList();
+            var rows = await conn.QueryAsync<ImageSortMetadata>(command).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            return rows.AsList();
+        }, CancellationToken.None);
     }
 
-    public async Task<IReadOnlyList<ImageSortMetadata>> GetSortMetadataByPathsAsync(
+    public Task<IReadOnlyList<ImageSortMetadata>> GetSortMetadataByPathsAsync(
         IReadOnlyCollection<string> filePaths,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(filePaths);
         cancellationToken.ThrowIfCancellationRequested();
         if (filePaths.Count == 0)
-            return [];
+            return Task.FromResult<IReadOnlyList<ImageSortMetadata>>([]);
 
-        var distinctPaths = filePaths
-            .Where(p => !string.IsNullOrEmpty(p))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        if (distinctPaths.Count == 0)
-            return [];
-
-        using var conn = _dbFactory.CreateConnection();
-        var result = new List<ImageSortMetadata>();
-        foreach (var chunk in distinctPaths.Chunk(500))
+        var pathSnapshot = filePaths is string[] array ? array : filePaths.ToArray();
+        return Task.Run<IReadOnlyList<ImageSortMetadata>>(async () =>
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var command = new CommandDefinition(@"
-                SELECT FilePath, FileSize, LastWriteTicks, Width, Height, PersonalRating
-                FROM ImageMeta
-                WHERE FilePath COLLATE NOCASE IN @Paths",
-                new { Paths = chunk },
-                cancellationToken: cancellationToken);
-            var rows = await conn.QueryAsync<ImageSortMetadata>(command);
-            result.AddRange(rows);
-        }
+            var distinctPaths = pathSnapshot
+                .Where(p => !string.IsNullOrEmpty(p))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (distinctPaths.Count == 0)
+                return [];
 
-        cancellationToken.ThrowIfCancellationRequested();
-        return result;
+            using var conn = _dbFactory.CreateConnection();
+            var result = new List<ImageSortMetadata>();
+            foreach (var chunk in distinctPaths.Chunk(500))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var command = new CommandDefinition(@"
+                    SELECT FilePath, FileSize, LastWriteTicks, Width, Height, PersonalRating
+                    FROM ImageMeta
+                    WHERE FilePath COLLATE NOCASE IN @Paths",
+                    new { Paths = chunk },
+                    cancellationToken: cancellationToken);
+                var rows = await conn.QueryAsync<ImageSortMetadata>(command).ConfigureAwait(false);
+                result.AddRange(rows);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            return result;
+        }, CancellationToken.None);
     }
 
-    public async Task<IReadOnlyList<string>> GetFilePathsByFolderIdAsync(long folderId, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<string>> GetFilePathsByFolderIdAsync(long folderId, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        using var conn = _dbFactory.CreateConnection();
-        var command = new CommandDefinition(
-            "SELECT FilePath FROM ImageMeta WHERE FolderId = @FolderId",
-            new { FolderId = folderId }, cancellationToken: cancellationToken);
-        var paths = await conn.QueryAsync<string>(command).ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
-        return paths.AsList();
+        return Task.Run<IReadOnlyList<string>>(async () =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var conn = _dbFactory.CreateConnection();
+            var command = new CommandDefinition(
+                "SELECT FilePath FROM ImageMeta WHERE FolderId = @FolderId",
+                new { FolderId = folderId }, cancellationToken: cancellationToken);
+            var paths = await conn.QueryAsync<string>(command).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            return paths.AsList();
+        }, CancellationToken.None);
     }
 
     public async Task<List<ImageMeta>> GetByFolderIdAsync(long folderId)
@@ -338,27 +350,32 @@ public sealed class ImageMetaReadRepository : IImageMetaReadRepository
     }
 
 
-    public async Task<Dictionary<string, long>> GetIdsByPathsAsync(List<string> filePaths)
+    public Task<Dictionary<string, long>> GetIdsByPathsAsync(List<string> filePaths)
     {
-        var result = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        if (filePaths == null || filePaths.Count == 0) return result;
+        if (filePaths == null || filePaths.Count == 0)
+            return Task.FromResult(new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase));
 
-        var distinctPaths = filePaths
-            .Where(p => !string.IsNullOrEmpty(p))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        if (distinctPaths.Count == 0) return result;
-
-        using var conn = _dbFactory.CreateConnection();
-        foreach (var chunk in distinctPaths.Chunk(500))
+        var pathSnapshot = filePaths.ToArray();
+        return Task.Run(async () =>
         {
-            var rows = await conn.QueryAsync<(string FilePath, long Id)>(
-                "SELECT FilePath, Id FROM ImageMeta WHERE FilePath COLLATE NOCASE IN @Paths",
-                new { Paths = chunk });
-            foreach (var (path, id) in rows)
-                result[path] = id;
-        }
-        return result;
+            var result = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            var distinctPaths = pathSnapshot
+                .Where(p => !string.IsNullOrEmpty(p))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (distinctPaths.Count == 0) return result;
+
+            using var conn = _dbFactory.CreateConnection();
+            foreach (var chunk in distinctPaths.Chunk(500))
+            {
+                var rows = await conn.QueryAsync<(string FilePath, long Id)>(
+                    "SELECT FilePath, Id FROM ImageMeta WHERE FilePath COLLATE NOCASE IN @Paths",
+                    new { Paths = chunk }).ConfigureAwait(false);
+                foreach (var (path, id) in rows)
+                    result[path] = id;
+            }
+            return result;
+        });
     }
 
 

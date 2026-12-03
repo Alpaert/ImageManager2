@@ -19,11 +19,23 @@ public sealed class DatabaseSearchScopeResolver(IDbContextFactory dbFactory) : I
     private const int PathHydrationChunkSize = 500;
     private readonly IDbContextFactory _dbFactory = dbFactory ?? throw new ArgumentNullException(nameof(dbFactory));
 
-    public async Task<SearchIdScope> ResolveIdScopeAsync(
+    public Task<SearchIdScope> ResolveIdScopeAsync(
         BrowseLocation? location,
         bool recursive,
         CancellationToken ct = default)
     {
+        if (location is null)
+            return Task.FromResult(SearchIdScope.Unrestricted);
+
+        return Task.Run(() => ResolveIdScopeCoreAsync(location, recursive, ct), CancellationToken.None);
+    }
+
+    private async Task<SearchIdScope> ResolveIdScopeCoreAsync(
+        BrowseLocation? location,
+        bool recursive,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
         if (location is null)
             return SearchIdScope.Unrestricted;
 
@@ -37,20 +49,28 @@ public sealed class DatabaseSearchScopeResolver(IDbContextFactory dbFactory) : I
         return SearchIdScope.Empty;
     }
 
-    public async Task<SearchIdScope> ResolveSelectionAsync(
+    public Task<SearchIdScope> ResolveSelectionAsync(
         SearchScopeSelection selection,
         BrowseLocation? currentLocation,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(selection);
+        return Task.Run(() => ResolveSelectionCoreAsync(selection, currentLocation, ct), CancellationToken.None);
+    }
 
+    private async Task<SearchIdScope> ResolveSelectionCoreAsync(
+        SearchScopeSelection selection,
+        BrowseLocation? currentLocation,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
         switch (selection.Mode)
         {
             case SearchScopeMode.CurrentDirect:
-                return await ResolveIdScopeAsync(currentLocation, recursive: false, ct).ConfigureAwait(false);
+                return await ResolveIdScopeCoreAsync(currentLocation, recursive: false, ct).ConfigureAwait(false);
 
             case SearchScopeMode.CurrentRecursive:
-                return await ResolveIdScopeAsync(currentLocation, recursive: true, ct).ConfigureAwait(false);
+                return await ResolveIdScopeCoreAsync(currentLocation, recursive: true, ct).ConfigureAwait(false);
 
             case SearchScopeMode.AllLibrary:
                 return await ResolveAllLibraryScopeAsync(selection.IncludeArchivedFolders, ct).ConfigureAwait(false);
@@ -63,15 +83,22 @@ public sealed class DatabaseSearchScopeResolver(IDbContextFactory dbFactory) : I
         }
     }
 
-    public async Task<Dictionary<long, string>> GetPathsByIdsAsync(
+    public Task<Dictionary<long, string>> GetPathsByIdsAsync(
         IReadOnlyCollection<long> imageMetaIds,
         CancellationToken ct = default)
     {
-        var result = new Dictionary<long, string>(imageMetaIds.Count);
         if (imageMetaIds.Count == 0)
-            return result;
+            return Task.FromResult(new Dictionary<long, string>());
 
         var distinctIds = imageMetaIds.Distinct().ToArray();
+        return Task.Run(() => GetPathsByIdsCoreAsync(distinctIds, ct), CancellationToken.None);
+    }
+
+    private async Task<Dictionary<long, string>> GetPathsByIdsCoreAsync(
+        long[] distinctIds,
+        CancellationToken ct)
+    {
+        var result = new Dictionary<long, string>(distinctIds.Length);
         using var conn = _dbFactory.CreateConnection();
         foreach (var chunk in distinctIds.Chunk(PathHydrationChunkSize))
         {
@@ -88,17 +115,21 @@ public sealed class DatabaseSearchScopeResolver(IDbContextFactory dbFactory) : I
         return result;
     }
 
-    public async Task<long?> GetImageIdByPathAsync(string filePath, CancellationToken ct = default)
+    public Task<long?> GetImageIdByPathAsync(string filePath, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(filePath))
-            return null;
+            return Task.FromResult<long?>(null);
 
-        using var conn = _dbFactory.CreateConnection();
-        return await conn.QueryFirstOrDefaultAsync<long?>(
-            new CommandDefinition(
-                "SELECT Id FROM ImageMeta WHERE FilePath = @Path COLLATE NOCASE LIMIT 1",
-                new { Path = Path.GetFullPath(filePath) },
-                cancellationToken: ct)).ConfigureAwait(false);
+        return Task.Run(async () =>
+        {
+            ct.ThrowIfCancellationRequested();
+            using var conn = _dbFactory.CreateConnection();
+            return await conn.QueryFirstOrDefaultAsync<long?>(
+                new CommandDefinition(
+                    "SELECT Id FROM ImageMeta WHERE FilePath = @Path COLLATE NOCASE LIMIT 1",
+                    new { Path = Path.GetFullPath(filePath) },
+                    cancellationToken: ct)).ConfigureAwait(false);
+        }, CancellationToken.None);
     }
 
     private async Task<SearchIdScope> ResolveAllLibraryScopeAsync(bool includeArchived, CancellationToken ct)

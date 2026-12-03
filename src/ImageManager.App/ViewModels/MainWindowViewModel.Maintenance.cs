@@ -54,9 +54,7 @@ public partial class MainWindowViewModel
         try
         {
             StatusText = $"正在重新计算 {retryPaths.Count} 个失败项...";
-            var files = retryPaths
-                .Where(path => File.Exists(path) && FileTypeConstants.IsImageFile(path))
-                .ToList();
+            var files = await Task.Run(() => retryPaths.Where(path => FileTypeConstants.IsImageFile(path) && File.Exists(path)).ToList(), folderWorkToken);
             if (files.Count == 0)
             {
                 StatusText = "失败项文件不存在或不是图片文件";
@@ -108,7 +106,7 @@ public partial class MainWindowViewModel
         var folderWorkToken = CurrentFolderWorkToken;
         try
         {
-            var folderInfo = await FolderRepository.GetByPathAsync(folder.Path);
+            var folderInfo = await Task.Run(() => FolderRepository.GetByPathAsync(folder.Path), folderWorkToken);
             StatusText = $"正在计算 {files.Count} 张图片的指纹...";
             await PrecomputeHashesAsync(folderWorkToken, folderInfo?.Id ?? (folder.DbId > 0 ? folder.DbId : null), files);
             StatusText = $"增量计算完成: {files.Count} 张图片";

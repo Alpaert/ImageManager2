@@ -24,41 +24,44 @@ public sealed class ArtistTagSuppressionRepository : IArtistTagSuppressionReposi
         return SuppressBatchAsync(rows);
     }
 
-    public async Task SuppressBatchAsync(IReadOnlyList<(long ImageMetaId, string TagName)> suppressions)
+    public Task SuppressBatchAsync(IReadOnlyList<(long ImageMetaId, string TagName)> suppressions)
     {
         if (suppressions == null || suppressions.Count == 0)
-            return;
+            return Task.CompletedTask;
 
         var normalized = Normalize(suppressions).ToList();
         if (normalized.Count == 0)
-            return;
+            return Task.CompletedTask;
 
-        using var writer = await MetadataWriteCoordinator.EnterAsync(_dbFactory).ConfigureAwait(false);
-        using var conn = _dbFactory.CreateConnection();
-        using var txn = conn.BeginTransaction(deferred: false);
-
-        using var cmd = conn.CreateCommand();
-        cmd.Transaction = txn;
-        cmd.CommandText = """
-            INSERT OR IGNORE INTO SuppressedArtistTag (ImageMetaId, TagName)
-            VALUES ($imageMetaId, $tagName);
-            """;
-        var imgParam = cmd.CreateParameter();
-        imgParam.ParameterName = "$imageMetaId";
-        var tagParam = cmd.CreateParameter();
-        tagParam.ParameterName = "$tagName";
-        cmd.Parameters.Add(imgParam);
-        cmd.Parameters.Add(tagParam);
-        cmd.Prepare();
-
-        foreach (var (imageMetaId, tagName) in normalized)
+        return Task.Run(async () =>
         {
-            imgParam.Value = imageMetaId;
-            tagParam.Value = tagName;
-            cmd.ExecuteNonQuery();
-        }
+            using var writer = await MetadataWriteCoordinator.EnterAsync(_dbFactory).ConfigureAwait(false);
+            using var conn = _dbFactory.CreateConnection();
+            using var txn = conn.BeginTransaction(deferred: false);
 
-        txn.Commit();
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = txn;
+            cmd.CommandText = """
+                INSERT OR IGNORE INTO SuppressedArtistTag (ImageMetaId, TagName)
+                VALUES ($imageMetaId, $tagName);
+                """;
+            var imgParam = cmd.CreateParameter();
+            imgParam.ParameterName = "$imageMetaId";
+            var tagParam = cmd.CreateParameter();
+            tagParam.ParameterName = "$tagName";
+            cmd.Parameters.Add(imgParam);
+            cmd.Parameters.Add(tagParam);
+            cmd.Prepare();
+
+            foreach (var (imageMetaId, tagName) in normalized)
+            {
+                imgParam.Value = imageMetaId;
+                tagParam.Value = tagName;
+                cmd.ExecuteNonQuery();
+            }
+
+            txn.Commit();
+        });
     }
 
     public Task UnsuppressAsync(long imageMetaId, IEnumerable<string> tagNames)
@@ -72,42 +75,45 @@ public sealed class ArtistTagSuppressionRepository : IArtistTagSuppressionReposi
         return UnsuppressBatchAsync(rows);
     }
 
-    public async Task UnsuppressBatchAsync(IReadOnlyList<(long ImageMetaId, string TagName)> suppressions)
+    public Task UnsuppressBatchAsync(IReadOnlyList<(long ImageMetaId, string TagName)> suppressions)
     {
         if (suppressions == null || suppressions.Count == 0)
-            return;
+            return Task.CompletedTask;
 
         var normalized = Normalize(suppressions).ToList();
         if (normalized.Count == 0)
-            return;
+            return Task.CompletedTask;
 
-        using var writer = await MetadataWriteCoordinator.EnterAsync(_dbFactory).ConfigureAwait(false);
-        using var conn = _dbFactory.CreateConnection();
-        using var txn = conn.BeginTransaction(deferred: false);
-
-        using var cmd = conn.CreateCommand();
-        cmd.Transaction = txn;
-        cmd.CommandText = """
-            DELETE FROM SuppressedArtistTag
-            WHERE ImageMetaId = $imageMetaId
-              AND TagName = $tagName COLLATE NOCASE;
-            """;
-        var imgParam = cmd.CreateParameter();
-        imgParam.ParameterName = "$imageMetaId";
-        var tagParam = cmd.CreateParameter();
-        tagParam.ParameterName = "$tagName";
-        cmd.Parameters.Add(imgParam);
-        cmd.Parameters.Add(tagParam);
-        cmd.Prepare();
-
-        foreach (var (imageMetaId, tagName) in normalized)
+        return Task.Run(async () =>
         {
-            imgParam.Value = imageMetaId;
-            tagParam.Value = tagName;
-            cmd.ExecuteNonQuery();
-        }
+            using var writer = await MetadataWriteCoordinator.EnterAsync(_dbFactory).ConfigureAwait(false);
+            using var conn = _dbFactory.CreateConnection();
+            using var txn = conn.BeginTransaction(deferred: false);
 
-        txn.Commit();
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = txn;
+            cmd.CommandText = """
+                DELETE FROM SuppressedArtistTag
+                WHERE ImageMetaId = $imageMetaId
+                  AND TagName = $tagName COLLATE NOCASE;
+                """;
+            var imgParam = cmd.CreateParameter();
+            imgParam.ParameterName = "$imageMetaId";
+            var tagParam = cmd.CreateParameter();
+            tagParam.ParameterName = "$tagName";
+            cmd.Parameters.Add(imgParam);
+            cmd.Parameters.Add(tagParam);
+            cmd.Prepare();
+
+            foreach (var (imageMetaId, tagName) in normalized)
+            {
+                imgParam.Value = imageMetaId;
+                tagParam.Value = tagName;
+                cmd.ExecuteNonQuery();
+            }
+
+            txn.Commit();
+        });
     }
 
     public async Task<HashSet<string>> GetSuppressedTagsAsync(long imageMetaId)
@@ -164,71 +170,77 @@ public sealed class ArtistTagSuppressionRepository : IArtistTagSuppressionReposi
         return result;
     }
 
-    public async Task<Dictionary<long, HashSet<string>>> GetKaloscopeSourcedTagsAsync(IEnumerable<long> imageMetaIds)
+    public Task<Dictionary<long, HashSet<string>>> GetKaloscopeSourcedTagsAsync(IEnumerable<long> imageMetaIds)
     {
-        var ids = imageMetaIds.Where(id => id > 0).Distinct().ToList();
-        var result = new Dictionary<long, HashSet<string>>();
-        if (ids.Count == 0)
-            return result;
+        var ids = imageMetaIds.Where(id => id > 0).Distinct().ToArray();
+        if (ids.Length == 0)
+            return Task.FromResult(new Dictionary<long, HashSet<string>>());
 
-        using var conn = _dbFactory.CreateConnection();
-        foreach (var chunk in ids.Chunk(500))
+        return Task.Run(async () =>
         {
-            var rows = await conn.QueryAsync<(long ImageMetaId, string TagName)>(new CommandDefinition($"""
-                SELECT it.ImageMetaId, t.Name AS TagName
-                FROM ImageTag it
-                INNER JOIN Tag t ON t.Id = it.TagId
-                WHERE it.ImageMetaId IN @Ids
-                  AND it.Source IN ('{KaloscopeArtistConstants.SelfTrainedTagSource}', '{KaloscopeArtistConstants.BuiltInTagSource}')
-                """,
-                new { Ids = chunk })).ConfigureAwait(false);
+            var result = new Dictionary<long, HashSet<string>>();
+            using var conn = _dbFactory.CreateConnection();
+            foreach (var chunk in ids.Chunk(500))
+            {
+                var rows = await conn.QueryAsync<(long ImageMetaId, string TagName)>(new CommandDefinition($"""
+                    SELECT it.ImageMetaId, t.Name AS TagName
+                    FROM ImageTag it
+                    INNER JOIN Tag t ON t.Id = it.TagId
+                    WHERE it.ImageMetaId IN @Ids
+                      AND it.Source IN ('{KaloscopeArtistConstants.SelfTrainedTagSource}', '{KaloscopeArtistConstants.BuiltInTagSource}')
+                    """,
+                    new { Ids = chunk })).ConfigureAwait(false);
 
-            foreach (var (imageMetaId, tagName) in rows)
-                AddEntry(result, imageMetaId, tagName);
-        }
+                foreach (var (imageMetaId, tagName) in rows)
+                    AddEntry(result, imageMetaId, tagName);
+            }
 
-        return result;
+            return result;
+        });
     }
 
-    public async Task RenameTagAsync(string oldName, string newName)
+    public Task RenameTagAsync(string oldName, string newName)
     {
         var trimmedOld = oldName?.Trim();
         var trimmedNew = newName?.Trim();
         if (string.IsNullOrWhiteSpace(trimmedOld) ||
             string.IsNullOrWhiteSpace(trimmedNew) ||
             string.Equals(trimmedOld, trimmedNew, StringComparison.Ordinal))
-            return;
+            return Task.CompletedTask;
 
-        using var writer = await MetadataWriteCoordinator.EnterAsync(_dbFactory).ConfigureAwait(false);
-        using var conn = _dbFactory.CreateConnection();
-        using var txn = conn.BeginTransaction(deferred: false);
-
-        if (string.Equals(trimmedOld, trimmedNew, StringComparison.OrdinalIgnoreCase))
+        return Task.Run(async () =>
         {
-            await conn.ExecuteAsync("""
-                UPDATE SuppressedArtistTag
-                SET TagName = @NewName
-                WHERE TagName = @OldName COLLATE NOCASE
-                """,
-                new { OldName = trimmedOld, NewName = trimmedNew },
-                txn).ConfigureAwait(false);
-        }
-        else
-        {
-            await conn.ExecuteAsync("""
-                INSERT OR IGNORE INTO SuppressedArtistTag (ImageMetaId, TagName, CreatedAt)
-                SELECT ImageMetaId, @NewName, CreatedAt
-                FROM SuppressedArtistTag
-                WHERE TagName = @OldName COLLATE NOCASE;
+            using var writer = await MetadataWriteCoordinator.EnterAsync(_dbFactory).ConfigureAwait(false);
+            using var conn = _dbFactory.CreateConnection();
+            using var txn = conn.BeginTransaction(deferred: false);
 
-                DELETE FROM SuppressedArtistTag
-                WHERE TagName = @OldName COLLATE NOCASE;
-                """,
-                new { OldName = trimmedOld, NewName = trimmedNew },
-                txn).ConfigureAwait(false);
-        }
+            if (string.Equals(trimmedOld, trimmedNew, StringComparison.OrdinalIgnoreCase))
+            {
+                await conn.ExecuteAsync("""
+                    UPDATE SuppressedArtistTag
+                    SET TagName = @NewName
+                    WHERE TagName = @OldName COLLATE NOCASE
+                    """,
+                    new { OldName = trimmedOld, NewName = trimmedNew },
+                    txn).ConfigureAwait(false);
+            }
+            else
+            {
+                await conn.ExecuteAsync("""
+                    INSERT OR IGNORE INTO SuppressedArtistTag (ImageMetaId, TagName, CreatedAt)
+                    SELECT ImageMetaId, @NewName, CreatedAt
+                    FROM SuppressedArtistTag
+                    WHERE TagName = @OldName COLLATE NOCASE;
 
-        txn.Commit();
+                    DELETE FROM SuppressedArtistTag
+                    WHERE TagName = @OldName COLLATE NOCASE;
+                    """,
+                    new { OldName = trimmedOld, NewName = trimmedNew },
+                    txn).ConfigureAwait(false);
+            }
+
+            txn.Commit();
+        });
     }
 
     private static void AddEntry(Dictionary<long, HashSet<string>> map, long imageMetaId, string tagName)

@@ -133,38 +133,41 @@ public sealed class ImageHashRepository : IImageHashRepository
         _versionTracker?.IncrementVersion();
     }
 
-    public async Task<List<string>> ResetFailedHashStatusByFolderAsync(string folderPath, bool recursive = true)
+    public Task<List<string>> ResetFailedHashStatusByFolderAsync(string folderPath, bool recursive = true)
     {
-        using var conn = _dbFactory.CreateConnection();
-        using var txn = conn.BeginTransaction();
-        var (predicate, paramObj) = SqlPathHelper.CreateFolderPredicate("FilePath", folderPath, recursive);
-        var paths = (await conn.QueryAsync<string>($@"
-            SELECT FilePath FROM ImageMeta
-            WHERE HashStatus = -1
-              AND {predicate}",
-            paramObj, txn)).ToList();
-
-        if (paths.Count > 0)
+        return Task.Run(async () =>
         {
-            var now = DateTime.UtcNow;
-            foreach (var chunk in paths.Chunk(500))
-            {
-                await conn.ExecuteAsync(@"
-                    UPDATE ImageMeta
-                    SET HashStatus = 0,
-                        FileHash = NULL,
-                        PerceptualHash = NULL,
-                        UpdatedAt = @Now
-                    WHERE HashStatus = -1
-                      AND FilePath COLLATE NOCASE IN @Paths",
-                    new { Paths = chunk, Now = now }, txn);
-            }
-        }
+            using var conn = _dbFactory.CreateConnection();
+            using var txn = conn.BeginTransaction();
+            var (predicate, paramObj) = SqlPathHelper.CreateFolderPredicate("FilePath", folderPath, recursive);
+            var paths = (await conn.QueryAsync<string>($@"
+                SELECT FilePath FROM ImageMeta
+                WHERE HashStatus = -1
+                  AND {predicate}",
+                paramObj, txn).ConfigureAwait(false)).ToList();
 
-        txn.Commit();
-        if (paths.Count > 0)
-            _versionTracker?.IncrementVersion();
-        return paths;
+            if (paths.Count > 0)
+            {
+                var now = DateTime.UtcNow;
+                foreach (var chunk in paths.Chunk(500))
+                {
+                    await conn.ExecuteAsync(@"
+                        UPDATE ImageMeta
+                        SET HashStatus = 0,
+                            FileHash = NULL,
+                            PerceptualHash = NULL,
+                            UpdatedAt = @Now
+                        WHERE HashStatus = -1
+                          AND FilePath COLLATE NOCASE IN @Paths",
+                        new { Paths = chunk, Now = now }, txn).ConfigureAwait(false);
+                }
+            }
+
+            txn.Commit();
+            if (paths.Count > 0)
+                _versionTracker?.IncrementVersion();
+            return paths;
+        });
     }
 
     public async Task<ImageMeta?> GetByFileHashAsync(string fileHash)

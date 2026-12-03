@@ -60,27 +60,31 @@ public sealed class HashPrecomputeCoordinator
             return;
         }
 
+        var snapshotFiles = (paths ?? _getAllFiles()).ToArray();
         var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token = linkedCts.Token;
         var oldCts = _exchangeManualHashCts(linkedCts);
         oldCts?.Cancel();
         oldCts?.Dispose();
 
-        if (!await _hashGate.WaitAsync(0, token).ConfigureAwait(false))
+        await Task.Run(async () =>
         {
-            try { await _hashGate.WaitAsync(token).ConfigureAwait(false); }
-            catch (OperationCanceledException) { return; }
-        }
+            if (!await _hashGate.WaitAsync(0, token).ConfigureAwait(false))
+            {
+                try { await _hashGate.WaitAsync(token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { return; }
+            }
 
-        try
-        {
-            if (token.IsCancellationRequested) return;
-            await PrecomputeCoreAsync(token, folderId, paths).ConfigureAwait(false);
-        }
-        finally
-        {
-            _hashGate.Release();
-        }
+            try
+            {
+                if (token.IsCancellationRequested) return;
+                await PrecomputeCoreAsync(token, folderId, snapshotFiles).ConfigureAwait(false);
+            }
+            finally
+            {
+                _hashGate.Release();
+            }
+        }, CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>

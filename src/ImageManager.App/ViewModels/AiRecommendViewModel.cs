@@ -29,8 +29,12 @@ public partial class AiRecommendViewModel : ViewModelBase
 
         try
         {
-            var mappings = await _tagMappingRepo.GetAllAsync();
-            OutputText = await _recommendService.RecommendAsync(InputText.Trim(), mappings);
+            var query = InputText.Trim();
+            OutputText = await Task.Run(async () =>
+            {
+                var mappings = await _tagMappingRepo.GetAllAsync().ConfigureAwait(false);
+                return await _recommendService.RecommendAsync(query, mappings).ConfigureAwait(false);
+            });
         }
         catch (Exception ex)
         {

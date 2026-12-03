@@ -1,5 +1,6 @@
 using ImageManager.App.Catalog.Duplicates;
 using ImageManager.App.ViewModels;
+using ImageManager.Common.Helpers;
 using ImageManager.Core.Catalog;
 using ImageManager.Core.Catalog.Duplicates;
 using ImageManager.Core.Models;
@@ -28,6 +29,7 @@ public sealed class AiWorkspaceDialogFactory
     private readonly IDuplicateIgnoreRepository? _duplicateIgnoreRepository;
     private readonly IFolderRepository? _folderRepository;
     private readonly IVirtualFolderRepository? _virtualFolderRepository;
+    private int _releasingKaloscope;
 
     public AiWorkspaceDialogFactory(
         IArtistEmbeddingStore artistStore,
@@ -112,10 +114,32 @@ public sealed class AiWorkspaceDialogFactory
         currentLocationName,
         onLibraryMutatedAsync);
 
-    public void ReleaseKaloscopeSession(Action<string> setStatus)
+    public async Task ReleaseKaloscopeSessionAsync(Action<string> setStatus)
     {
-        _kaloscopeArtistService?.ReleaseSession();
-        setStatus("已释放 Kaloscope 3.0 显存会话");
+        if (Interlocked.CompareExchange(ref _releasingKaloscope, 1, 0) != 0)
+            return;
+
+        try
+        {
+            if (_kaloscopeArtistService is null)
+            {
+                setStatus("已释放 Kaloscope 3.0 显存会话");
+                return;
+            }
+
+            setStatus("正在释放 Kaloscope 3.0 显存会话…");
+            await Task.Run(() => _kaloscopeArtistService.ReleaseSession());
+            setStatus("已释放 Kaloscope 3.0 显存会话");
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"Release Kaloscope session failed: {ex.Message}");
+            setStatus($"释放 Kaloscope 3.0 显存会话失败: {ex.Message}");
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _releasingKaloscope, 0);
+        }
     }
 
     public async Task EnsureRecognitionStoreSyncedAsync(
@@ -124,7 +148,7 @@ public sealed class AiWorkspaceDialogFactory
         CancellationToken ct = default)
     {
         if (target == LibraryBuildTarget.Character)
-            ensureCharacterStoreLoaded();
+            await Task.Run(ensureCharacterStoreLoaded, ct);
 
         await CustomLibraryManagerViewModel.SyncStoreEntriesAsync(
             RecognitionLibraryRepository,

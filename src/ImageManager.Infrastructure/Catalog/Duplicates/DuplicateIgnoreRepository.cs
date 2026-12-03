@@ -96,48 +96,60 @@ public sealed class DuplicateIgnoreRepository(IDbContextFactory dbFactory) : IDu
         }, ct).ConfigureAwait(false);
     }
 
-    public async Task<IReadOnlyList<DuplicateIgnoredPairInfo>> GetIgnoredPairsAsync(int limit = 500, CancellationToken ct = default)
+    public Task<IReadOnlyList<DuplicateIgnoredPairInfo>> GetIgnoredPairsAsync(int limit = 500, CancellationToken ct = default)
     {
         var safeLimit = Math.Clamp(limit, 1, 2000);
-        using var conn = _dbFactory.CreateConnection();
-        var rows = await conn.QueryAsync<DuplicateIgnoredPairInfo>(new CommandDefinition(
-            """
-            SELECT
-                dip.ImageIdA,
-                a.FilePath AS FilePathA,
-                dip.ImageIdB,
-                b.FilePath AS FilePathB,
-                dip.CreatedAt
-            FROM DuplicateIgnoredPair dip
-            INNER JOIN ImageMeta a ON a.Id = dip.ImageIdA
-            INNER JOIN ImageMeta b ON b.Id = dip.ImageIdB
-            ORDER BY dip.CreatedAt DESC, dip.ImageIdA DESC, dip.ImageIdB DESC
-            LIMIT @Limit
-            """,
-            new { Limit = safeLimit },
-            cancellationToken: ct)).ConfigureAwait(false);
+        return Task.Run<IReadOnlyList<DuplicateIgnoredPairInfo>>(async () =>
+        {
+            ct.ThrowIfCancellationRequested();
+            using var conn = _dbFactory.CreateConnection();
+            var rows = await conn.QueryAsync<DuplicateIgnoredPairInfo>(new CommandDefinition(
+                """
+                SELECT
+                    dip.ImageIdA,
+                    a.FilePath AS FilePathA,
+                    dip.ImageIdB,
+                    b.FilePath AS FilePathB,
+                    dip.CreatedAt
+                FROM DuplicateIgnoredPair dip
+                INNER JOIN ImageMeta a ON a.Id = dip.ImageIdA
+                INNER JOIN ImageMeta b ON b.Id = dip.ImageIdB
+                ORDER BY dip.CreatedAt DESC, dip.ImageIdA DESC, dip.ImageIdB DESC
+                LIMIT @Limit
+                """,
+                new { Limit = safeLimit },
+                cancellationToken: ct)).ConfigureAwait(false);
 
-        return rows.AsList();
+            return rows.AsList();
+        }, CancellationToken.None);
     }
 
-    public async Task<bool> RemoveIgnoredPairAsync(long imageIdA, long imageIdB, CancellationToken ct = default)
+    public Task<bool> RemoveIgnoredPairAsync(long imageIdA, long imageIdB, CancellationToken ct = default)
     {
         var (low, high) = DuplicateClusterGraph.NormalizePair(imageIdA, imageIdB);
-        using var lease = await MetadataWriteCoordinator.EnterAsync(_dbFactory, ct).ConfigureAwait(false);
-        using var conn = _dbFactory.CreateConnection();
-        var affected = await conn.ExecuteAsync(new CommandDefinition(
-            "DELETE FROM DuplicateIgnoredPair WHERE ImageIdA = @Low AND ImageIdB = @High",
-            new { Low = low, High = high },
-            cancellationToken: ct)).ConfigureAwait(false);
-        return affected > 0;
+        return Task.Run(async () =>
+        {
+            ct.ThrowIfCancellationRequested();
+            using var lease = await MetadataWriteCoordinator.EnterAsync(_dbFactory, ct).ConfigureAwait(false);
+            using var conn = _dbFactory.CreateConnection();
+            var affected = await conn.ExecuteAsync(new CommandDefinition(
+                "DELETE FROM DuplicateIgnoredPair WHERE ImageIdA = @Low AND ImageIdB = @High",
+                new { Low = low, High = high },
+                cancellationToken: ct)).ConfigureAwait(false);
+            return affected > 0;
+        }, CancellationToken.None);
     }
 
-    public async Task<int> ClearAllAsync(CancellationToken ct = default)
+    public Task<int> ClearAllAsync(CancellationToken ct = default)
     {
-        using var lease = await MetadataWriteCoordinator.EnterAsync(_dbFactory, ct).ConfigureAwait(false);
-        using var conn = _dbFactory.CreateConnection();
-        return await conn.ExecuteAsync(new CommandDefinition(
-            "DELETE FROM DuplicateIgnoredPair",
-            cancellationToken: ct)).ConfigureAwait(false);
+        return Task.Run(async () =>
+        {
+            ct.ThrowIfCancellationRequested();
+            using var lease = await MetadataWriteCoordinator.EnterAsync(_dbFactory, ct).ConfigureAwait(false);
+            using var conn = _dbFactory.CreateConnection();
+            return await conn.ExecuteAsync(new CommandDefinition(
+                "DELETE FROM DuplicateIgnoredPair",
+                cancellationToken: ct)).ConfigureAwait(false);
+        }, CancellationToken.None);
     }
 }
