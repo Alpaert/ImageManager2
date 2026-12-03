@@ -20,8 +20,9 @@ public partial class MainWindowViewModel
 {
     public Task<bool> PrepareContinuousDisplayGeometryAsync(
         double containerWidth,
-        CancellationToken cancellationToken = default) =>
-        _continuousGeometry.PrepareAsync(containerWidth, cancellationToken);
+        CancellationToken cancellationToken = default,
+        bool preserveExistingUntilReady = false) =>
+        _continuousGeometry.PrepareAsync(containerWidth, cancellationToken, preserveExistingUntilReady);
 
     /// <summary>
     /// Reflows an already published continuous result for a new viewport width.
@@ -270,11 +271,23 @@ public partial class MainWindowViewModel
     [RelayCommand]
     private async Task NextPageAsync() { if (CurrentPage < TotalPages - 1) await ShowPageAsync(CurrentPage + 1); }
 
+    private bool _preserveContinuousScrollAnchorOnNextRefresh;
+
     /// <summary>The owning view rebuilds continuous layout using its viewport width.</summary>
     public event Func<int, Task>? ContinuousDisplayRefreshRequested;
 
+    internal event Action? ContinuousGeometryWillUpdateInPlace;
+    internal event Action? ContinuousGeometryUpdatedInPlace;
+
+    internal bool ConsumePreserveContinuousScrollAnchor()
+    {
+        var value = _preserveContinuousScrollAnchorOnNextRefresh;
+        _preserveContinuousScrollAnchorOnNextRefresh = false;
+        return value;
+    }
+
     /// <summary>Refreshes either display mode at a global result index.</summary>
-    public async Task RefreshImageDisplayAsync(int preferredIndex)
+    public async Task RefreshImageDisplayAsync(int preferredIndex, bool preserveScrollAnchor = false)
     {
         if (DisplayMode == ImageDisplayMode.Continuous)
         {
@@ -282,7 +295,17 @@ public partial class MainWindowViewModel
             // The view supplies the actual viewport width, but every result-list
             // refresh must request a rebuild, not just a display-mode change.
             if (ContinuousDisplayRefreshRequested is { } refresh)
-                await refresh(Math.Clamp(preferredIndex, 0, Math.Max(0, ActiveFileList.Count - 1)));
+            {
+                _preserveContinuousScrollAnchorOnNextRefresh = preserveScrollAnchor;
+                try
+                {
+                    await refresh(Math.Clamp(preferredIndex, 0, Math.Max(0, ActiveFileList.Count - 1)));
+                }
+                finally
+                {
+                    _preserveContinuousScrollAnchorOnNextRefresh = false;
+                }
+            }
             return;
         }
 
@@ -315,10 +338,12 @@ public partial class MainWindowViewModel
     /// Compatibility entry point for existing page navigation and UI event
     /// handlers. All callers now pass through the display-mode dispatcher.
     /// </summary>
-    public Task ShowPageAsync(int pageIndex)
+    public Task ShowPageAsync(int pageIndex) => ShowPageAsync(pageIndex, preserveScrollAnchor: false);
+
+    public Task ShowPageAsync(int pageIndex, bool preserveScrollAnchor)
     {
         var range = ImageDisplayRange.ForPage(pageIndex, _pageManager.PageSize, ActiveFileList.Count);
-        return RefreshImageDisplayAsync(range.StartIndex);
+        return RefreshImageDisplayAsync(range.StartIndex, preserveScrollAnchor);
     }
 
     public async Task<bool> TrySetDisplayModeAsync(ImageDisplayMode mode, int? preferredIndex = null)
@@ -441,6 +466,7 @@ partial void OnCornerRadiusDipChanged(double value)
         var requestVersion = BeginFolderViewRequest();
         var folderWorkToken = BeginFolderWorkScope(CurrentFolder);
         var folder = CurrentFolder;
+        StartWatchingCurrentFolder();
         _ = RefreshFolderItemsAsync(folderWorkToken);
         _ = RebuildFileListAsync(requestVersion, folder, value, folderWorkToken);
     }

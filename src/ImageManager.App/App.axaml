@@ -15,6 +15,7 @@
             <Setter Property="Foreground" Value="{DynamicResource AppFgBrush}"/>
         </Style>
         <StyleInclude Source="avares://ImageManager.App/Views/WindowChromeStyles.axaml"/>
+        <StyleInclude Source="avares://ImageManager.App/Views/ScrollBarStyles.axaml"/>
         <Style Selector="Button">
             <Setter Property="Background" Value="{DynamicResource CtrlBgBrush}"/>
             <Setter Property="Foreground" Value="{DynamicResource CtrlFgBrush}"/>

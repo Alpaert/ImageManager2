@@ -9,6 +9,7 @@ using Avalonia.VisualTree;
 using ImageManager.App.Catalog;
 using ImageManager.App.Controls;
 using ImageManager.App.Helpers;
+using ImageManager.App.Models;
 using ImageManager.App.Services;
 using ImageManager.App.ViewModels;
 using ImageManager.Common.Helpers;
@@ -20,6 +21,8 @@ namespace ImageManager.App.Gallery;
 /// </summary>
 internal sealed class MainWindowKeyboardAndTreeNavController
 {
+    internal const int ContinuousSelectAllLimit = 2000;
+
     private readonly Window _owner;
     private readonly ListBox _lstFolders;
     private readonly ListBox _lstVirtualFolders;
@@ -151,12 +154,11 @@ internal sealed class MainWindowKeyboardAndTreeNavController
             return;
         }
 
-        // Ctrl+A — select all images on current page
+        // Ctrl+A — select all images on current page (or continuous list within safe cap)
         if (e.Key == Key.A && e.KeyModifiers == KeyModifiers.Control)
         {
             e.Handled = true;
-            // Preserve paged-mode behavior: Ctrl+A selects the current page only.
-            vm.ReplaceSelectedFiles(vm.Images.Select(img => img.FilePath));
+            TrySelectAllGalleryItems(vm);
             return;
         }
 
@@ -194,6 +196,32 @@ internal sealed class MainWindowKeyboardAndTreeNavController
             return;
 
         await _editTagForItemAsync(target, null);
+    }
+
+    internal static bool TrySelectAllGalleryItems(MainWindowViewModel vm)
+    {
+        if (vm.DisplayMode == ImageDisplayMode.Paged)
+        {
+            vm.ReplaceSelectedFiles(vm.Images.Select(img => img.FilePath));
+            return true;
+        }
+
+        var count = vm.ActiveFileList.Count;
+        if (count == 0)
+        {
+            vm.ReplaceSelectedFiles(Array.Empty<string>());
+            return true;
+        }
+
+        if (count > ContinuousSelectAllLimit)
+        {
+            vm.StatusText = $"当前连续列表共 {count} 个文件（超过 {ContinuousSelectAllLimit} 张全选上限），请使用鼠标框选或 Shift 连选";
+            return false;
+        }
+
+        vm.ReplaceSelectedFiles(vm.ActiveFileList);
+        vm.StatusText = $"已全选 {count} 个文件";
+        return true;
     }
 
     public async Task OnWindowBackRequestedAsync(RoutedEventArgs e)

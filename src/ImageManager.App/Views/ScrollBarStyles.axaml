@@ -1,0 +1,208 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Styles.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.ThemeDictionaries>
+                <!-- 兜底默认画刷：启动首帧与无壁纸状态下使用，应用壁纸或切换主题后由 ThemeSkinManager 实时覆盖为动态主题色阶 -->
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="ScrollBarThumbBrush" Color="#808A8DF8"/>
+                    <SolidColorBrush x:Key="ScrollBarThumbHoverBrush" Color="#C7989BFF"/>
+                    <SolidColorBrush x:Key="ScrollBarThumbPressedBrush" Color="#F5A6A8FF"/>
+                    <SolidColorBrush x:Key="ScrollBarTrackHoverBrush" Color="#38181A24"/>
+                    <SolidColorBrush x:Key="ScrollBarTrackHoverBorderBrush" Color="#24FFFFFF"/>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="ScrollBarThumbBrush" Color="#785E59B5"/>
+                    <SolidColorBrush x:Key="ScrollBarThumbHoverBrush" Color="#BF5E59B5"/>
+                    <SolidColorBrush x:Key="ScrollBarThumbPressedBrush" Color="#F25650B0"/>
+                    <SolidColorBrush x:Key="ScrollBarTrackHoverBrush" Color="#5AF6F7FA"/>
+                    <SolidColorBrush x:Key="ScrollBarTrackHoverBorderBrush" Color="#24181C2A"/>
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+
+            <!-- 透明可点击轨道翻页按钮（去掉系统默认底色与边框，保留点击空白轨道翻页能力） -->
+            <ControlTheme x:Key="AppScrollBarPageButtonTheme" TargetType="RepeatButton">
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="BorderThickness" Value="0"/>
+                <Setter Property="Focusable" Value="False"/>
+                <Setter Property="Template">
+                    <ControlTemplate>
+                        <Border Background="Transparent"/>
+                    </ControlTemplate>
+                </Setter>
+            </ControlTheme>
+
+            <!-- 居中对称胶囊滑块：整条轨道宽度均响应鼠标抓拖，通过 Padding 平滑收缩/对称膨胀实现优雅胶囊手感 -->
+            <ControlTheme x:Key="AppScrollBarThumbTheme" TargetType="Thumb">
+                <Setter Property="Background" Value="{DynamicResource ScrollBarThumbBrush}"/>
+                <Setter Property="CornerRadius" Value="4.5"/>
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="Template">
+                    <ControlTemplate>
+                        <Border Background="Transparent" Padding="{TemplateBinding Padding}">
+                            <Border.Transitions>
+                                <Transitions>
+                                    <ThicknessTransition Property="Padding" Duration="0:0:0.16" Easing="CubicEaseOut"/>
+                                </Transitions>
+                            </Border.Transitions>
+                            <Border x:Name="PART_ThumbVisual"
+                                    Background="{TemplateBinding Background}"
+                                    CornerRadius="{TemplateBinding CornerRadius}">
+                                <Border.Transitions>
+                                    <Transitions>
+                                        <BrushTransition Property="Background" Duration="0:0:0.14"/>
+                                    </Transitions>
+                                </Border.Transitions>
+                            </Border>
+                        </Border>
+                    </ControlTemplate>
+                </Setter>
+            </ControlTheme>
+
+            <!-- 全应用统一现代胶囊滚动条主题：无箭头、静置细胶囊常驻、悬停原地对称加粗并淡入液态玻璃微轨 -->
+            <ControlTheme x:Key="{x:Type ScrollBar}" TargetType="ScrollBar">
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="BorderThickness" Value="0"/>
+                <Setter Property="ShowDelay" Value="0:0:0"/>
+                <Setter Property="HideDelay" Value="0:0:0"/>
+                <Setter Property="MinWidth" Value="12"/>
+                <Setter Property="MinHeight" Value="12"/>
+
+                <Style Selector="^:vertical">
+                    <Setter Property="Width" Value="12"/>
+                    <Setter Property="Template">
+                        <ControlTemplate>
+                            <Grid x:Name="PART_Root" Background="Transparent" Margin="1,4,1,4">
+                                <Border x:Name="PART_TrackBackdrop"
+                                        Background="{DynamicResource ScrollBarTrackHoverBrush}"
+                                        BorderBrush="{DynamicResource ScrollBarTrackHoverBorderBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="5"
+                                        Opacity="0"
+                                        IsHitTestVisible="False">
+                                    <Border.Transitions>
+                                        <Transitions>
+                                            <DoubleTransition Property="Opacity" Duration="0:0:0.18" Easing="CubicEaseOut"/>
+                                        </Transitions>
+                                    </Border.Transitions>
+                                </Border>
+                                <Track x:Name="PART_Track"
+                                       Minimum="{TemplateBinding Minimum}"
+                                       Maximum="{TemplateBinding Maximum}"
+                                       Value="{TemplateBinding Value, Mode=TwoWay}"
+                                       ViewportSize="{TemplateBinding ViewportSize}"
+                                       Orientation="{TemplateBinding Orientation}"
+                                       IsDirectionReversed="True"
+                                       DeferThumbDrag="{TemplateBinding ScrollViewer.IsDeferredScrollingEnabled}">
+                                    <Track.DecreaseButton>
+                                        <RepeatButton Name="PART_PageUpButton"
+                                                      Theme="{StaticResource AppScrollBarPageButtonTheme}"/>
+                                    </Track.DecreaseButton>
+                                    <Track.IncreaseButton>
+                                        <RepeatButton Name="PART_PageDownButton"
+                                                      Theme="{StaticResource AppScrollBarPageButtonTheme}"/>
+                                    </Track.IncreaseButton>
+                                    <Thumb Name="PART_Thumb"
+                                           Theme="{StaticResource AppScrollBarThumbTheme}"
+                                           MinHeight="32"
+                                           Padding="3,2"/>
+                                </Track>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter>
+                </Style>
+
+                <Style Selector="^:horizontal">
+                    <Setter Property="Height" Value="12"/>
+                    <Setter Property="Template">
+                        <ControlTemplate>
+                            <Grid x:Name="PART_Root" Background="Transparent" Margin="4,1,4,1">
+                                <Border x:Name="PART_TrackBackdrop"
+                                        Background="{DynamicResource ScrollBarTrackHoverBrush}"
+                                        BorderBrush="{DynamicResource ScrollBarTrackHoverBorderBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="5"
+                                        Opacity="0"
+                                        IsHitTestVisible="False">
+                                    <Border.Transitions>
+                                        <Transitions>
+                                            <DoubleTransition Property="Opacity" Duration="0:0:0.18" Easing="CubicEaseOut"/>
+                                        </Transitions>
+                                    </Border.Transitions>
+                                </Border>
+                                <Track x:Name="PART_Track"
+                                       Minimum="{TemplateBinding Minimum}"
+                                       Maximum="{TemplateBinding Maximum}"
+                                       Value="{TemplateBinding Value, Mode=TwoWay}"
+                                       ViewportSize="{TemplateBinding ViewportSize}"
+                                       Orientation="{TemplateBinding Orientation}"
+                                       IsDirectionReversed="False"
+                                       DeferThumbDrag="{TemplateBinding ScrollViewer.IsDeferredScrollingEnabled}">
+                                    <Track.DecreaseButton>
+                                        <RepeatButton Name="PART_PageUpButton"
+                                                      Theme="{StaticResource AppScrollBarPageButtonTheme}"/>
+                                    </Track.DecreaseButton>
+                                    <Track.IncreaseButton>
+                                        <RepeatButton Name="PART_PageDownButton"
+                                                      Theme="{StaticResource AppScrollBarPageButtonTheme}"/>
+                                    </Track.IncreaseButton>
+                                    <Thumb Name="PART_Thumb"
+                                           Theme="{StaticResource AppScrollBarThumbTheme}"
+                                           MinWidth="32"
+                                           Padding="2,3"/>
+                                </Track>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter>
+                </Style>
+
+                <!-- 悬停轨道：淡入半透明圆角玻璃底槽 + 滑块原地对称加粗并提亮主题色 -->
+                <Style Selector="^:pointerover /template/ Border#PART_TrackBackdrop">
+                    <Setter Property="Opacity" Value="1"/>
+                </Style>
+                <Style Selector="^:vertical:pointerover /template/ Thumb#PART_Thumb">
+                    <Setter Property="Padding" Value="1.75,2"/>
+                    <Setter Property="Background" Value="{DynamicResource ScrollBarThumbHoverBrush}"/>
+                </Style>
+                <Style Selector="^:horizontal:pointerover /template/ Thumb#PART_Thumb">
+                    <Setter Property="Padding" Value="2,1.75"/>
+                    <Setter Property="Background" Value="{DynamicResource ScrollBarThumbHoverBrush}"/>
+                </Style>
+
+                <!-- 按住拖动：点亮高饱和壁纸主题色并保持饱满手感（即使指针横向移出轨道也不收缩） -->
+                <Style Selector="^:vertical /template/ Thumb#PART_Thumb:pressed">
+                    <Setter Property="Padding" Value="1.25,2"/>
+                    <Setter Property="Background" Value="{DynamicResource ScrollBarThumbPressedBrush}"/>
+                </Style>
+                <Style Selector="^:horizontal /template/ Thumb#PART_Thumb:pressed">
+                    <Setter Property="Padding" Value="2,1.25"/>
+                    <Setter Property="Background" Value="{DynamicResource ScrollBarThumbPressedBrush}"/>
+                </Style>
+            </ControlTheme>
+        </ResourceDictionary>
+    </Styles.Resources>
+
+    <!-- 主画廊专属右侧宽槽调优：利用右侧独立留白走廊，手感更易抓取、视觉更舒展 -->
+    <Style Selector="ScrollViewer.gallery-scroller ScrollBar:vertical">
+        <Setter Property="Width" Value="16"/>
+    </Style>
+    <Style Selector="ScrollViewer.gallery-scroller ScrollBar:vertical /template/ Grid#PART_Root">
+        <Setter Property="Margin" Value="3,6,1,6"/>
+    </Style>
+    <Style Selector="ScrollViewer.gallery-scroller ScrollBar:vertical /template/ Border#PART_TrackBackdrop">
+        <Setter Property="CornerRadius" Value="6"/>
+    </Style>
+    <Style Selector="ScrollViewer.gallery-scroller ScrollBar:vertical /template/ Thumb#PART_Thumb">
+        <Setter Property="MinHeight" Value="44"/>
+        <Setter Property="Padding" Value="3.75,2"/>
+    </Style>
+    <Style Selector="ScrollViewer.gallery-scroller ScrollBar:vertical:pointerover /template/ Thumb#PART_Thumb">
+        <Setter Property="Padding" Value="2.25,2"/>
+    </Style>
+    <Style Selector="ScrollViewer.gallery-scroller ScrollBar:vertical /template/ Thumb#PART_Thumb:pointerover">
+        <Setter Property="Padding" Value="2,2"/>
+    </Style>
+    <Style Selector="ScrollViewer.gallery-scroller ScrollBar:vertical /template/ Thumb#PART_Thumb:pressed">
+        <Setter Property="Padding" Value="1.75,2"/>
+    </Style>
+</Styles>

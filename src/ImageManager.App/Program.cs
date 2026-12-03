@@ -1,5 +1,4 @@
 using Avalonia;
-using Fluid.Avalonia.Acrylic;
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -82,9 +81,12 @@ sealed class Program
     public static AppBuilder BuildAvaloniaApp()
         => AppBuilder.Configure<App>()
             .UsePlatformDetect()
-            // Preserve the 512 MB Skia GPU resource budget for high-density gallery thumbnails
-            // while enabling dirty-rect region clipping for Fluid.Avalonia.Acrylic backdrop capture.
-            .UseAcrylicPerformanceDefaults(skiaMaxGpuResourceSizeBytes: SkiaGpuResourceCacheBytes)
+            .With(new SkiaOptions
+            {
+                // Keep the 512 MB Skia GPU cache budget for dense gallery thumbnails without
+                // enabling UseRegionDirtyRectClipping, which can flicker on Win10 transparent windows.
+                MaxGpuResourceSizeBytes = SkiaGpuResourceCacheBytes
+            })
             .WithInterFont()
             .LogToTrace();
 }

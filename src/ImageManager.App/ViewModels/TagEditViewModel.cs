@@ -56,6 +56,8 @@ public partial class TagEditViewModel : ViewModelBase
 
     // --- 多图模式 ---
     public bool IsMultiImageMode { get; }
+    /// <summary>标记用户是否点击过「清空」全部标签（单图模式下点「确定」时用于彻底重置为未打标状态）。</summary>
+    public bool WasClearedAllTags { get; private set; }
     private readonly Func<string, Task>? _onAddTagToAll;
     private readonly Func<string, Task>? _onRemoveTagFromAll;
     private readonly Func<Task>? _onClearAllTags;
@@ -231,6 +233,7 @@ public partial class TagEditViewModel : ViewModelBase
     [RelayCommand]
     private async Task ClearAllCurrentTags()
     {
+        WasClearedAllTags = true;
         if (IsMultiImageMode && _onClearAllTags != null)
         {
             await _onClearAllTags();

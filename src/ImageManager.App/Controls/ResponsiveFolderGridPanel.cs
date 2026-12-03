@@ -20,6 +20,7 @@ public sealed class ResponsiveFolderGridPanel : VirtualizingPanel
     private readonly Dictionary<object, Stack<Control>> _recycled = new();
     private Rect _viewport;
     private Layout _layout;
+    private double _lastKnownContentOffsetY;
     private readonly record struct Realized(Control Control, object? RecycleKey, bool NeedsContainer);
     private readonly record struct Layout(double Width, double Height, int Columns, double Spacing, double ItemWidth, double ItemHeight);
 
@@ -42,8 +43,30 @@ public sealed class ResponsiveFolderGridPanel : VirtualizingPanel
     public static double GetItemWidth(Control element) => element.GetValue(ItemWidthProperty);
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e) { base.OnAttachedToVisualTree(e); EffectiveViewportChanged += OnEffectiveViewportChanged; }
-    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e) { EffectiveViewportChanged -= OnEffectiveViewportChanged; ClearRealized(); _recycled.Clear(); base.OnDetachedFromVisualTree(e); }
-    protected override void OnItemsChanged(IReadOnlyList<object?> items, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) { ClearRealized(); base.OnItemsChanged(items, e); InvalidateMeasure(); }
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e) { EffectiveViewportChanged -= OnEffectiveViewportChanged; _viewport = default; ClearRealized(); _recycled.Clear(); base.OnDetachedFromVisualTree(e); }
+    protected override void OnItemsChanged(IReadOnlyList<object?> items, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) { _viewport = default; ClearRealized(); base.OnItemsChanged(items, e); InvalidateMeasure(); }
+
+    internal bool TryGetItemRect(int index, out Rect rect)
+    {
+        if (index >= 0 && index < Items.Count && _layout.Columns > 0 && _layout.ItemHeight > 0)
+        {
+            rect = GetRect(index);
+            return true;
+        }
+        rect = default;
+        return false;
+    }
+
+    internal double GetPanelContentOffsetY(ScrollViewer viewer) => GetContentOffsetY(viewer);
+
+    internal void SyncViewportFromScrollViewer(ScrollViewer viewer)
+    {
+        if (!IsEffectivelyVisible || viewer.Viewport.Height <= 0)
+            return;
+        _viewport = ComputeLiveViewport(viewer, Bounds.Width);
+        if (EnsureRealized(_viewport))
+            InvalidateMeasure();
+    }
 
     protected override Size MeasureOverride(Size availableSize)
     {
@@ -92,17 +115,31 @@ public sealed class ResponsiveFolderGridPanel : VirtualizingPanel
 
     private void OnEffectiveViewportChanged(object? sender, EffectiveViewportChangedEventArgs e)
     {
+        if (!IsEffectivelyVisible)
+        {
+            _viewport = default;
+            return;
+        }
         _viewport = e.EffectiveViewport;
-        if (!IsEffectivelyVisible || (Items.Count == 0 && _realized.Count == 0))
+        if (Items.Count == 0 && _realized.Count == 0)
             return;
         if (EnsureRealized(_viewport))
             InvalidateMeasure();
     }
     private Rect GetViewport(Size availableSize)
     {
-        if (_viewport.Width > 0 && _viewport.Height > 0) return _viewport;
         var viewer = this.FindAncestorOfType<ScrollViewer>();
-        return viewer is { Viewport.Height: > 0 } ? new Rect(0, Math.Max(0, viewer.Offset.Y - GetContentOffsetY(viewer)), viewer.Viewport.Width, viewer.Viewport.Height) : new Rect(0, 0, Math.Max(0, availableSize.Width), 900);
+        if (viewer is { Viewport.Height: > 0 })
+            return ComputeLiveViewport(viewer, availableSize.Width);
+        if (_viewport.Width > 0 && _viewport.Height > 0)
+            return _viewport;
+        return new Rect(0, 0, Math.Max(0, availableSize.Width), 900);
+    }
+    private Rect ComputeLiveViewport(ScrollViewer viewer, double fallbackWidth)
+    {
+        var width = viewer.Viewport.Width > 0 ? viewer.Viewport.Width : Math.Max(0, fallbackWidth);
+        var top = Math.Max(0, viewer.Offset.Y - GetContentOffsetY(viewer));
+        return new Rect(0, top, width, viewer.Viewport.Height);
     }
     private bool EnsureRealized(Rect viewport)
     {
@@ -189,5 +226,13 @@ public sealed class ResponsiveFolderGridPanel : VirtualizingPanel
     }
     private Rect GetRect(int index) { var row = index / _layout.Columns; var column = index % _layout.Columns; return new Rect(column * (_layout.ItemWidth + _layout.Spacing), row * (_layout.ItemHeight + _layout.Spacing), _layout.ItemWidth, _layout.ItemHeight); }
     private void Measure(Control control) { SetItemWidth(control, _layout.ItemWidth); control.Measure(new Size(_layout.ItemWidth, _layout.ItemHeight)); }
-    private double GetContentOffsetY(ScrollViewer viewer) { var transform = this.TransformToVisual(viewer); return transform?.Transform(default).Y + viewer.Offset.Y ?? 0; }
+    private double GetContentOffsetY(ScrollViewer viewer)
+    {
+        if (IsArrangeValid && IsEffectivelyVisible && this.TransformToVisual(viewer) is { } transform)
+        {
+            _lastKnownContentOffsetY = Math.Max(0, transform.Transform(default).Y + viewer.Offset.Y);
+            return _lastKnownContentOffsetY;
+        }
+        return _lastKnownContentOffsetY;
+    }
 }

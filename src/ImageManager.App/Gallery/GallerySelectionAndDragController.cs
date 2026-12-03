@@ -34,6 +34,9 @@ internal sealed class GallerySelectionAndDragController
 
     private bool _isDraggingSelection;
     private Point _selectionStartPoint;
+    private Point _lastSelectionOwnerPoint;
+    private bool _hasLastSelectionOwnerPoint;
+    private IPointer? _selectionPointer;
     private FolderViewItem? _selectedFolderCard;
     private PointerPressedEventArgs? _dragPressArgs;
     private Point? _lastClickScreenPos;
@@ -73,6 +76,9 @@ internal sealed class GallerySelectionAndDragController
         _setInternalMediaDragSelection = setInternalMediaDragSelection;
         _editTagForItemAsync = editTagForItemAsync;
         _editTagsForItemsAsync = editTagsForItemsAsync;
+
+        _imagePanelHost.PointerCaptureLost += OnImagePanelHostPointerCaptureLost;
+        _viewport.ScrollOffsetChanged += OnGalleryScrollOffsetChanged;
     }
 
     public Point? LastClickScreenPos => _lastClickScreenPos;
@@ -128,8 +134,11 @@ internal sealed class GallerySelectionAndDragController
         if (!point.Properties.IsLeftButtonPressed) return;
 
         _isDraggingSelection = true;
+        _selectionPointer = e.Pointer;
         e.Pointer.Capture(_imagePanelHost);
         _selectionStartPoint = e.GetPosition(_imagePanelHost);
+        _lastSelectionOwnerPoint = e.GetPosition(_owner);
+        _hasLastSelectionOwnerPoint = true;
 
         // Clear the canonical selection; recycled continuous items project this on realization.
         vm.ReplaceSelectedFiles(Array.Empty<string>());
@@ -146,7 +155,44 @@ internal sealed class GallerySelectionAndDragController
     {
         if (!_isDraggingSelection) return;
 
-        var current = e.GetPosition(_imagePanelHost);
+        _lastSelectionOwnerPoint = e.GetPosition(_owner);
+        _hasLastSelectionOwnerPoint = true;
+        UpdateBoxSelection(e.GetPosition(_imagePanelHost));
+        e.Handled = true;
+    }
+
+    public void ImagePanelHost_PointerReleased(PointerReleasedEventArgs e)
+    {
+        if (!_isDraggingSelection) return;
+        EndBoxSelection(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void OnImagePanelHostPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        if (!_isDraggingSelection) return;
+        if (_selectionPointer is null || ReferenceEquals(_selectionPointer, e.Pointer))
+            EndBoxSelection(pointer: null);
+    }
+
+    private void OnGalleryScrollOffsetChanged()
+    {
+        if (!_isDraggingSelection || !_hasLastSelectionOwnerPoint) return;
+        if (_owner.TranslatePoint(_lastSelectionOwnerPoint, _imagePanelHost) is { } currentInHost)
+            UpdateBoxSelection(currentInHost);
+    }
+
+    private void EndBoxSelection(IPointer? pointer)
+    {
+        _isDraggingSelection = false;
+        _hasLastSelectionOwnerPoint = false;
+        _selectionPointer = null;
+        pointer?.Capture(null);
+        _selectionRectangle.IsVisible = false;
+    }
+
+    private void UpdateBoxSelection(Point current)
+    {
         double x = Math.Min(_selectionStartPoint.X, current.X);
         double y = Math.Min(_selectionStartPoint.Y, current.Y);
         double w = Math.Abs(current.X - _selectionStartPoint.X);
@@ -163,11 +209,16 @@ internal sealed class GallerySelectionAndDragController
         {
             if (_viewport.TryGetPagedIntersectingPaths(selRect, out var pagedPaths))
                 vm.ReplaceSelectedFiles(pagedPaths);
-            e.Handled = true;
             return;
         }
 
-        // Hit-test only realized containers. Do not enumerate the continuous item source.
+        if (_viewport.TryGetContinuousIntersectingPaths(selRect, out var continuousPaths))
+        {
+            vm.ReplaceSelectedFiles(continuousPaths);
+            return;
+        }
+
+        // Fallback if continuous geometry is not yet ready: hit-test realized containers only.
         var selectedPaths = new List<string>();
         foreach (var (img, container) in _viewport.GetVisibleThumbnailContainers())
         {
@@ -186,16 +237,6 @@ internal sealed class GallerySelectionAndDragController
             }
         }
         vm.ReplaceSelectedFiles(selectedPaths);
-        e.Handled = true;
-    }
-
-    public void ImagePanelHost_PointerReleased(PointerReleasedEventArgs e)
-    {
-        if (!_isDraggingSelection) return;
-        _isDraggingSelection = false;
-        e.Pointer.Capture(null);
-        _selectionRectangle.IsVisible = false;
-        e.Handled = true;
     }
 
     public async Task Thumbnail_PointerPressedAsync(object? sender, PointerPressedEventArgs e)

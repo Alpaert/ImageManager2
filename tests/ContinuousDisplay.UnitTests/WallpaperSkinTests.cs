@@ -1,5 +1,7 @@
+using Avalonia.Media;
 using Avalonia.Media.Immutable;
 using ImageManager.App.Models;
+using ImageManager.App.Services;
 using ImageManager.App.ViewModels;
 using ImageManager.Core.Models;
 using ImageManager.Core.Services;
@@ -355,6 +357,29 @@ public sealed class WallpaperSkinTests
         Assert.Equal(0.0, WallpaperBlurMath.ComputeScreenBlurSigmaDip(0.0));
         Assert.Equal(0.0f, WallpaperBlurMath.ComputeSourceImageBlurSigma(0.0, 1920, 1080));
         Assert.Equal(0.0, WallpaperBlurMath.ComputePreviewBoxBlurEffectRadius(0.0, 300));
+    }
+
+    [Theory]
+    [InlineData("#B18863", false)]
+    [InlineData("#B18863", true)]
+    [InlineData("#F5F0A0", false)] // very bright accent on light background -> deepened for contrast
+    [InlineData("#1E2448", true)]  // very dark accent on dark background -> lifted for contrast
+    public void BuildScrollBarPalette_ProducesProgressiveOpacityAndReadableContrast(string accentHex, bool effectiveDark)
+    {
+        var accent = Color.Parse(accentHex);
+        var palette = ThemeSkinManager.BuildScrollBarPalette(accent, effectiveDark);
+
+        // Resting -> Hover -> Pressed opacity strictly increases while keeping accent tint.
+        Assert.True(palette.Thumb.A > 0 && palette.Thumb.A < palette.ThumbHover.A);
+        Assert.True(palette.ThumbHover.A < palette.ThumbPressed.A);
+        Assert.True(palette.TrackHover.A > 0 && palette.TrackHover.A < palette.Thumb.A);
+        Assert.True(palette.TrackHoverBorder.A > 0);
+
+        var lum = (0.2126 * palette.Thumb.R + 0.7152 * palette.Thumb.G + 0.0722 * palette.Thumb.B) / 255.0;
+        if (effectiveDark)
+            Assert.True(lum >= 0.35, $"Dark-mode scrollbar thumb should remain clearly visible, lum={lum:F2}");
+        else
+            Assert.True(lum <= 0.72, $"Light-mode scrollbar thumb should remain legible over bright wallpaper, lum={lum:F2}");
     }
 
     private sealed class FakeWallpaperSkinService : IWallpaperSkinService

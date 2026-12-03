@@ -19,8 +19,12 @@ public sealed class FolderWatcherCoordinator
     private readonly Func<CancellationToken, Task> _refreshFolderItemsAsync;
     private readonly Action<string, CancellationToken, Func<CancellationToken, Task>> _runBackgroundSafe;
 
+    private readonly object _refreshGate = new();
     private FileSystemWatcher? _watcher;
     private CancellationTokenSource? _debounceCts;
+    private bool _refreshRunning;
+    private bool _refreshPending;
+    private long _watcherGeneration;
 
     public FolderWatcherCoordinator(
         IThumbnailCacheService thumbCache,
@@ -51,25 +55,36 @@ public sealed class FolderWatcherCoordinator
         if (string.IsNullOrEmpty(currentFolder) || !Directory.Exists(currentFolder))
             return;
 
+        var includeSubdirectories = _getShowAllSubfolders();
         _watcher = new FileSystemWatcher(currentFolder)
         {
-            IncludeSubdirectories = _getShowAllSubfolders(),
-            NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite,
+            IncludeSubdirectories = includeSubdirectories,
+            NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size,
             EnableRaisingEvents = false
         };
         _watcher.Created += OnFileCreated;
         _watcher.Deleted += OnFileDeleted;
         _watcher.Renamed += OnFileRenamed;
         _watcher.Changed += OnFileChanged;
+        _watcher.Error += OnWatcherError;
         _watcher.EnableRaisingEvents = true;
+        _thumbCache.ConfigureWatchedScope(currentFolder, includeSubdirectories);
     }
 
     public void Stop()
     {
         _stopPreviewChangeNotifications();
-        _debounceCts?.Cancel();
-        _debounceCts?.Dispose();
-        _debounceCts = null;
+        _thumbCache.ConfigureWatchedScope(null, false);
+        _thumbCache.InvalidateWatchedVersions();
+        lock (_refreshGate)
+        {
+            Interlocked.Increment(ref _watcherGeneration);
+            _refreshRunning = false;
+            _refreshPending = false;
+            _debounceCts?.Cancel();
+            _debounceCts?.Dispose();
+            _debounceCts = null;
+        }
 
         if (_watcher != null)
         {
@@ -78,6 +93,7 @@ public sealed class FolderWatcherCoordinator
             _watcher.Deleted -= OnFileDeleted;
             _watcher.Renamed -= OnFileRenamed;
             _watcher.Changed -= OnFileChanged;
+            _watcher.Error -= OnWatcherError;
             _watcher.Dispose();
             _watcher = null;
         }
@@ -95,27 +111,51 @@ public sealed class FolderWatcherCoordinator
             _watcher.Deleted += OnFileDeleted;
     }
 
+    private void OnWatcherError(object sender, ErrorEventArgs e)
+    {
+        _thumbCache.InvalidateWatchedVersions();
+    }
+
     private void OnFileChanged(object sender, FileSystemEventArgs e)
-        => _queuePreviewInvalidation(e.FullPath);
+    {
+        if (FolderItemsReconciler.IsTemporaryDownloadFile(e.FullPath))
+            return;
+        _thumbCache.InvalidateWatchedVersions(e.FullPath);
+        _queuePreviewInvalidation(e.FullPath);
+    }
 
     private void OnFileCreated(object sender, FileSystemEventArgs e)
     {
+        if (FolderItemsReconciler.IsTemporaryDownloadFile(e.FullPath))
+            return;
+        _thumbCache.InvalidateWatchedVersions(e.FullPath);
         _queuePreviewInvalidation(e.FullPath);
-        QueueRefreshForEvent(e, force: Directory.Exists(e.FullPath));
+        QueueRefreshForEvent(e.FullPath, force: Directory.Exists(e.FullPath));
     }
 
     private void OnFileDeleted(object sender, FileSystemEventArgs e)
     {
+        if (FolderItemsReconciler.IsTemporaryDownloadFile(e.FullPath))
+            return;
+        _thumbCache.InvalidateWatchedVersions(e.FullPath);
         _queuePreviewInvalidation(e.FullPath);
         if (FileTypeConstants.IsMediaFile(e.FullPath))
             _thumbCache.InvalidateThumbnail(e.FullPath);
-        QueueRefreshForEvent(e, force: Directory.Exists(e.FullPath) || !FileTypeConstants.IsMediaFile(e.FullPath));
+        QueueRefreshForEvent(e.FullPath, force: Directory.Exists(e.FullPath) || !FileTypeConstants.IsMediaFile(e.FullPath));
     }
 
     private void OnFileRenamed(object sender, RenamedEventArgs e)
     {
-        _queuePreviewInvalidation(e.OldFullPath);
-        _queuePreviewInvalidation(e.FullPath);
+        if (!FolderItemsReconciler.IsTemporaryDownloadFile(e.OldFullPath))
+        {
+            _thumbCache.InvalidateWatchedVersions(e.OldFullPath);
+            _queuePreviewInvalidation(e.OldFullPath);
+        }
+        if (!FolderItemsReconciler.IsTemporaryDownloadFile(e.FullPath))
+        {
+            _thumbCache.InvalidateWatchedVersions(e.FullPath);
+            _queuePreviewInvalidation(e.FullPath);
+        }
         if (!FileTypeConstants.IsMediaFile(e.Name ?? string.Empty) && !FileTypeConstants.IsMediaFile(e.OldName ?? string.Empty))
             return;
 
@@ -124,28 +164,81 @@ public sealed class FolderWatcherCoordinator
         else if (FileTypeConstants.IsMediaFile(e.OldFullPath))
             _thumbCache.InvalidateThumbnail(e.OldFullPath);
 
-        QueueRefreshForEvent(e, force: true);
+        QueueRefreshForEvent(e.FullPath, force: true);
     }
 
-    private void QueueRefreshForEvent(FileSystemEventArgs e, bool force = false)
+    internal void QueueRefreshForEvent(string fullPath, bool force = false, int debounceMs = 2000)
     {
-        if (!force && !FileTypeConstants.IsMediaFile(e.FullPath))
+        if (!force && !FileTypeConstants.IsMediaFile(fullPath))
             return;
 
-        _debounceCts?.Cancel();
-        _debounceCts?.Dispose();
-        _debounceCts = new CancellationTokenSource();
-        var ct = _debounceCts.Token;
+        long generation;
+        lock (_refreshGate)
+        {
+            generation = Volatile.Read(ref _watcherGeneration);
+            if (_refreshRunning)
+            {
+                _refreshPending = true;
+                return;
+            }
+        }
+
+        ScheduleDebouncedRefresh(generation, debounceMs);
+    }
+
+    private void ScheduleDebouncedRefresh(long generation, int debounceMs)
+    {
+        CancellationToken ct;
+        lock (_refreshGate)
+        {
+            if (generation != Volatile.Read(ref _watcherGeneration))
+                return;
+            _debounceCts?.Cancel();
+            _debounceCts?.Dispose();
+            _debounceCts = new CancellationTokenSource();
+            ct = _debounceCts.Token;
+        }
 
         _runBackgroundSafe("folder-watcher-refresh", ct, async token =>
         {
-            await Task.Delay(2000, token).ConfigureAwait(false);
-            await _dispatcher.InvokeAsync(async () =>
+            if (debounceMs > 0)
+                await Task.Delay(debounceMs, token).ConfigureAwait(false);
+
+            lock (_refreshGate)
             {
-                await _refreshCurrentFolderFromDiskAsync("watcher");
-                if (!_getShowAllSubfolders())
-                    await _refreshFolderItemsAsync(token);
-            });
+                if (token.IsCancellationRequested || generation != Volatile.Read(ref _watcherGeneration) || _refreshRunning)
+                    return;
+                _refreshRunning = true;
+                _refreshPending = false;
+            }
+
+            var reschedule = false;
+            try
+            {
+                await _dispatcher.InvokeAsync(async () =>
+                {
+                    if (generation != Volatile.Read(ref _watcherGeneration))
+                        return;
+                    await _refreshCurrentFolderFromDiskAsync("watcher");
+                    if (generation == Volatile.Read(ref _watcherGeneration) && !_getShowAllSubfolders())
+                        await _refreshFolderItemsAsync(CancellationToken.None);
+                });
+            }
+            finally
+            {
+                lock (_refreshGate)
+                {
+                    if (generation == Volatile.Read(ref _watcherGeneration))
+                    {
+                        _refreshRunning = false;
+                        reschedule = _refreshPending;
+                        _refreshPending = false;
+                    }
+                }
+            }
+
+            if (reschedule)
+                ScheduleDebouncedRefresh(generation, debounceMs);
         });
     }
 }

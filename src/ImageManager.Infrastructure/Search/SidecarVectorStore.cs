@@ -265,7 +265,11 @@ public sealed class SidecarVectorStore : ISidecarVectorStore
             {
                 ct.ThrowIfCancellationRequested();
                 var header = TryReadHeader(dir);
-                if (header is null || header.FormatVersion != CurrentFormatVersion)
+                if (header is null
+                    || header.FormatVersion != CurrentFormatVersion
+                    || string.IsNullOrWhiteSpace(header.ModelKey)
+                    || string.IsNullOrWhiteSpace(header.ModelVersion)
+                    || header.Dimension <= 0)
                     continue;
 
                 long totalBytes = 0;

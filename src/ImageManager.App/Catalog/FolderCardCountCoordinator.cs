@@ -38,16 +38,23 @@ public sealed class FolderCardCountCoordinator
         int requestVersion,
         IReadOnlyList<FolderViewItem> items,
         bool isVirtual,
-        CancellationToken token)
+        CancellationToken token,
+        bool skipLoaded = false)
     {
         if (items.Count == 0 || token.IsCancellationRequested)
             return;
 
-        var state = new WorkState(requestVersion, items, isVirtual, token);
+        var state = new WorkState(requestVersion, items, isVirtual, token, skipLoaded);
+        if (state.RemainingCount <= 0)
+        {
+            _activeWork = null;
+            return;
+        }
+
         _activeWork = state;
         PrioritizeRange(state, _getViewportRange());
 
-        var workerCount = Math.Min(4, items.Count);
+        var workerCount = Math.Min(4, state.RemainingCount);
         for (var w = 0; w < workerCount; w++)
             _ = Task.Run(async () => await RunWorkerAsync(state).ConfigureAwait(false), CancellationToken.None);
     }
@@ -228,8 +235,9 @@ public sealed class FolderCardCountCoordinator
         public readonly ConcurrentQueue<(int Index, int Count)> PendingResults = new();
         public int NextBackgroundIndex;
         public int FlushScheduled;
+        public int RemainingCount;
 
-        public WorkState(int requestVersion, IReadOnlyList<FolderViewItem> items, bool isVirtual, CancellationToken token)
+        public WorkState(int requestVersion, IReadOnlyList<FolderViewItem> items, bool isVirtual, CancellationToken token, bool skipLoaded)
         {
             RequestVersion = requestVersion;
             Items = items;
@@ -237,6 +245,15 @@ public sealed class FolderCardCountCoordinator
             Token = token;
             Claimed = new bool[items.Count];
             QueuedPriority = new bool[items.Count];
+            var remaining = 0;
+            for (var i = 0; i < items.Count; i++)
+            {
+                if (skipLoaded && items[i].IsMediaCountLoaded)
+                    Claimed[i] = true;
+                else
+                    remaining++;
+            }
+            RemainingCount = remaining;
         }
     }
 }

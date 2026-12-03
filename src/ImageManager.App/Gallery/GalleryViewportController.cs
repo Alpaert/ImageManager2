@@ -39,6 +39,8 @@ internal sealed class GalleryViewportController
     private readonly Func<string, int> _findActiveFileIndex;
 
     private readonly DispatcherTimer _continuousResizeTimer;
+    private readonly GalleryScrollAnchorCoordinator _scrollAnchor = new();
+    private MainWindowViewModel? _attachedFolderEventsVm;
     private CancellationTokenSource? _continuousModeCts;
     private CancellationTokenSource? _continuousReflowCts;
     private VirtualizingWaterfallPanel? _continuousWaterfallPanel;
@@ -51,6 +53,7 @@ internal sealed class GalleryViewportController
     private int _continuousResizeAnchorIndex;
     private double _continuousResizeRequestedWidth;
     private ContinuousResizeAnchor? _continuousResizeAnchor;
+    private ContinuousRefreshAnchor? _inPlaceGeometryAnchor;
     private double? _restoredContinuousOffset;
     private bool _continuousInitialLayoutRunning;
 
@@ -122,9 +125,101 @@ internal sealed class GalleryViewportController
 
     public void AttachPanelsOnLoaded()
     {
+        EnsureFolderItemEventsAttached();
         AttachContinuousWaterfallPanelWhenAvailable();
         AttachPagedWaterfallPanelWhenAvailable();
         AttachFolderGridPanelWhenAvailable();
+    }
+
+    private void EnsureFolderItemEventsAttached()
+    {
+        var vm = _getVm();
+        if (vm is null || ReferenceEquals(_attachedFolderEventsVm, vm))
+            return;
+
+        DetachFolderItemEvents();
+        _attachedFolderEventsVm = vm;
+        vm.FolderItemsWillReplace += OnFolderItemsWillReplace;
+        vm.FolderItemsReplaced += OnFolderItemsReplaced;
+        vm.ContinuousGeometryWillUpdateInPlace += OnContinuousGeometryWillUpdateInPlace;
+        vm.ContinuousGeometryUpdatedInPlace += OnContinuousGeometryUpdatedInPlace;
+    }
+
+    private void DetachFolderItemEvents()
+    {
+        if (_attachedFolderEventsVm is null)
+            return;
+
+        _attachedFolderEventsVm.FolderItemsWillReplace -= OnFolderItemsWillReplace;
+        _attachedFolderEventsVm.FolderItemsReplaced -= OnFolderItemsReplaced;
+        _attachedFolderEventsVm.ContinuousGeometryWillUpdateInPlace -= OnContinuousGeometryWillUpdateInPlace;
+        _attachedFolderEventsVm.ContinuousGeometryUpdatedInPlace -= OnContinuousGeometryUpdatedInPlace;
+        _attachedFolderEventsVm = null;
+        _scrollAnchor.ClearPendingFolderAnchor();
+        _inPlaceGeometryAnchor = null;
+    }
+
+    private void OnContinuousGeometryWillUpdateInPlace()
+    {
+        _inPlaceGeometryAnchor = null;
+        if (_getWindowCloseStarted() || _getVm() is not { DisplayMode: ImageDisplayMode.Continuous } vm)
+            return;
+
+        AttachContinuousWaterfallPanelWhenAvailable();
+        _inPlaceGeometryAnchor = GalleryScrollAnchorCoordinator.CaptureContinuousRefreshAnchor(
+            _controls.ThumbnailScrollViewer,
+            _continuousWaterfallPanel,
+            vm.ContinuousDisplayGeometrySnapshot,
+            vm.ContinuousDisplayGeometryIndex);
+    }
+
+    private void OnContinuousGeometryUpdatedInPlace()
+    {
+        var anchor = _inPlaceGeometryAnchor;
+        _inPlaceGeometryAnchor = null;
+        if (anchor is null || _getWindowCloseStarted() || _getVm() is not { DisplayMode: ImageDisplayMode.Continuous } vm)
+            return;
+
+        AttachContinuousWaterfallPanelWhenAvailable();
+        _controls.ContinuousItemsImages.UpdateLayout();
+        GalleryScrollAnchorCoordinator.TryRestoreContinuousRefreshAnchor(
+            _controls.ThumbnailScrollViewer,
+            _continuousWaterfallPanel,
+            vm.ContinuousDisplayGeometrySnapshot,
+            vm.ContinuousDisplayGeometryIndex,
+            anchor.Value);
+    }
+
+    private void OnFolderItemsWillReplace()
+    {
+        if (_getWindowCloseStarted() || _getVm() is not { } vm)
+            return;
+
+        AttachFolderGridPanelWhenAvailable();
+        var activeMedia = vm.DisplayMode == ImageDisplayMode.Continuous
+            ? _controls.ContinuousItemsImages
+            : _controls.ItemsImages;
+        _scrollAnchor.CaptureBeforeFolderItemsReplace(
+            _controls.ThumbnailScrollViewer, _folderGridPanel, activeMedia, vm.FolderItems);
+    }
+
+    private void OnFolderItemsReplaced()
+    {
+        if (_getWindowCloseStarted() || _getVm() is not { } vm)
+            return;
+
+        _controls.ThumbnailScrollViewer.UpdateLayout();
+        AttachFolderGridPanelWhenAvailable();
+        var activeMedia = vm.DisplayMode == ImageDisplayMode.Continuous
+            ? _controls.ContinuousItemsImages
+            : _controls.ItemsImages;
+        _scrollAnchor.RestoreAfterFolderItemsReplace(
+            _controls.ThumbnailScrollViewer, _folderGridPanel, activeMedia, vm.FolderItems);
+        if (_folderGridPanel is not null)
+        {
+            _folderGridPanel.SyncViewportFromScrollViewer(_controls.ThumbnailScrollViewer);
+            vm.UpdateFolderViewportRange(_folderGridPanel.CurrentVisibleRange, _folderGridPanel.CurrentRetainedRange);
+        }
     }
 
     public IEnumerable<(ImageViewItem Item, Control Container)> GetVisibleThumbnailContainers()
@@ -138,6 +233,8 @@ internal sealed class GalleryViewportController
         }
     }
 
+    public event Action? ScrollOffsetChanged;
+
     public bool TryGetPagedIntersectingPaths(Rect hostSelectionRect, out IEnumerable<string> paths)
     {
         if (_pagedWaterfallPanel is { IsPagedViewportCurrent: true } pagedPanel &&
@@ -148,6 +245,42 @@ internal sealed class GalleryViewportController
             return true;
         }
         paths = [];
+        return false;
+    }
+
+    public bool TryGetContinuousIntersectingPaths(Rect hostSelectionRect, out IReadOnlyList<string> paths)
+    {
+        var vm = _getVm();
+        if (vm is
+            {
+                DisplayMode: ImageDisplayMode.Continuous,
+                ContinuousDisplayGeometrySnapshot: { } snapshot,
+                ContinuousDisplayGeometryIndex: { } geometry
+            } &&
+            _continuousWaterfallPanel is { IsEffectivelyVisible: true } panel &&
+            _controls.ImagePanelHost.TranslatePoint(hostSelectionRect.TopLeft, panel) is { } panelTopLeft)
+        {
+            var indices = geometry.QueryIntersectingIndices(
+                panelTopLeft.X, panelTopLeft.Y, hostSelectionRect.Width, hostSelectionRect.Height);
+            if (indices.Count == 0)
+            {
+                paths = Array.Empty<string>();
+                return true;
+            }
+
+            var result = new List<string>(indices.Count);
+            for (var i = 0; i < indices.Count; i++)
+            {
+                var idx = indices[i];
+                if ((uint)idx < (uint)snapshot.Paths.Count)
+                    result.Add(snapshot.Paths[idx]);
+            }
+
+            paths = result;
+            return true;
+        }
+
+        paths = Array.Empty<string>();
         return false;
     }
 
@@ -174,6 +307,7 @@ internal sealed class GalleryViewportController
                 _restoredContinuousOffset != _controls.ThumbnailScrollViewer.Offset.Y)
                 _continuousResizeAnchor = null;
             _restoredContinuousOffset = null;
+            ScrollOffsetChanged?.Invoke();
         }
 
         if (Math.Abs(e.ViewportDelta.X) >= 0.01 &&
@@ -235,7 +369,17 @@ internal sealed class GalleryViewportController
     public async Task ApplyDisplayModeAsync(int preferredIndex)
     {
         var vm = _requireVm();
-        _stopWheelAnimation("interrupted");
+        EnsureFolderItemEventsAttached();
+        var preserveAnchor = vm.ConsumePreserveContinuousScrollAnchor();
+        ContinuousRefreshAnchor? refreshAnchor = preserveAnchor && vm.DisplayMode == ImageDisplayMode.Continuous
+            ? GalleryScrollAnchorCoordinator.CaptureContinuousRefreshAnchor(
+                _controls.ThumbnailScrollViewer,
+                _continuousWaterfallPanel,
+                vm.ContinuousDisplayGeometrySnapshot,
+                vm.ContinuousDisplayGeometryIndex)
+            : null;
+        if (!preserveAnchor || refreshAnchor is { KeepCurrentOffset: false })
+            _stopWheelAnimation("interrupted");
         _continuousResizeAnchor = null;
         _continuousInitialLayoutRunning = false;
         _continuousReflowCts?.Cancel();
@@ -264,13 +408,26 @@ internal sealed class GalleryViewportController
             await Dispatcher.UIThread.InvokeAsync(() => _controls.ContinuousItemsImages.UpdateLayout());
             if (token.IsCancellationRequested || vm.DisplayMode != ImageDisplayMode.Continuous) return;
             var width = GetContinuousContainerWidth();
-            if (!await vm.PrepareContinuousDisplayGeometryAsync(width, token) || token.IsCancellationRequested) return;
+            if (!await vm.PrepareContinuousDisplayGeometryAsync(width, token, preserveExistingUntilReady: preserveAnchor) ||
+                token.IsCancellationRequested)
+                return;
 
             AttachContinuousWaterfallPanelWhenAvailable();
             // Publish the new scroll extent before setting Offset, otherwise ScrollViewer clamps to old extent.
             _controls.ContinuousItemsImages.UpdateLayout();
-            if (vm.ActiveFileList.Count > 0)
+            if (refreshAnchor is { } anchor)
+            {
+                GalleryScrollAnchorCoordinator.TryRestoreContinuousRefreshAnchor(
+                    _controls.ThumbnailScrollViewer,
+                    _continuousWaterfallPanel,
+                    vm.ContinuousDisplayGeometrySnapshot,
+                    vm.ContinuousDisplayGeometryIndex,
+                    anchor);
+            }
+            else if (vm.ActiveFileList.Count > 0)
+            {
                 _continuousWaterfallPanel?.ScrollToIndex(Math.Clamp(preferredIndex, 0, vm.ActiveFileList.Count - 1));
+            }
         }
         finally
         {
@@ -286,6 +443,7 @@ internal sealed class GalleryViewportController
 
     public void Shutdown()
     {
+        DetachFolderItemEvents();
         if (_getVm() is { } vm)
         {
             vm.PageManager.ThumbnailRefreshRequested -= RefreshPagedViewportThumbnails;

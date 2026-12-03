@@ -376,13 +376,13 @@ public class PageManager : IDisposable
         _pagedBitmapPrefetcher.Clear();
     }
 
-    public void ClearContinuousViewport()
+    public void ClearContinuousViewport(bool releaseBytes = true)
     {
         foreach (var (item, cts) in _continuousRetainedRequests)
         {
             cts.Cancel();
             cts.Dispose();
-            ResetThumbnailState(item);
+            if (releaseBytes) ResetThumbnailState(item);
         }
         _continuousRetainedRequests.Clear();
         _continuousBackgroundRequests.Clear();
@@ -423,11 +423,11 @@ public class PageManager : IDisposable
         optionalPrefetch.Clear();
     }
 
-    public void CancelCurrentLoads()
+    public void CancelCurrentLoads(bool releaseContinuousBytes = true)
     {
         _zoomDebounceCts?.Cancel();
         ClearPagedViewport();
-        ClearContinuousViewport();
+        ClearContinuousViewport(releaseContinuousBytes);
         CancelPageLoad();
     }
 
@@ -436,9 +436,15 @@ public class PageManager : IDisposable
         if (UseViewportLoading)
         {
             foreach (var item in items)
-                if ((!item.IsLoaded || item.IsRefreshingThumbnail) &&
-                    _pagedRetainedRequests.TryGetValue(item, out var retained))
-                    QueueViewportThumbnail(item, retained.Token);
+            {
+                if (!item.IsLoaded || item.IsRefreshingThumbnail)
+                {
+                    if (_pagedRetainedRequests.TryGetValue(item, out var retained))
+                        QueueViewportThumbnail(item, retained.Token);
+                    else if (_continuousRetainedRequests.TryGetValue(item, out var continuousRetained))
+                        QueueViewportThumbnail(item, continuousRetained.Token);
+                }
+            }
             return;
         }
         var toLoad = items.Where(i => !i.IsLoaded || i.IsRefreshingThumbnail).ToList();
@@ -1152,26 +1158,19 @@ public class PageManager : IDisposable
             version == Interlocked.Read(ref state.Version) &&
             width == _thumbnailDecodeWidth && item.FilePath == path;
 
-        var slot = await _scheduler.AcquireSlotAsync(source, FileTypeConstants.IsVideoFile(path), metrics, ct).ConfigureAwait(false);
         try
         {
-            ThumbnailCacheLoadResult? result;
-            MediaAvailability? availability = null;
             // UI handoff must not occupy an I/O slot; otherwise a busy frame
             // stops all six reads and prevents lookahead from getting ahead.
-            using (slot)
-            {
-                ct.ThrowIfCancellationRequested();
-                result = await Task.Run<ThumbnailCacheLoadResult?>(async () =>
-                {
-                    if (item.MediaId.HasValue)
-                    {
-                        availability = MainWindowViewModel.ProbeMediaAvailability(path);
-                        if (availability != MediaAvailability.Available) return null;
-                    }
-                    return await _thumbCache.GetOrCreateThumbnailWithDiagnosticsAsync(path, width, ct).ConfigureAwait(false);
-                }, ct).ConfigureAwait(false);
-            }
+            var (result, availability) = await _scheduler.LoadThumbnailAsync(
+                source,
+                path,
+                width,
+                item.MediaId.HasValue,
+                MainWindowViewModel.ProbeMediaAvailability,
+                _thumbCache,
+                metrics,
+                ct).ConfigureAwait(false);
                 if (!IsCurrent()) { metrics?.RecordCanceled(); return; }
                 var published = await PublishThumbnailAsync(() =>
                 {
@@ -1240,7 +1239,8 @@ public class PageManager : IDisposable
             epoch == Interlocked.Read(ref _thumbnailRequestEpoch) &&
             version == Interlocked.Read(ref state.Version) &&
             width == _thumbnailDecodeWidth && item.FilePath == path;
-        var slot = await _scheduler.AcquireSlotAsync(source, FileTypeConstants.IsVideoFile(path), metrics, ct).ConfigureAwait(false);
+        // Cache-only reads never run FFmpeg; keep them on the fast 6-slot cache lane.
+        var slot = await _scheduler.AcquireSlotAsync(source, isVideo: false, metrics, ct).ConfigureAwait(false);
         try
         {
             (byte[]? data, int w, int h) cached;

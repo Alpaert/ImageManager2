@@ -20,8 +20,12 @@ public partial class MainWindowViewModel
     private int _folderItemsRequestVersion;
     private int _folderNavigationVersion;
     private int _folderThumbnailDecodeWidth;
+    private string? _folderItemsOwnerPath;
     [ObservableProperty]
-    private ObservableCollection<FolderViewItem> _folderItems = new();
+    private ObservableCollection<FolderViewItem> _folderItems = new BatchObservableCollection<FolderViewItem>();
+
+    public event Action? FolderItemsWillReplace;
+    public event Action? FolderItemsReplaced;
 
     public BatchObservableCollection<FolderTreeNode> FlattenedFolderTree => FolderSidebar.FlattenedFolderTree;
     public ObservableCollection<VirtualFolderTreeNode> VirtualFolderTree => FolderSidebar.VirtualFolderTree;
@@ -71,7 +75,7 @@ public partial class MainWindowViewModel
         else if (ShowAllSubfolders) await RebuildFileListAsync();
         else await SyncCurrentFolderAsync();
         if (!SameLocation(location, CurrentLocation)) return;
-        await RefreshFolderItemsAsync();
+        await RefreshFolderItemsCoreAsync(CancellationToken.None, forceRecount: true);
         await RefreshKnownFolderCoversAsync();
     }
 
@@ -219,12 +223,18 @@ public partial class MainWindowViewModel
                (path[root.Length] == Path.DirectorySeparatorChar || path[root.Length] == Path.AltDirectorySeparatorChar);
     }
 
-    partial void OnFolderItemsChanged(ObservableCollection<FolderViewItem> value)
+    partial void OnFolderItemsChanged(ObservableCollection<FolderViewItem> value) =>
+        NotifyFolderItemsPublished(value, preserveViewport: false);
+
+    private void NotifyFolderItemsPublished(IReadOnlyList<FolderViewItem> items, bool preserveViewport)
     {
-        FolderSidebar.Covers.RebuildCardIndex(value);
-        _hasReportedFolderViewport = false;
-        _folderVisibleRange = default;
-        _folderRetainedRange = default;
+        FolderSidebar.Covers.RebuildCardIndex(items);
+        if (!preserveViewport)
+        {
+            _hasReportedFolderViewport = false;
+            _folderVisibleRange = default;
+            _folderRetainedRange = default;
+        }
         OnPropertyChanged(nameof(HasFolderItems));
         NotifyWorkspaceCounts();
         OnPropertyChanged(nameof(HasBreadcrumbs));
@@ -276,59 +286,90 @@ public partial class MainWindowViewModel
         ScheduleVisibleFolderCardWork(debounceColdCovers: true);
     }
 
-    public async Task RefreshFolderItemsAsync(CancellationToken cancellationToken = default)
+    public Task RefreshFolderItemsAsync(CancellationToken cancellationToken = default) =>
+        RefreshFolderItemsCoreAsync(cancellationToken, forceRecount: false);
+
+    private async Task RefreshFolderItemsCoreAsync(CancellationToken cancellationToken, bool forceRecount)
     {
         if (!cancellationToken.CanBeCanceled)
             cancellationToken = CurrentFolderWorkToken;
         if (CurrentLocation?.VirtualFolderId is { } virtualId)
         {
+            _folderItemsOwnerPath = null;
             await RefreshVirtualFolderCardsAsync(virtualId, cancellationToken);
             return;
         }
         var folder = CurrentFolder;
         var requestVersion = Interlocked.Increment(ref _folderItemsRequestVersion);
-        Interlocked.Increment(ref _folderThumbnailRequestVersion);
-        CancelFolderCardWork();
-        await PublishFolderItemsAsync(new ObservableCollection<FolderViewItem>());
+        var isSameFolder = !string.IsNullOrWhiteSpace(folder) &&
+            string.Equals(_folderItemsOwnerPath, folder, StringComparison.OrdinalIgnoreCase);
+
         if (ShowAllSubfolders || string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
         {
+            Interlocked.Increment(ref _folderThumbnailRequestVersion);
+            CancelFolderCardWork();
+            _folderItemsOwnerPath = null;
+            await PublishFolderItemsAsync(new BatchObservableCollection<FolderViewItem>());
             await PublishFolderBreadcrumbsAsync();
             return;
         }
 
-        var directories = await Task.Run(() =>
+        if (!isSameFolder)
         {
-            try
-            {
-                return Directory.EnumerateDirectories(folder)
-                    .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-            }
-            catch
-            {
-                return new List<string>();
-            }
-        }, cancellationToken);
+            Interlocked.Increment(ref _folderThumbnailRequestVersion);
+            CancelFolderCardWork();
+            _folderItemsOwnerPath = folder;
+            await PublishFolderItemsAsync(new BatchObservableCollection<FolderViewItem>());
+        }
 
-        if (!IsCurrentFolderRequest(folder, requestVersion))
+        List<string>? directories;
+        try
+        {
+            directories = await Task.Run(
+                () => FolderItemsReconciler.TryEnumerateDirectories(folder, cancellationToken),
+                cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+
+        if (directories is null || !IsCurrentFolderRequest(folder, requestVersion))
             return;
 
-        var items = directories.Select(directory => new FolderViewItem
-        {
-            FolderPath = directory,
-            DisplayName = Path.GetFileName(directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
-        }).ToList();
         await _dispatcher.InvokeAsync(() =>
         {
-            if (IsCurrentFolderRequest(folder, requestVersion))
+            if (!IsCurrentFolderRequest(folder, requestVersion))
+                return;
+
+            _folderItemsOwnerPath = folder;
+            var reconciled = FolderItemsReconciler.Reconcile(FolderItems, directories);
+            if (!reconciled.Changed && isSameFolder && !forceRecount)
+                return;
+
+            if (isSameFolder)
+                FolderItemsWillReplace?.Invoke();
+
+            Interlocked.Increment(ref _folderThumbnailRequestVersion);
+            PruneFolderCovers(reconciled.Items);
+            if (isSameFolder && FolderItems is BatchObservableCollection<FolderViewItem> batch)
             {
-                PruneFolderCovers(items);
-                FolderItems = new ObservableCollection<FolderViewItem>(items);
-                _folderThumbnailDecodeWidth = GetFolderThumbnailDecodeWidth();
-                var workToken = ResetFolderCardWorkScope(cancellationToken);
-                FolderSidebar.CardCounts.StartWorkers(requestVersion, FolderItems, isVirtual: false, workToken);
-                ScheduleVisibleFolderCardWork(debounceColdCovers: false);
+                batch.ReplaceAll(reconciled.Items);
+                NotifyFolderItemsPublished(FolderItems, preserveViewport: _hasReportedFolderViewport);
             }
+            else
+            {
+                FolderItems = new BatchObservableCollection<FolderViewItem>(reconciled.Items);
+            }
+
+            if (isSameFolder)
+                FolderItemsReplaced?.Invoke();
+
+            _folderThumbnailDecodeWidth = GetFolderThumbnailDecodeWidth();
+            var workToken = ResetFolderCardWorkScope(cancellationToken);
+            FolderSidebar.CardCounts.StartWorkers(
+                requestVersion, FolderItems, isVirtual: false, workToken, skipLoaded: isSameFolder && !forceRecount);
+            ScheduleVisibleFolderCardWork(debounceColdCovers: false);
         });
 
         if (!IsCurrentFolderRequest(folder, requestVersion))
@@ -401,7 +442,8 @@ public partial class MainWindowViewModel
             if (!forceRefreshCovers && FolderSidebar.Covers.TryGetCachedCover(location.CacheKey, out var read))
             {
                 if (!string.Equals(card.CoverMediaPath, read.Path, StringComparison.OrdinalIgnoreCase) ||
-                    !ReferenceEquals(card.ThumbnailData, read.Preview?.Data))
+                    (read.Preview?.Data is not null && !ReferenceEquals(card.ThumbnailData, read.Preview.Data)) ||
+                    (read.Path is null && card.ThumbnailData is not null))
                 {
                     card.CoverMediaPath = read.Path;
                     card.ThumbnailData = read.Preview?.Data;

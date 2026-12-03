@@ -110,6 +110,42 @@ public sealed class ContinuousImageItemSource : IList, INotifyCollectionChanged
     public IReadOnlyList<ImageViewItem> GetAllCachedItems() => _cachedItems.Values.ToArray();
 
     /// <summary>
+    /// Updates stored dimensions in place for paths resolved asynchronously after initial publish,
+    /// also updating any already-materialized items whose dimensions were still unknown.
+    /// </summary>
+    public bool UpdateSizes(IReadOnlyDictionary<string, (int Width, int Height)> resolvedDimensions)
+    {
+        ArgumentNullException.ThrowIfNull(resolvedDimensions);
+        if (resolvedDimensions.Count == 0)
+            return false;
+
+        var changed = false;
+        for (var i = 0; i < _paths.Count; i++)
+        {
+            if (!resolvedDimensions.TryGetValue(_paths[i], out var size) ||
+                size.Width <= 1 || size.Height <= 1)
+            {
+                continue;
+            }
+
+            var current = _sizes[i];
+            if (Math.Abs(current.Width - size.Width) >= 1 || Math.Abs(current.Height - size.Height) >= 1)
+            {
+                _sizes[i] = new ImageDisplayItemSize(size.Width, size.Height);
+                changed = true;
+            }
+
+            if (_cachedItems.TryGetValue(i, out var item) && (item.Width <= 1 || item.Height <= 1))
+            {
+                item.Width = size.Width;
+                item.Height = size.Height;
+            }
+        }
+
+        return changed;
+    }
+
+    /// <summary>
     /// Keeps only items in the supplied half-open source range. Discarded items
     /// explicitly release thumbnail bytes before their view models are unreferenced.
     /// </summary>

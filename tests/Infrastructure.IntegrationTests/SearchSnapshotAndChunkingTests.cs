@@ -787,6 +787,53 @@ public sealed class SearchSnapshotAndChunkingTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ClearTagsAndStatusBatchAsync_WipesSuppressionsAndSystemRating_AndAllowsAutoTagPreparation()
+    {
+        var file = Path.Combine(_testRoot, "full_reset_untagged.jpg");
+        await File.WriteAllBytesAsync(file, [0xFF, 0xD8, 0xFF, 0xD9]);
+        var id = await InsertMetaAsync(file);
+
+        var charSuppressionRepo = new CharacterTagSuppressionRepository(_dbFactory);
+        var artistSuppressionRepo = new ArtistTagSuppressionRepository(_dbFactory);
+
+        await _metaRepo.SetTagsAsync(id, new List<string> { "1girl", "hatsune_miku", "artist_demo" });
+        await _metaRepo.SetAutoTagStatusByPathAsync(file, 1);
+        await _metaRepo.SetSystemRatingByPathAsync(file, 1);
+        await _metaRepo.SetPersonalRatingAsync(file, 5);
+        await charSuppressionRepo.SuppressAsync(id, ["hatsune_miku"]);
+        await artistSuppressionRepo.SuppressAsync(id, ["artist_demo"]);
+
+        // 确认清空前自动打标准备阶段会跳过该图片
+        var prepService = new AutoTagPreparationService(_metaRepo);
+        var beforePrep = await prepService.PrepareAsync(0, [file]);
+        Assert.Equal(1, beforePrep.Skipped);
+        Assert.Empty(beforePrep.Images);
+
+        // 执行彻底清空重置
+        await _metaRepo.ClearTagsAndStatusBatchAsync([file]);
+
+        // 1) 标签、角色抑制、画师抑制、AutoTagStatus、SystemRating 全部重置为全新未打标状态
+        var tagMap = await _metaRepo.GetTagMapByPathsAsync([file]);
+        Assert.False(tagMap.TryGetValue(file, out var remainingTags) && remainingTags.Count > 0);
+        Assert.Empty(await charSuppressionRepo.GetSuppressedTagsAsync(id));
+        Assert.Empty(await artistSuppressionRepo.GetSuppressedTagsAsync(id));
+
+        var metaAfter = await _metaRepo.GetByPathAsync(file);
+        Assert.NotNull(metaAfter);
+        Assert.Equal(0, metaAfter!.AutoTagStatus);
+        Assert.Equal(-1, metaAfter.SystemRating);
+
+        // 2) 个人评分不受影响
+        Assert.Equal(5, metaAfter.PersonalRating);
+
+        // 3) 再次执行自动打标准备阶段时不再跳过，直接进入待打标队列
+        var afterPrep = await prepService.PrepareAsync(0, [file]);
+        Assert.Equal(0, afterPrep.Skipped);
+        Assert.Single(afterPrep.Images);
+        Assert.Equal(id, afterPrep.Images[0].Id);
+    }
+
+    [Fact]
     public async Task TempScopeTable_CleanedUpWithoutPollutingNextQuery()
     {
         var file = Path.Combine(_testRoot, "temp_clean.jpg");

@@ -285,46 +285,77 @@ public partial class BackgroundTaskCenterViewModel : ViewModelBase
     {
         if (videos.Count == 0)
         {
-            _setStatusText("文件夹及子文件夹无视频");
-            _setBackgroundStatusText("");
+            await _dispatcher.InvokeAsync(() =>
+            {
+                _setStatusText("文件夹及子文件夹无视频");
+                _setBackgroundStatusText("");
+            }).ConfigureAwait(false);
             return;
         }
         if (_videoOriginalFrameCacheService == null) return;
 
-        int existing = 0, generated = 0, failed = 0;
-        var missingVideos = new List<string>();
-        _setStatusText($"正在检查 {videos.Count} 个视频的原始帧缓存...");
-        _setBackgroundStatusText($"视频原始帧检查 0/{videos.Count}");
-        for (var i = 0; i < videos.Count; i++)
+        var cacheService = _videoOriginalFrameCacheService;
+        await _dispatcher.InvokeAsync(() =>
         {
-            token.ThrowIfCancellationRequested();
-            if (_videoOriginalFrameCacheService.Exists(videos[i])) existing++;
-            else missingVideos.Add(videos[i]);
-            if ((i + 1) % 100 == 0 || i + 1 == videos.Count)
-                _setBackgroundStatusText($"视频原始帧检查 {i + 1}/{videos.Count} | 已有 {existing} / 缺失 {missingVideos.Count}");
-        }
+            _setStatusText($"正在检查 {videos.Count} 个视频的原始帧缓存...");
+            _setBackgroundStatusText($"视频原始帧检查 0/{videos.Count}");
+        }).ConfigureAwait(false);
+
+        var (existing, missingVideos) = await Task.Run(() =>
+        {
+            var existingCount = 0;
+            var missingList = new List<string>();
+            for (var i = 0; i < videos.Count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                if (cacheService.Exists(videos[i])) existingCount++;
+                else missingList.Add(videos[i]);
+                if ((i + 1) % 100 == 0 || i + 1 == videos.Count)
+                {
+                    var checkedCount = i + 1;
+                    var existingSnapshot = existingCount;
+                    var missingSnapshot = missingList.Count;
+                    _dispatcher.Post(() => _setBackgroundStatusText(
+                        $"视频原始帧检查 {checkedCount}/{videos.Count} | 已有 {existingSnapshot} / 缺失 {missingSnapshot}"));
+                }
+            }
+            return (existingCount, missingList);
+        }, token).ConfigureAwait(false);
 
         var missing = missingVideos.Count;
-        _setStatusText($"视频原始帧: 总数 {videos.Count}, 已有 {existing}, 缺失 {missing}");
-        _setBackgroundStatusText(missing == 0 ? "" : $"视频原始帧生成 0/{missing} | 已有 {existing} / 新增 0 / 失败 0");
+        await _dispatcher.InvokeAsync(() =>
+        {
+            _setStatusText($"视频原始帧: 总数 {videos.Count}, 已有 {existing}, 缺失 {missing}");
+            _setBackgroundStatusText(missing == 0 ? "" : $"视频原始帧生成 0/{missing} | 已有 {existing} / 新增 0 / 失败 0");
+        }).ConfigureAwait(false);
         if (missing == 0) return;
 
+        int generated = 0, failed = 0;
         for (var i = 0; i < missingVideos.Count; i++)
         {
             token.ThrowIfCancellationRequested();
             VideoOriginalFrameResult result;
             try
             {
-                result = await _videoOriginalFrameCacheService.EnsureAsync(missingVideos[i], token, cancelExtractionOnCancellation: true).ConfigureAwait(false);
+                result = await cacheService.EnsureAsync(missingVideos[i], token, cancelExtractionOnCancellation: true).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (Exception ex) { result = new VideoOriginalFrameResult(false, false, null, ex.Message); }
 
             if (result.Success) { if (!result.AlreadyExisted) generated++; }
             else { failed++; AppLogger.Warn($"VideoOriginalFrames batch failed file={missingVideos[i]} error={result.Error}"); }
-            _setBackgroundStatusText($"视频原始帧生成 {i + 1}/{missing} | 已有 {existing} / 新增 {generated} / 失败 {failed}");
+            var completed = i + 1;
+            var generatedSnapshot = generated;
+            var failedSnapshot = failed;
+            _dispatcher.Post(() => _setBackgroundStatusText(
+                $"视频原始帧生成 {completed}/{missing} | 已有 {existing} / 新增 {generatedSnapshot} / 失败 {failedSnapshot}"));
         }
-        _setStatusText($"视频原始帧预生成完成: 总数 {videos.Count}, 已有 {existing}, 新增 {generated}, 失败 {failed}");
+
+        await _dispatcher.InvokeAsync(() =>
+        {
+            _setBackgroundStatusText("");
+            _setStatusText($"视频原始帧预生成完成: 总数 {videos.Count}, 已有 {existing}, 新增 {generated}, 失败 {failed}");
+        }).ConfigureAwait(false);
     }
 
     public async Task RunAutoTagAsync(long? folderDbId, string? folderPath, List<string>? filePaths, bool recursive)

@@ -382,19 +382,33 @@ public sealed class ImageTagCatalogCoordinator
         }
     }
 
-    public async Task SetImageTagsAsync(string filePath, List<string> tags)
+    public async Task SetImageTagsAsync(string filePath, List<string> tags, bool resetAutoTagAndSuppressions = false)
     {
         var normalizedTags = tags.Select(t => t.Trim()).Where(t => !string.IsNullOrWhiteSpace(t))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
         await Task.Run(async () =>
         {
+            if (resetAutoTagAndSuppressions)
+            {
+                await _metaRepo.ClearTagsAndStatusBatchAsync([filePath]);
+                if (normalizedTags.Count > 0)
+                {
+                    var resetMeta = await _metaRepo.GetByPathAsync(filePath);
+                    if (resetMeta != null)
+                        await _metaRepo.SetTagsAsync(resetMeta.Id, normalizedTags);
+                }
+                return;
+            }
+
             var meta = await _metaRepo.GetByPathAsync(filePath);
             if (meta != null)
             {
                 var oldTags = meta.Tags.Select(t => t.Name).ToList();
                 await _recognitionSync.UpdateSingleImageSuppressionsAsync(meta.Id, oldTags, normalizedTags);
                 await _metaRepo.SetTagsAsync(meta.Id, normalizedTags);
+                if (oldTags.Count > 0 && normalizedTags.Count == 0)
+                    await _metaRepo.SetAutoTagStatusByPathAsync(filePath, 0);
             }
         });
 
@@ -486,21 +500,38 @@ public sealed class ImageTagCatalogCoordinator
 
     public async Task ClearTagsFromImagesBatchAsync(List<string> filePaths)
     {
+        var distinctPaths = filePaths
+            .Where(p => !string.IsNullOrWhiteSpace(p))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (distinctPaths.Count == 0)
+            return;
+
         lock (_tagCacheLock)
-            foreach (var path in filePaths)
+            foreach (var path in distinctPaths)
                 SetTagCacheLocked(path, new List<string>());
 
-        var pathToId = await _metaRepo.GetIdsByPathsAsync(filePaths);
-        if (pathToId.Count > 0)
-        {
-            await _metaRepo.ClearTagsFromImagesAsync(pathToId.Values.ToList());
-            foreach (var path in filePaths)
-                await _metaRepo.SetAutoTagStatusByPathAsync(path, 0);
-        }
+        await Task.Run(() => _metaRepo.ClearTagsAndStatusBatchAsync(distinctPaths));
 
-        _refreshDetailsForFiles(filePaths);
+        var clearedSet = distinctPaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        await _dispatcher.InvokeAsync(() =>
+        {
+            foreach (var item in _getDisplayedImages().Concat(_getContinuousCachedItems())
+                         .Where(item => clearedSet.Contains(item.FilePath)))
+            {
+                item.Tags = new List<string>();
+                item.NotifyAll();
+            }
+        });
+
+        _refreshDetailsForFiles(distinctPaths);
         InvalidateTagCountsCache();
         await RefreshTagCountsAsync(forceRefresh: true);
+        if (_tagSearch.IsSuggestionCoTagMode)
+        {
+            _invalidateCoTagSuggestionCache();
+            await _tagSearch.RefreshCurrentCoTagSuggestionsAsync();
+        }
     }
 
     public async Task PreloadTagsForFilesAsync(List<string> paths, CancellationToken ct = default)

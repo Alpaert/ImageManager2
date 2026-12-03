@@ -262,6 +262,8 @@ public sealed class SearchScopeAndMaintenanceTests : IAsyncLifetime
         var reportBefore = await maintenance.GetHealthReportAsync();
         Assert.True(reportBefore.MainDatabaseBytes > 0);
         Assert.True(reportBefore.SidecarTotalBytes > 0);
+        Assert.DoesNotContain(reportBefore.Items, i => string.IsNullOrWhiteSpace(i.ModelKey) || i.DisplayName.Contains("(0维)"));
+        Assert.Equal(reportBefore.Items.Sum(i => i.DiskBytes), reportBefore.SidecarTotalBytes);
         Assert.Equal(1, reportBefore.LegacyChineseClipRowCount);
         Assert.Equal(1, reportBefore.StaleEmbeddingRowCount);
 

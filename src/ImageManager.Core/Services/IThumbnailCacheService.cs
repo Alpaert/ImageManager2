@@ -23,4 +23,6 @@ public interface IThumbnailCacheService
     (byte[]? Pixels, int Width, int Height) DecodeRawPixels(string filePath, int maxWidth) => (null, 0, 0);
     byte[]? DecodeForHashInput(string filePath, int maxSize = 256);
     Task<Dictionary<string, (int Width, int Height)>> GetCachedDimensionsAsync(IReadOnlyCollection<string> filePaths, CancellationToken ct = default);
+    void ConfigureWatchedScope(string? rootDirectory, bool includeSubdirectories) { }
+    void InvalidateWatchedVersions(string? changedPath = null) { }
 }

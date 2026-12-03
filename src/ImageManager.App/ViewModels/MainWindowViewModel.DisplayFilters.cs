@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using ImageManager.App.Models;
 using ImageManager.App.Services;
 using ImageManager.Common.Constants;
 using ImageManager.Common.Helpers;
@@ -176,7 +177,7 @@ public partial class MainWindowViewModel
 
     private async Task<bool> UpdateDisplayFilterCoreAsync(
         bool preserveNavigation = false, DisplayFilterOptions? requestedOptions = null,
-        bool newSearch = false, Func<bool>? isCurrent = null)
+        bool newSearch = false, Func<bool>? isCurrent = null, bool preserveContinuousUntilReady = false)
     {
         CancelDisplayFilter();
         if (!preserveNavigation) SearchWorkspace.ResultNavigator.IncrementNavigationVersion();
@@ -215,7 +216,10 @@ public partial class MainWindowViewModel
                 _displayFilteredFiles = sourceList;
                 _filteredNavigationFiles = navigationList ?? new();
                 _displayFilterUnknownPaths.Clear();
-                InvalidateContinuousDisplayGeometry();
+                if (preserveContinuousUntilReady && DisplayMode == ImageDisplayMode.Continuous && sourceList.Count > 0)
+                    CancelContinuousGeometryWorkPreservingSource();
+                else
+                    InvalidateContinuousDisplayGeometry();
                 DisplayFilterSourceCount = sourceList.Count;
                 DisplayFilterUnknownCount = 0;
                 _publishedDisplayFilterVersion = version;
@@ -243,7 +247,10 @@ public partial class MainWindowViewModel
             _displayFilteredFiles = result.Files;
             _filteredNavigationFiles = navigation.Files;
             _displayFilterUnknownPaths = result.UnknownDimensionsPaths ?? new(StringComparer.OrdinalIgnoreCase);
-            InvalidateContinuousDisplayGeometry();
+            if (preserveContinuousUntilReady && DisplayMode == ImageDisplayMode.Continuous && result.Files.Count > 0)
+                CancelContinuousGeometryWorkPreservingSource();
+            else
+                InvalidateContinuousDisplayGeometry();
             DisplayFilterSourceCount = source.Count;
             DisplayFilterUnknownCount = result.UnknownDimensionsCount;
             _publishedDisplayFilterVersion = version;
@@ -294,12 +301,16 @@ public partial class MainWindowViewModel
 
     private async Task<bool> RebuildDisplayFilterAsync(
         int? preferredPage = null, bool renderPage = true, DisplayFilterOptions? requestedOptions = null,
-        bool newSearch = false, Func<bool>? isCurrent = null)
+        bool newSearch = false, Func<bool>? isCurrent = null, bool preserveScrollAnchor = false)
     {
-        if (!await UpdateDisplayFilterCoreAsync(requestedOptions: requestedOptions, newSearch: newSearch, isCurrent: isCurrent))
+        if (!await UpdateDisplayFilterCoreAsync(
+                requestedOptions: requestedOptions,
+                newSearch: newSearch,
+                isCurrent: isCurrent,
+                preserveContinuousUntilReady: preserveScrollAnchor))
             return false;
         var version = _displayFilterVersion;
-        _pageManager.CancelCurrentLoads();
+        _pageManager.CancelCurrentLoads(releaseContinuousBytes: !(preserveScrollAnchor && DisplayMode == ImageDisplayMode.Continuous));
         _pageManager.InvalidateCache();
         SetDisplayPaging();
         if (TotalPages == 0)
@@ -313,7 +324,7 @@ public partial class MainWindowViewModel
         }
         else if (renderPage)
         {
-            await ShowPageAsync(Math.Clamp(preferredPage ?? 0, 0, TotalPages - 1));
+            await ShowPageAsync(Math.Clamp(preferredPage ?? 0, 0, TotalPages - 1), preserveScrollAnchor);
             if (version == _displayFilterVersion && isCurrent?.Invoke() != false)
                 StatusText = DisplayFilterCountText;
         }

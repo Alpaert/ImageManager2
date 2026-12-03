@@ -181,9 +181,11 @@ class Qwen3VLEmbedder():
 
         self.default_instruction = default_instruction
 
-        self.model = Qwen3VLForEmbedding.from_pretrained(
+        has_device_map = kwargs.get("device_map") is not None
+        model = Qwen3VLForEmbedding.from_pretrained(
             model_name_or_path, trust_remote_code=True, **kwargs
-        ).to(device)
+        )
+        self.model = model if has_device_map else model.to(device)
         self.processor = Qwen3VLProcessor.from_pretrained(
             model_name_or_path, padding_side='right'
         )

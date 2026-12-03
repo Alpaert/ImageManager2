@@ -18,9 +18,10 @@ public partial class ThumbnailCacheService : IMediaPreviewService, IDisposable
     }
     private readonly LinkedList<RetryArtifact> _retry = new();
     private readonly LinkedList<(string Key, MediaPreviewResult Result, DateTime Until)> _failures = new();
-    private VersionedMediaStore PreviewStore => new(CacheDirectory, ReadOnlyFallbackCacheDirectory);
+    private VersionedMediaStore PreviewStore => new(CacheDirectory, ReadOnlyFallbackCacheDirectory, _watchedScope);
 
-    public string? GetPreviewVersion(string path) => PreviewStore.Version(path);
+    public string? GetPreviewVersion(string path) => PreviewStore.Version(path, allowWatchedCache: false);
+    private string? GetPreviewVersionFast(string path) => PreviewStore.Version(path, allowWatchedCache: true);
     public bool IsPreviewVersionCurrent(string path, string? version) => version != null && version == GetPreviewVersion(path);
     public bool IsKnownPreviewVersionCurrent(string path, string? version) => PreviewStore.IsKnownCurrent(path, version);
     private static bool IsCoverMedia(string path) => FileTypeConstants.IsVideoFile(path) || FileTypeConstants.IsMusicFile(path);
@@ -28,10 +29,12 @@ public partial class ThumbnailCacheService : IMediaPreviewService, IDisposable
     public async Task<MediaPreviewResult> LoadPreviewAsync(string path, int decodeWidth, CancellationToken ct = default)
         => await LoadPreviewAtPriorityAsync(path, decodeWidth, ct, 10).ConfigureAwait(false);
 
-    private async Task<MediaPreviewResult> LoadPreviewAtPriorityAsync(string path, int decodeWidth, CancellationToken ct, int priority)
+    private async Task<MediaPreviewResult> LoadPreviewAtPriorityAsync(
+        string path, int decodeWidth, CancellationToken ct, int priority, string? precomputedVersion = null)
     {
         ct.ThrowIfCancellationRequested();
-        var failureKey = path.ToUpperInvariant() + "|" + GetPreviewVersion(path);
+        var version = precomputedVersion ?? GetPreviewVersion(path);
+        var failureKey = path.ToUpperInvariant() + "|" + version;
         if (priority <= 0)
         {
             lock (_retryGate)
@@ -41,7 +44,7 @@ public partial class ThumbnailCacheService : IMediaPreviewService, IDisposable
             }
         }
         MediaPreviewResult result;
-        try { result = await LoadPreviewCoreAsync(path, decodeWidth, ct, priority).ConfigureAwait(false); }
+        try { result = await LoadPreviewCoreAsync(path, decodeWidth, version, ct, priority).ConfigureAwait(false); }
         catch (OperationCanceledException) { throw; }
         catch (FileNotFoundException ex) { result = new(MediaPreviewState.Failed, Error: "文件或媒体工具不存在：" + ex.Message); }
         catch (UnauthorizedAccessException) { result = new(MediaPreviewState.Failed, Error: "没有读取权限"); }
@@ -62,9 +65,9 @@ public partial class ThumbnailCacheService : IMediaPreviewService, IDisposable
         return result;
     }
 
-    private Task<MediaPreviewResult> LoadPreviewCoreAsync(string path, int decodeWidth, CancellationToken ct, int priority)
+    private Task<MediaPreviewResult> LoadPreviewCoreAsync(
+        string path, int decodeWidth, string? version, CancellationToken ct, int priority)
     {
-        var version = GetPreviewVersion(path);
         if (version == null) return Task.FromResult(new MediaPreviewResult(MediaPreviewState.Failed, Error: "文件不存在或无法访问"));
         decodeWidth = Math.Clamp(decodeWidth, 32, 2048);
         return _previewWork.RunAsync($"{path}|{version}|{decodeWidth}", async token =>
@@ -81,11 +84,19 @@ public partial class ThumbnailCacheService : IMediaPreviewService, IDisposable
             }
             var store = PreviewStore;
             var kind = "w" + decodeWidth;
-            var cached = store.Load(path, kind, version);
-            if (cached != null && ValidEncodedImage(cached)) return ToResult(cached, PreviewPersistence.Saved);
+            var cached = store.Load(path, kind, version, verifySourceAfterRead: false);
+            if (cached != null && ValidEncodedImage(cached))
+            {
+                if (cached.NoArtwork)
+                    AddToMemory(path, Array.Empty<byte>(), decodeWidth, cached.Width, cached.Height, version,
+                        PreviewPersistence.Saved, isFinalWithoutThumbnail: true);
+                else if (cached.Data is { Length: > 0 })
+                    AddToMemory(path, cached.Data, decodeWidth, cached.Width, cached.Height, version);
+                return ToResult(cached, PreviewPersistence.Saved);
+            }
             var primary = await _primaryWork.RunAsync($"{path}|{version}", async extractionToken =>
             {
-                var existing = store.Load(path, "cover", version);
+                var existing = store.Load(path, "cover", version, verifySourceAfterRead: false);
                 if (existing != null && ValidEncodedImage(existing)) return (existing, PreviewPersistence.Saved);
                 var retained = FindRetry(path, version);
                 if (retained != null)
@@ -119,8 +130,15 @@ public partial class ThumbnailCacheService : IMediaPreviewService, IDisposable
             if (primary.Entry == null || !IsPreviewVersionCurrent(path, version))
                 return new(MediaPreviewState.Failed, Version: version, Error: "无法读取封面、媒体工具不可用或源已变化");
             if (primary.Entry.NoArtwork)
+            {
+                if (primary.Persistence == PreviewPersistence.Saved)
+                {
+                    AddToMemory(path, Array.Empty<byte>(), decodeWidth, primary.Entry.Width, primary.Entry.Height, version,
+                        PreviewPersistence.Saved, isFinalWithoutThumbnail: true);
+                }
                 return ToResult(primary.Entry, primary.Persistence) with
                 { RetryToken = primary.Persistence == PreviewPersistence.MemoryOnly ? RememberRetry(path, primary.Entry) : null };
+            }
             var bytes = SafeResize(primary.Entry.Data!, decodeWidth);
             if (bytes == null) return new(MediaPreviewState.Failed, Version: version, Error: "封面损坏或超过解码预算");
             // Source dimensions remain available to gallery layout; the preview itself is encoded at requested width.
@@ -131,6 +149,8 @@ public partial class ThumbnailCacheService : IMediaPreviewService, IDisposable
             if (!IsPreviewVersionCurrent(path, version)) return new(MediaPreviewState.Failed, Error: "源已变化，请重新加载");
             var persistence = saved == PreviewPersistence.Saved && primary.Persistence == PreviewPersistence.Saved
                 ? PreviewPersistence.Saved : PreviewPersistence.MemoryOnly;
+            if (persistence == PreviewPersistence.Saved)
+                AddToMemory(path, bytes, decodeWidth, derived.Width, derived.Height, version, PreviewPersistence.Saved);
             var retry = persistence == PreviewPersistence.MemoryOnly ? RememberRetry(path, primary.Entry) : null;
             return ToResult(derived, persistence) with { RetryToken = retry, Error = persistence == PreviewPersistence.MemoryOnly ? "封面已显示，暂未保存" : null };
         }, ct, priority);
@@ -226,14 +246,50 @@ public partial class ThumbnailCacheService : IMediaPreviewService, IDisposable
         return ThumbnailGenerator.Generate(bytes, width);
     }
 
-    private async Task<ThumbnailCacheLoadResult> LoadCoverDiagnosticsAsync(string path, int width, CancellationToken ct)
+    private async Task<ThumbnailCacheLoadResult> LoadCoverDiagnosticsAsync(string path, int width, string version, CancellationToken ct)
     {
-        var initialVersion = GetPreviewVersion(path);
-        var wasCached = initialVersion != null && PreviewStore.Load(path, "w" + Math.Clamp(width, 32, 2048), initialVersion) != null;
-        var result = await LoadPreviewAtPriorityAsync(path, width, ct, 0).ConfigureAwait(false);
-        var source = result.Version == null ? null : PreviewStore.Load(path, "cover", result.Version);
-        return new(result.Data, source?.Width ?? result.Width, source?.Height ?? result.Height, result.State == MediaPreviewState.Failed ? ThumbnailCacheSource.Missing :
-            wasCached ? ThumbnailCacheSource.Disk : ThumbnailCacheSource.Generated,
+        var effectiveWidth = Math.Clamp(width, 32, 2048);
+        if (TryGetMemoryHit(path, effectiveWidth, version, isCover: true) is { } memoryHit)
+            return memoryHit;
+
+        var cached = PreviewStore.Load(path, "w" + effectiveWidth, version, verifySourceAfterRead: false);
+        if (cached != null && ValidEncodedImage(cached))
+        {
+            if (cached.NoArtwork)
+            {
+                AddToMemory(path, Array.Empty<byte>(), effectiveWidth, cached.Width, cached.Height, version,
+                    PreviewPersistence.Saved, isFinalWithoutThumbnail: true);
+                return new(null, cached.Width, cached.Height, ThumbnailCacheSource.Disk, 0, 0, 0, 0,
+                    IsFinalWithoutThumbnail: true, Version: version, Persistence: PreviewPersistence.Saved);
+            }
+            if (cached.Data is { Length: > 0 })
+            {
+                AddToMemory(path, cached.Data, effectiveWidth, cached.Width, cached.Height, version);
+                return new(cached.Data, cached.Width, cached.Height, ThumbnailCacheSource.Disk, 0, 0, 0, 0,
+                    Version: version, Persistence: PreviewPersistence.Saved);
+            }
+        }
+
+        var result = await LoadPreviewAtPriorityAsync(path, effectiveWidth, ct, 0, version).ConfigureAwait(false);
+        var sourceWidth = result.Width;
+        var sourceHeight = result.Height;
+        if (result.Version != null)
+        {
+            if (_index.TryGetValue(path, out var node) && node.Value.Version == result.Version &&
+                node.Value.Width > 0 && node.Value.Height > 0)
+            {
+                sourceWidth = node.Value.Width;
+                sourceHeight = node.Value.Height;
+            }
+            else if (FindRetry(path, result.Version)?.Entry is { Width: > 0, Height: > 0 } retryEntry)
+            {
+                sourceWidth = retryEntry.Width;
+                sourceHeight = retryEntry.Height;
+            }
+        }
+
+        return new(result.Data, sourceWidth, sourceHeight,
+            result.State == MediaPreviewState.Failed ? ThumbnailCacheSource.Missing : ThumbnailCacheSource.Generated,
             0, 0, 0, 0, result.State == MediaPreviewState.NoArtwork, result.Version, result.Persistence, result.RetryToken);
     }
 
@@ -244,7 +300,18 @@ public partial class ThumbnailCacheService : IMediaPreviewService, IDisposable
             width = Math.Clamp(width, 32, 2048);
             var store = PreviewStore;
             var version = store.Version(path);
-            var entry = version == null ? null : store.Load(path, "cover", version) ?? store.Load(path, "original", version);
+            if (version == null)
+                return new ThumbnailCacheLoadResult(null, 0, 0, ThumbnailCacheSource.Missing, 0, 0, 0, 0);
+
+            var existingThumb = store.Load(path, "w" + width, version, verifySourceAfterRead: false);
+            if (existingThumb != null && ValidEncodedImage(existingThumb) && existingThumb.Data is { Length: > 0 })
+            {
+                return new ThumbnailCacheLoadResult(existingThumb.Data, existingThumb.Width, existingThumb.Height,
+                    ThumbnailCacheSource.Disk, 0, 0, 0, 0, Version: version);
+            }
+
+            var entry = store.Load(path, "cover", version, verifySourceAfterRead: false)
+                ?? store.Load(path, "original", version, verifySourceAfterRead: false);
             if (entry?.Data == null || !ValidEncodedImage(entry))
                 return new ThumbnailCacheLoadResult(null, 0, 0, ThumbnailCacheSource.Missing, 0, 0, 0, 0);
             var bytes = SafeResize(entry.Data, width);

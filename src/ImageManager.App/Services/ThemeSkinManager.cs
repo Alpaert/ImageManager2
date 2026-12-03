@@ -172,6 +172,61 @@ public static class ThemeSkinManager
         resources["SelectedBgBrush"]    = selectedBrush;
         resources["ToolbarDropBgBrush"] = dropBgBrush;
         resources["ToolbarDropFgBrush"] = dropFgBrush;
+
+        // 全应用动态主题色滚动条画刷（2B 壁纸主题色胶囊 + 3B 悬停液态玻璃微轨）
+        var accentColor = useDynamicAccent
+            ? ParseColor(palette!.AccentHex, "#FF6366F1")
+            : Color.Parse("#FF6366F1");
+        var scrollPalette = BuildScrollBarPalette(accentColor, effectiveDark);
+        resources["ScrollBarThumbBrush"]            = new ImmutableSolidColorBrush(scrollPalette.Thumb);
+        resources["ScrollBarThumbHoverBrush"]       = new ImmutableSolidColorBrush(scrollPalette.ThumbHover);
+        resources["ScrollBarThumbPressedBrush"]     = new ImmutableSolidColorBrush(scrollPalette.ThumbPressed);
+        resources["ScrollBarTrackHoverBrush"]       = new ImmutableSolidColorBrush(scrollPalette.TrackHover);
+        resources["ScrollBarTrackHoverBorderBrush"] = new ImmutableSolidColorBrush(scrollPalette.TrackHoverBorder);
+    }
+
+    internal readonly record struct ScrollBarColorPalette(
+        Color Thumb,
+        Color ThumbHover,
+        Color ThumbPressed,
+        Color TrackHover,
+        Color TrackHoverBorder);
+
+    internal static ScrollBarColorPalette BuildScrollBarPalette(Color accent, bool effectiveDark)
+    {
+        var lum = (0.2126 * accent.R + 0.7152 * accent.G + 0.0722 * accent.B) / 255.0;
+        Color tuned;
+        if (effectiveDark)
+        {
+            var lift = lum < 0.42 ? Math.Clamp((0.42 - lum) / 0.42 * 0.52, 0.0, 0.52) : 0.08;
+            tuned = BlendRgb(accent, Color.FromRgb(238, 240, 255), lift);
+            var trackBase = BlendRgb(Color.FromRgb(24, 26, 36), tuned, 0.12);
+            return new ScrollBarColorPalette(
+                Thumb: Color.FromArgb(0x80, tuned.R, tuned.G, tuned.B),
+                ThumbHover: Color.FromArgb(0xC7, tuned.R, tuned.G, tuned.B),
+                ThumbPressed: Color.FromArgb(0xF5, tuned.R, tuned.G, tuned.B),
+                TrackHover: Color.FromArgb(0x40, trackBase.R, trackBase.G, trackBase.B),
+                TrackHoverBorder: Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF));
+        }
+
+        var deepen = lum > 0.62 ? Math.Clamp((lum - 0.62) / 0.38 * 0.48, 0.0, 0.48) : 0.06;
+        tuned = BlendRgb(accent, Color.FromRgb(40, 42, 54), deepen);
+        var lightTrackBase = BlendRgb(Color.FromRgb(246, 247, 250), tuned, 0.10);
+        return new ScrollBarColorPalette(
+            Thumb: Color.FromArgb(0x78, tuned.R, tuned.G, tuned.B),
+            ThumbHover: Color.FromArgb(0xBF, tuned.R, tuned.G, tuned.B),
+            ThumbPressed: Color.FromArgb(0xF2, tuned.R, tuned.G, tuned.B),
+            TrackHover: Color.FromArgb(0x5C, lightTrackBase.R, lightTrackBase.G, lightTrackBase.B),
+            TrackHoverBorder: Color.FromArgb(0x28, 0x18, 0x1C, 0x2A));
+    }
+
+    private static Color BlendRgb(Color from, Color to, double amount)
+    {
+        var t = Math.Clamp(amount, 0.0, 1.0);
+        return Color.FromRgb(
+            (byte)Math.Round(from.R + (to.R - from.R) * t),
+            (byte)Math.Round(from.G + (to.G - from.G) * t),
+            (byte)Math.Round(from.B + (to.B - from.B) * t));
     }
 
     private static IBrush BuildTopSpecularBrush(bool dark)

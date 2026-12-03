@@ -355,11 +355,14 @@ public partial class MainWindowViewModel
         Func<bool>? isCurrent = null) =>
         FolderSidebar.Sidebar.ExpandAndHighlightFolderAsync(targetPath, syncSelection, forceScroll, isCurrent);
 
-    public Task RebuildFileListAsync()
+    public Task RebuildFileListAsync() => RebuildFileListAsync(preserveScrollAnchor: false);
+
+    public Task RebuildFileListAsync(bool preserveScrollAnchor)
     {
         if (IsVirtualLocation) return RefreshVirtualLocationAsync();
         var requestVersion = BeginFolderViewRequest();
-        return RebuildFileListAsync(requestVersion, CurrentFolder, ShowAllSubfolders, CurrentFolderWorkToken);
+        return RebuildFileListAsync(requestVersion, CurrentFolder, ShowAllSubfolders, CurrentFolderWorkToken,
+            preserveScrollAnchor: preserveScrollAnchor);
     }
 
     private async Task RebuildFileListAsync(
@@ -369,7 +372,8 @@ public partial class MainWindowViewModel
         CancellationToken folderWorkToken = default,
         int? preferredPage = null,
         List<string>? preparedFiles = null,
-        FileSortSnapshot? preparedSort = null)
+        FileSortSnapshot? preparedSort = null,
+        bool preserveScrollAnchor = false)
     {
         if (preparedFiles is null && (string.IsNullOrEmpty(folderPath) || !Directory.Exists(folderPath)))
             return;
@@ -422,7 +426,8 @@ public partial class MainWindowViewModel
         CaptureSelectionForNextPageRefresh();
         var firstPageStopwatch = Stopwatch.StartNew();
         if (!await RebuildDisplayFilterAsync(preferredPage ?? CurrentPage, isCurrent: () =>
-            !folderWorkToken.IsCancellationRequested && IsFolderViewRequestCurrent(requestVersion, folderPath, showAllSubfolders))) return;
+            !folderWorkToken.IsCancellationRequested && IsFolderViewRequestCurrent(requestVersion, folderPath, showAllSubfolders),
+            preserveScrollAnchor: preserveScrollAnchor)) return;
         PerfLogger.Log($"[SortPerf] first_page_ms={firstPageStopwatch.ElapsedMilliseconds} page={CurrentPage}");
         if (folderWorkToken.IsCancellationRequested ||
             !IsFolderViewRequestCurrent(requestVersion, folderPath, showAllSubfolders)) return;

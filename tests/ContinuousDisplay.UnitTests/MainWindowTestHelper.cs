@@ -157,6 +157,8 @@ public class TestMetaProxy : DispatchProxy
     public List<(List<long> ImageIds, string Tag)> AddTagToImagesCalls { get; } = new();
     public List<(List<long> ImageIds, string Tag)> RemoveTagFromImagesCalls { get; } = new();
     public List<List<long>> ClearTagsFromImagesCalls { get; } = new();
+    public List<List<string>> ClearTagsAndStatusBatchCalls { get; } = new();
+    public List<(string FilePath, int Status)> SetAutoTagStatusCalls { get; } = new();
 
     private long _nextId = 1;
 
@@ -285,7 +287,28 @@ public class TestMetaProxy : DispatchProxy
                     }
                 }
                 return Task.CompletedTask;
+            case "ClearTagsAndStatusBatchAsync":
+                if (args?[0] is List<string> clrPaths)
+                {
+                    ClearTagsAndStatusBatchCalls.Add(clrPaths.ToList());
+                    foreach (var p in clrPaths)
+                    {
+                        TagMap[p] = new List<string>();
+                        if (MetaByPath.TryGetValue(p, out var clearedMeta))
+                        {
+                            clearedMeta.AutoTagStatus = 0;
+                            clearedMeta.SystemRating = -1;
+                        }
+                    }
+                }
+                return Task.CompletedTask;
             case "SetAutoTagStatusByPathAsync":
+                if (args?[0] is string statusPath && args?[1] is int statusVal)
+                {
+                    SetAutoTagStatusCalls.Add((statusPath, statusVal));
+                    if (MetaByPath.TryGetValue(statusPath, out var statusMeta))
+                        statusMeta.AutoTagStatus = statusVal;
+                }
                 return Task.CompletedTask;
             case "UnlinkFolderIdAsync":
                 return Task.FromResult(0);

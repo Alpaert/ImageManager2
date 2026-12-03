@@ -332,6 +332,38 @@ public sealed class ImageDisplayGeometryIndex
             : new ImageDisplayRange(minimumIndex, maximumIndex - minimumIndex + 1);
     }
 
+    /// <summary>
+    /// Returns all item indexes whose layout rectangle intersects the given selection
+    /// rectangle in panel coordinates without materializing any UI containers.
+    /// </summary>
+    public IReadOnlyList<int> QueryIntersectingIndices(double left, double top, double width, double height)
+    {
+        if (_rectangles.Length == 0 ||
+            !double.IsFinite(left) || !double.IsFinite(top) ||
+            !double.IsFinite(width) || !double.IsFinite(height) ||
+            width < 0 || height < 0 ||
+            (width <= 0 && height <= 0))
+        {
+            return Array.Empty<int>();
+        }
+
+        var right = left + width;
+        var bottom = top + height;
+        var range = QueryViewport(top, Math.Max(height, 1e-6));
+        if (range.IsEmpty)
+            return Array.Empty<int>();
+
+        var result = new List<int>();
+        for (var i = range.StartIndex; i < range.EndExclusive; i++)
+        {
+            var rect = _rectangles[i];
+            if (rect.X < right && left < rect.Right && rect.Y < bottom && top < rect.Bottom)
+                result.Add(i);
+        }
+
+        return result;
+    }
+
     private static ImageDisplayGeometryOptions Normalize(ImageDisplayGeometryOptions options)
     {
         var width = IsUsable(options.ContainerWidth)

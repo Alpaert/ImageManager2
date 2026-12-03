@@ -106,7 +106,7 @@
                                    VerticalAlignment="Center"/>
                         <Button Grid.Column="1" Content="清空" Width="50" Height="24"
                                 FontSize="16" Padding="7,1,0,0"
-                                ToolTip.Tip="双击清空当前图片全部标签"
+                                ToolTip.Tip="双击清空全部标签并重置为未打标状态（可重新自动打标）"
                                 DoubleTapped="BtnClearAllCurrentTags_DoubleTapped"/>
                     </Grid>
                     <TextBox Text="{Binding CurrentTagsFilterText}"

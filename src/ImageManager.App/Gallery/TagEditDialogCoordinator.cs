@@ -70,10 +70,21 @@ internal sealed class TagEditDialogCoordinator
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            await vm.SetImageTagsAsync(item.FilePath, newTags);
+            if (tagVm.WasClearedAllTags && newTags.Count == 0)
+            {
+                await vm.ClearTagsFromImagesBatchAsync([item.FilePath]);
+            }
+            else
+            {
+                await vm.SetImageTagsAsync(
+                    item.FilePath,
+                    newTags,
+                    resetAutoTagAndSuppressions: tagVm.WasClearedAllTags);
+                await vm.RefreshTagCountsAsync(forceRefresh: true);
+            }
+
             item.Tags = newTags;
             item.NotifyAll();
-            await vm.RefreshTagCountsAsync(forceRefresh: true);
             await vm.SaveSettingsAsync();
         }
 

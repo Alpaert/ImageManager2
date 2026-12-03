@@ -1,4 +1,5 @@
 using System.IO;
+using ImageManager.App.Catalog;
 using ImageManager.App.Models;
 using ImageManager.App.Services;
 using ImageManager.App.ViewModels;
@@ -13,6 +14,7 @@ namespace ImageManager.App.Media;
 /// </summary>
 internal sealed class PreviewFileChangeCoordinator
 {
+    internal const int MaxQueuedPaths = 256;
     private readonly IThumbnailCacheService _thumbCache;
     private readonly IDispatcher _dispatcher;
     private readonly PageManager _pageManager;
@@ -86,14 +88,19 @@ internal sealed class PreviewFileChangeCoordinator
         _runBackgroundSafe = runBackgroundSafe;
     }
 
-    public void QueueInvalidation(string path)
+    public void QueueInvalidation(string path) => QueueInvalidation(path, debounceMs: 500);
+
+    internal void QueueInvalidation(string path, int debounceMs)
     {
+        if (FolderItemsReconciler.IsTemporaryDownloadFile(path))
+            return;
+
         _getFolderDetailsService()?.Invalidate(path);
         CancellationToken token;
         lock (_gate)
         {
             if (_getIsDisposed()) return;
-            if (_changedPaths.Count < 256) _changedPaths.Add(path);
+            if (_changedPaths.Count < MaxQueuedPaths) _changedPaths.Add(path);
             else _overflow = true;
             _cts?.Cancel();
             _cts?.Dispose();
@@ -103,7 +110,8 @@ internal sealed class PreviewFileChangeCoordinator
 
         _runBackgroundSafe("preview-content-change", token, async ct =>
         {
-            await Task.Delay(500, ct);
+            if (debounceMs > 0)
+                await Task.Delay(debounceMs, ct);
             string[] changed;
             bool overflow;
             lock (_gate)
@@ -117,58 +125,104 @@ internal sealed class PreviewFileChangeCoordinator
 
             ct = _getCurrentFolderWorkToken();
 
-            var targets = new HashSet<string>(changed.Where(FileTypeConstants.IsMediaFile), StringComparer.OrdinalIgnoreCase);
+            var targets = overflow
+                ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                : new HashSet<string>(changed.Where(FileTypeConstants.IsMediaFile), StringComparer.OrdinalIgnoreCase);
             var directories = changed.Select(Path.GetDirectoryName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var overflowCandidates = new List<(string Path, string? Version)>();
+            string? overflowDetailsCandidate = null;
             await _dispatcher.InvokeAsync(() =>
             {
                 if (ct.IsCancellationRequested || _getIsDisposed()) return;
                 var materialized = _getImages().Concat(_getContinuousImageItemSource()?.GetAllCachedItems() ?? []);
                 foreach (var item in materialized)
-                    if (overflow || (item.IsMusic && directories.Contains(Path.GetDirectoryName(item.FilePath))))
+                {
+                    if (item.IsMusic && directories.Contains(Path.GetDirectoryName(item.FilePath)))
                         targets.Add(item.FilePath);
-                if (!_getDetailsIsFolder() && _getDetailsCurrentPath() is { } current &&
-                    (overflow || (FileTypeConstants.IsMusicFile(current) && directories.Contains(Path.GetDirectoryName(current)))))
-                    targets.Add(current);
+                    else if (overflow && !targets.Contains(item.FilePath))
+                        overflowCandidates.Add((item.FilePath, item.ThumbnailVersion));
+                }
+                if (!_getDetailsIsFolder() && _getDetailsCurrentPath() is { } current)
+                {
+                    if (FileTypeConstants.IsMusicFile(current) && directories.Contains(Path.GetDirectoryName(current)))
+                        targets.Add(current);
+                    else if (overflow && !targets.Contains(current))
+                        overflowDetailsCandidate = current;
+                }
             });
 
-            await Task.Run(() =>
+            if (overflow && (overflowCandidates.Count > 0 || overflowDetailsCandidate is not null))
             {
-                foreach (var target in targets)
+                var staleTargets = await Task.Run(() =>
                 {
-                    ct.ThrowIfCancellationRequested();
-                    _thumbCache.InvalidateThumbnail(target);
-                }
-            }, ct);
+                    var stale = new List<string>();
+                    foreach (var candidate in overflowCandidates)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if (!string.IsNullOrEmpty(candidate.Version) &&
+                            !FolderCoverSession.IsSourceCurrent(_thumbCache, candidate.Path, candidate.Version))
+                            stale.Add(candidate.Path);
+                    }
+                    if (overflowDetailsCandidate is not null)
+                        stale.Add(overflowDetailsCandidate);
+                    return stale;
+                }, ct);
+                foreach (var stalePath in staleTargets)
+                    targets.Add(stalePath);
+            }
+
+            if (targets.Count > 0)
+            {
+                await Task.Run(() =>
+                {
+                    foreach (var target in targets)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        _thumbCache.InvalidateThumbnail(target);
+                    }
+                }, ct);
+            }
 
             await _dispatcher.InvokeAsync(() =>
             {
                 if (ct.IsCancellationRequested || _getIsDisposed()) return;
-                var items = _getMaterializedThumbnailItems(targets).ToList();
+                var items = targets.Count > 0 ? _getMaterializedThumbnailItems(targets).ToList() : new List<ImageViewItem>();
                 foreach (var item in items)
                 {
                     item.ThumbnailVersion = null;
-                    item.ThumbnailData = null;
-                    item.IsLoaded = false;
                     item.HasNoPreview = false;
+                    if (item.ThumbnailData is { Length: > 0 })
+                    {
+                        item.IsRefreshingThumbnail = true;
+                        item.IsLoading = false;
+                    }
+                    else
+                    {
+                        item.IsLoaded = false;
+                    }
                 }
 
                 if (_getDetailsIsFolder() && _getDetailsCurrentPath() is { } folder)
                     _refreshFolderDetails(folder, false);
-                else
+                else if (targets.Count > 0)
                     _refreshDetailsForFiles(targets, true);
 
-                _pageManager.LoadThumbnailsForItems(items);
-                var range = _getEffectiveFolderViewportRange();
-                var folderItems = _getFolderItems();
-                var currentFolder = _getCurrentFolder();
-                var requestVersion = _getFolderThumbnailRequestVersion();
-                var decodeWidth = _getFolderThumbnailDecodeWidth();
-                var workToken = _getCurrentFolderWorkToken();
-                for (var i = range.StartIndex; i < range.EndExclusive && i < folderItems.Count; i++)
+                if (items.Count > 0)
+                    _pageManager.LoadThumbnailsForItems(items);
+                if (targets.Count > 0)
                 {
-                    var card = folderItems[i];
-                    if (card.CoverMediaPath is not { } cover || !targets.Contains(cover)) continue;
-                    _ = _loadFolderCardThumbnailAsync(card, currentFolder, requestVersion, decodeWidth, workToken);
+                    var range = _getEffectiveFolderViewportRange();
+                    var folderItems = _getFolderItems();
+                    var currentFolder = _getCurrentFolder();
+                    var requestVersion = _getFolderThumbnailRequestVersion();
+                    var decodeWidth = _getFolderThumbnailDecodeWidth();
+                    var workToken = _getCurrentFolderWorkToken();
+                    for (var i = range.StartIndex; i < range.EndExclusive && i < folderItems.Count; i++)
+                    {
+                        var card = folderItems[i];
+                        if (card.CoverMediaPath is not { } cover || !targets.Contains(cover)) continue;
+                        _ = _loadFolderCardThumbnailAsync(card, currentFolder, requestVersion, decodeWidth, workToken);
+                    }
                 }
 
                 _ = _refreshKnownFolderCoversAsync();

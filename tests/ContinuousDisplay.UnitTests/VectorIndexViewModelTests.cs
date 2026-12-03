@@ -139,6 +139,7 @@ public sealed class VectorIndexViewModelTests
             Assert.True(vm.IsRunning);
             Assert.Equal(10, vm.ProgressMaximum);
             Assert.Equal(6, vm.ProgressValue); // Processed(5) + Skipped(1)
+            Assert.StartsWith("Qwen3-VL 语义:", vm.ProgressText);
             Assert.Contains("6/10", vm.ProgressText);
             Assert.Contains("新增 4", vm.ProgressText);
             Assert.Contains("跳过 1", vm.ProgressText);
@@ -159,7 +160,7 @@ public sealed class VectorIndexViewModelTests
             if (buildTask != null) { try { await buildTask.WaitAsync(TimeSpan.FromSeconds(2)); } catch { } }
         }
         Assert.Equal((VectorIndexKind.Semantic, false, VectorIndexScope.All), service.BuildCalls[0]);
-        Assert.Equal("Chinese-CLIP 索引处理完成", vm.ProgressText);
+        Assert.Equal("Qwen3-VL 语义 索引处理完成", vm.ProgressText);
 
         // Act 2: Rebuild semantic (rebuild = true)
         service.OnBuild = null;
@@ -167,7 +168,7 @@ public sealed class VectorIndexViewModelTests
 
         Assert.Equal(2, service.BuildCalls.Count);
         Assert.Equal((VectorIndexKind.Semantic, true, VectorIndexScope.All), service.BuildCalls[1]);
-        Assert.Equal("Chinese-CLIP 索引处理完成", vm.ProgressText);
+        Assert.Equal("Qwen3-VL 语义 索引处理完成", vm.ProgressText);
     }
 
     [Fact]
@@ -403,6 +404,158 @@ public sealed class VectorIndexViewModelTests
         await vm.UseAllImagesCommand.ExecuteAsync(null);
         Assert.Equal("全部图库", vm.SelectedFolderDisplay);
         Assert.Equal("当前范围：全部图库", vm.ScopeDescription);
+    }
+
+    [Fact]
+    public async Task RepairHashesAsync_HighFrequencyProgressIsCoalesced_AndLateCallbackCannotOverwriteCompletion()
+    {
+        var previousContext = SynchronizationContext.Current;
+        var uiContext = new QueuedSynchronizationContext();
+        var burstDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRepair = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        IProgress<HashRepairProgress>? capturedProgress = null;
+
+        var service = new FakeIndexService(_ => Task.FromResult(Statuses(2000)));
+        service.OnRepairHashes = async (scope, progress, ct) =>
+        {
+            capturedProgress = progress;
+            await Task.Run(() =>
+            {
+                for (int i = 1; i <= 1999; i++)
+                {
+                    progress?.Report(new HashRepairProgress(
+                        Total: 2000, Processed: i, Generated: i, Skipped: 0, Failed: 0,
+                        CurrentFile: $@"C:\images\img_{i}.png", Error: null));
+                }
+            }, ct).ConfigureAwait(false);
+            burstDone.TrySetResult();
+            await releaseRepair.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+
+            // Report final progress right before returning, leaving a pending UI callback queued.
+            progress?.Report(new HashRepairProgress(
+                Total: 2000, Processed: 2000, Generated: 2000, Skipped: 0, Failed: 0,
+                CurrentFile: @"C:\images\img_2000.png", Error: null));
+        };
+
+        try
+        {
+            Task repairTask;
+            VectorIndexViewModel vm;
+            SynchronizationContext.SetSynchronizationContext(uiContext);
+            try
+            {
+                vm = new VectorIndexViewModel(service, new FakeClipService());
+                repairTask = vm.RepairHashesCommand.ExecuteAsync(null);
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(previousContext);
+            }
+
+            await burstDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // 1,999 background reports must coalesce into a single queued UI callback.
+            Assert.Equal(1, uiContext.PendingCount);
+            uiContext.DrainAll();
+
+            Assert.Equal(2000, vm.ProgressMaximum);
+            Assert.Equal(1999, vm.ProgressValue);
+            Assert.Contains("1999/2000", vm.ProgressText);
+            Assert.Contains("img_1999.png", vm.ProgressText);
+
+            releaseRepair.TrySetResult();
+
+            // Wait until both the queued progress callback and the RunHashRepairAsync continuation are posted,
+            // then run the continuation BEFORE the stale progress callback to simulate dispatcher reordering.
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (uiContext.PendingCount < 2 && DateTime.UtcNow < deadline)
+                await Task.Delay(5);
+
+            // Drain latest item first (continuation), then remaining items (stale progress + RefreshAsync).
+            uiContext.DrainLifoOne();
+            while (!repairTask.IsCompleted && DateTime.UtcNow < deadline)
+            {
+                if (!uiContext.DrainOne())
+                    await Task.Delay(5);
+            }
+            await repairTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Even an extra late Report after completion must be ignored.
+            capturedProgress?.Report(new HashRepairProgress(
+                Total: 2000, Processed: 123, Generated: 123, Skipped: 0, Failed: 0,
+                CurrentFile: @"C:\images\late.png", Error: null));
+            uiContext.DrainAll();
+
+            Assert.False(vm.IsRunning);
+            Assert.Equal(2000, vm.ProgressMaximum);
+            Assert.Equal(2000, vm.ProgressValue);
+            Assert.Equal("图片指纹补算完成", vm.ProgressText);
+        }
+        finally
+        {
+            releaseRepair.TrySetResult();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
+    private sealed class QueuedSynchronizationContext : SynchronizationContext
+    {
+        private readonly object _lock = new();
+        private readonly LinkedList<(SendOrPostCallback Callback, object? State)> _queue = new();
+
+        public int PendingCount
+        {
+            get { lock (_lock) return _queue.Count; }
+        }
+
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            lock (_lock)
+                _queue.AddLast((d, state));
+        }
+
+        public bool DrainOne()
+        {
+            (SendOrPostCallback Callback, object? State) item;
+            lock (_lock)
+            {
+                if (_queue.First is null)
+                    return false;
+                item = _queue.First.Value;
+                _queue.RemoveFirst();
+            }
+
+            Invoke(item);
+            return true;
+        }
+
+        public bool DrainLifoOne()
+        {
+            (SendOrPostCallback Callback, object? State) item;
+            lock (_lock)
+            {
+                if (_queue.Last is null)
+                    return false;
+                item = _queue.Last.Value;
+                _queue.RemoveLast();
+            }
+
+            Invoke(item);
+            return true;
+        }
+
+        public void DrainAll()
+        {
+            while (DrainOne()) { }
+        }
+
+        private void Invoke((SendOrPostCallback Callback, object? State) item)
+        {
+            var prev = Current;
+            SetSynchronizationContext(this);
+            try { item.Callback(item.State); }
+            finally { SetSynchronizationContext(prev); }
+        }
     }
 
     private static IReadOnlyList<VectorIndexStatus> Statuses(int count) =>

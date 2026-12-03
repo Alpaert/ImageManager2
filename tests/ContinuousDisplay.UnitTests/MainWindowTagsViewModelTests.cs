@@ -136,9 +136,75 @@ public sealed class MainWindowTagsViewModelTests
         // Act 3: Batch clear file2
         await ctx.ViewModel.ClearTagsFromImagesBatchAsync(new List<string> { file2 });
 
-        // Assert 3: file2 cleared
+        // Assert 3: file2 cleared atomically (both cache, UI card and batch reset)
         Assert.Empty(ctx.ViewModel.GetTagsForFile(file2));
-        Assert.NotEmpty(ctx.MetaProxy.ClearTagsFromImagesCalls);
+        Assert.Empty(ctx.ViewModel.Images[1].Tags);
+        Assert.NotEmpty(ctx.MetaProxy.ClearTagsAndStatusBatchCalls);
+        Assert.Contains(file2, ctx.MetaProxy.ClearTagsAndStatusBatchCalls.Last());
+    }
+
+    [Fact]
+    public async Task SetImageTagsAsync_WhenClearedAllTags_ResetsStatusWithoutSuppressingOldCharacterOrArtist()
+    {
+        using var ctx = new MainWindowTestContext();
+        var folder = ctx.CreateTempFolderWithImages(1);
+        await ctx.ViewModel.LoadFolderAsync(folder);
+
+        var filePath = ctx.ViewModel.Images[0].FilePath;
+        ctx.CharacterStore.Add("hatsune_miku", new float[128]);
+        ctx.MetaProxy.TagMap[filePath] = new List<string> { "hatsune_miku", "1girl" };
+        await ctx.ViewModel.RefreshImageTagsAsync(filePath);
+
+        // 模拟单图弹窗双击「清空」后又补了 1 个手动标签再点「确定」
+        await ctx.ViewModel.SetImageTagsAsync(
+            filePath,
+            new List<string> { "favorite_pick" },
+            resetAutoTagAndSuppressions: true);
+
+        Assert.Single(ctx.MetaProxy.ClearTagsAndStatusBatchCalls);
+        Assert.Contains(filePath, ctx.MetaProxy.ClearTagsAndStatusBatchCalls[0]);
+        Assert.Empty(ctx.SuppressionRepo.SuppressCalls);
+        Assert.Equal(["favorite_pick"], ctx.ViewModel.GetTagsForFile(filePath));
+    }
+
+    [Fact]
+    public async Task SetImageTagsAsync_ManualDeleteAllWithoutClearAll_ResetsAutoTagStatusWhileKeepingExplicitSuppression()
+    {
+        using var ctx = new MainWindowTestContext();
+        var folder = ctx.CreateTempFolderWithImages(1);
+        await ctx.ViewModel.LoadFolderAsync(folder);
+
+        var filePath = ctx.ViewModel.Images[0].FilePath;
+        ctx.CharacterStore.Add("hatsune_miku", new float[128]);
+        ctx.MetaProxy.TagMap[filePath] = new List<string> { "hatsune_miku" };
+        await ctx.ViewModel.RefreshImageTagsAsync(filePath);
+
+        // 未点清空，手动逐个删掉全部标签
+        await ctx.ViewModel.SetImageTagsAsync(filePath, new List<string>());
+
+        Assert.NotEmpty(ctx.SuppressionRepo.SuppressCalls);
+        Assert.Contains(ctx.MetaProxy.SetAutoTagStatusCalls, c =>
+            string.Equals(c.FilePath, filePath, StringComparison.OrdinalIgnoreCase) && c.Status == 0);
+    }
+
+    [Fact]
+    public async Task TagEditViewModel_SingleImageClearAll_SetsFlagAndClearsDisplayedTags()
+    {
+        var vm = new ImageManager.App.ViewModels.TagEditViewModel(
+            "1girl, hatsune_miku",
+            new List<ImageManager.Core.Models.TagCount>(),
+            new List<string>(),
+            50);
+
+        Assert.False(vm.WasClearedAllTags);
+        Assert.Equal(2, vm.CurrentTags.Count);
+
+        await vm.ClearAllCurrentTagsCommand.ExecuteAsync(null);
+
+        Assert.True(vm.WasClearedAllTags);
+        Assert.Empty(vm.CurrentTags);
+        Assert.Empty(vm.FilteredCurrentTags);
+        Assert.Equal(string.Empty, vm.ResultText);
     }
 
     [Fact]

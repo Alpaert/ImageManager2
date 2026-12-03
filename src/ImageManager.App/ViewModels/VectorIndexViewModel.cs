@@ -135,22 +135,26 @@ public partial class VectorIndexViewModel : ViewModelBase
         ProgressValue = 0;
         ProgressMaximum = 1;
         ProgressText = rebuild ? $"正在重建 {KindName(kind)} 索引..." : $"正在增量生成 {KindName(kind)} 索引...";
-        var progress = new Progress<VectorIndexProgress>(UpdateProgress);
+        var progress = new CoalescingProgress<VectorIndexProgress>(UpdateProgress);
         try
         {
             await _indexService.BuildAsync(kind, rebuild, CurrentScope, progress);
+            progress.FlushAndStop();
             ProgressText = $"{KindName(kind)} 索引处理完成";
         }
         catch (OperationCanceledException)
         {
+            progress.Stop();
             ProgressText = "索引任务已取消，已完成部分会保留";
         }
         catch (Exception ex)
         {
+            progress.Stop();
             ProgressText = $"索引任务失败: {ex.Message}";
         }
         finally
         {
+            progress.Stop();
             IsRunning = false;
             IsPaused = false;
             await RefreshAsync();
@@ -165,21 +169,38 @@ public partial class VectorIndexViewModel : ViewModelBase
         ProgressValue = 0;
         ProgressMaximum = 1;
         ProgressText = "正在检测并补算图片指纹...";
-        var progress = new Progress<HashRepairProgress>(p =>
-        {
-            ProgressMaximum = Math.Max(1, p.Total);
-            ProgressValue = p.Processed + p.Skipped;
-            ProgressText = $"图片指纹: {p.Processed + p.Skipped}/{p.Total}  新增 {p.Generated}  跳过 {p.Skipped}  失败 {p.Failed}" +
-                           (string.IsNullOrWhiteSpace(p.CurrentFile) ? string.Empty : $" | {Path.GetFileName(p.CurrentFile)}");
-        });
+        var progress = new CoalescingProgress<HashRepairProgress>(UpdateHashRepairProgress);
         try
         {
             await _indexService.RepairHashesAsync(CurrentScope, progress);
+            progress.FlushAndStop();
             ProgressText = "图片指纹补算完成";
         }
-        catch (OperationCanceledException) { ProgressText = "图片指纹补算已取消"; }
-        catch (Exception ex) { ProgressText = $"图片指纹补算失败: {ex.Message}"; }
-        finally { IsRunning = false; IsPaused = false; await RefreshAsync(); }
+        catch (OperationCanceledException)
+        {
+            progress.Stop();
+            ProgressText = "图片指纹补算已取消";
+        }
+        catch (Exception ex)
+        {
+            progress.Stop();
+            ProgressText = $"图片指纹补算失败: {ex.Message}";
+        }
+        finally
+        {
+            progress.Stop();
+            IsRunning = false;
+            IsPaused = false;
+            await RefreshAsync();
+        }
+    }
+
+    private void UpdateHashRepairProgress(HashRepairProgress p)
+    {
+        ProgressMaximum = Math.Max(1, p.Total);
+        ProgressValue = p.Processed + p.Skipped;
+        ProgressText = $"图片指纹: {p.Processed + p.Skipped}/{p.Total}  新增 {p.Generated}  跳过 {p.Skipped}  失败 {p.Failed}" +
+                       (string.IsNullOrWhiteSpace(p.CurrentFile) ? string.Empty : $" | {Path.GetFileName(p.CurrentFile)}");
     }
 
     private void UpdateProgress(VectorIndexProgress progress)
@@ -193,13 +214,91 @@ public partial class VectorIndexViewModel : ViewModelBase
                        $"新增 {progress.Generated}，跳过 {progress.Skipped}，失败 {progress.Failed}{file}";
     }
 
+    private sealed class CoalescingProgress<T>(Action<T> handler) : IProgress<T>
+        where T : class
+    {
+        private readonly SynchronizationContext? _syncContext = SynchronizationContext.Current;
+        private readonly object _gate = new();
+        private T? _latest;
+        private int _scheduled;
+        private volatile bool _stopped;
+
+        public void Report(T value)
+        {
+            if (_stopped)
+                return;
+
+            Volatile.Write(ref _latest, value);
+            if (Interlocked.CompareExchange(ref _scheduled, 1, 0) != 0)
+                return;
+
+            ScheduleDrain();
+        }
+
+        public void FlushAndStop()
+        {
+            lock (_gate)
+            {
+                if (_stopped)
+                    return;
+
+                _stopped = true;
+                var value = Interlocked.Exchange(ref _latest, null);
+                if (value is not null)
+                    handler(value);
+            }
+        }
+
+        public void Stop()
+        {
+            lock (_gate)
+            {
+                _stopped = true;
+                Interlocked.Exchange(ref _latest, null);
+            }
+        }
+
+        private void ScheduleDrain()
+        {
+            if (_syncContext is not null)
+                _syncContext.Post(static state => ((CoalescingProgress<T>)state!).Drain(), this);
+            else
+                ThreadPool.QueueUserWorkItem(static state => ((CoalescingProgress<T>)state!).Drain(), this);
+        }
+
+        private void Drain()
+        {
+            lock (_gate)
+            {
+                if (_stopped)
+                {
+                    Interlocked.Exchange(ref _latest, null);
+                    Volatile.Write(ref _scheduled, 0);
+                    return;
+                }
+
+                var value = Interlocked.Exchange(ref _latest, null);
+                if (value is not null)
+                    handler(value);
+            }
+
+            Volatile.Write(ref _scheduled, 0);
+            if (!_stopped &&
+                Volatile.Read(ref _latest) is not null &&
+                Interlocked.CompareExchange(ref _scheduled, 1, 0) == 0)
+            {
+                ScheduleDrain();
+            }
+        }
+    }
+
     private static string FormatStatus(VectorIndexStatus status) => status.TotalImages == 0
         ? "当前范围没有已收录图片"
         : $"有效 {status.IndexedImages:N0} / 图片 {status.TotalImages:N0}，缺失或过期 {status.MissingOrStaleImages:N0}";
 
     private static string KindName(VectorIndexKind kind) => kind switch
     {
-        VectorIndexKind.Semantic => "Chinese-CLIP",
+        VectorIndexKind.Semantic => "Qwen3-VL 语义",
         VectorIndexKind.Sscd => "SSCD 找原图",
         VectorIndexKind.Atmosphere => "氛围",
         VectorIndexKind.Color => "颜色",

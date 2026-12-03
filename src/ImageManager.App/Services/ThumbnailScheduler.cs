@@ -313,6 +313,75 @@ internal sealed class ThumbnailScheduler : IDisposable
         }
     }
 
+    /// <summary>
+    /// Executes thumbnail loading with fast/slow lane isolation for videos:
+    /// cached video thumbnails resolve on the 6-slot fast lane without waiting behind
+    /// 2-slot FFmpeg extractions, while uncached misses acquire the 2-slot video lane.
+    /// </summary>
+    public async Task<(ThumbnailCacheLoadResult? Result, MediaAvailability? Availability)> LoadThumbnailAsync(
+        ThumbnailLoadSource source,
+        string path,
+        int width,
+        bool probeAvailability,
+        Func<string, MediaAvailability> probeAvailabilityFunc,
+        ThumbnailCacheService thumbCache,
+        ThumbnailBatchMetrics? metrics,
+        CancellationToken ct)
+    {
+        var isVideo = FileTypeConstants.IsVideoFile(path);
+        MediaAvailability? availability = null;
+
+        if (!isVideo)
+        {
+            using (await AcquireSlotAsync(source, isVideo: false, metrics, ct).ConfigureAwait(false))
+            {
+                ct.ThrowIfCancellationRequested();
+                var result = await Task.Run<ThumbnailCacheLoadResult?>(async () =>
+                {
+                    if (probeAvailability)
+                    {
+                        availability = probeAvailabilityFunc(path);
+                        if (availability != MediaAvailability.Available) return null;
+                    }
+                    return await thumbCache.GetOrCreateThumbnailWithDiagnosticsAsync(path, width, ct).ConfigureAwait(false);
+                }, ct).ConfigureAwait(false);
+                return (result, availability);
+            }
+        }
+
+        // Video fast lane: check memory LRU and single disk w<width>.json under 6-slot cache concurrency.
+        ThumbnailCacheLoadResult? cachedResult;
+        using (await AcquireSlotAsync(source, isVideo: false, metrics, ct).ConfigureAwait(false))
+        {
+            ct.ThrowIfCancellationRequested();
+            cachedResult = await Task.Run<ThumbnailCacheLoadResult?>(async () =>
+            {
+                if (probeAvailability)
+                {
+                    availability = probeAvailabilityFunc(path);
+                    if (availability != MediaAvailability.Available) return null;
+                }
+                return await thumbCache.TryLoadCachedThumbnailWithDiagnosticsAsync(path, width, ct).ConfigureAwait(false);
+            }, ct).ConfigureAwait(false);
+        }
+
+        if (availability.HasValue && availability.Value != MediaAvailability.Available)
+            return (null, availability);
+
+        if (cachedResult.HasValue)
+            return (cachedResult, availability);
+
+        // Video slow lane: cache missed, fall back to 2-slot FFmpeg extraction lane.
+        using (await AcquireSlotAsync(source, isVideo: true, metrics, ct).ConfigureAwait(false))
+        {
+            ct.ThrowIfCancellationRequested();
+            var extracted = await Task.Run(
+                () => thumbCache.GetOrCreateThumbnailWithDiagnosticsAsync(path, width, ct),
+                ct).ConfigureAwait(false);
+            return (extracted, availability);
+        }
+    }
+
     public void Dispose()
     {
         _thumbnailLoadSemaphore.Dispose();

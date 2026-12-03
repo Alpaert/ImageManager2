@@ -835,7 +835,7 @@
             </StackPanel>
         </Border>
 
-        <Grid x:Name="WorkspaceGallery" Grid.Row="2" Grid.Column="1" Margin="27,3,27,0"
+        <Grid x:Name="WorkspaceGallery" Grid.Row="2" Grid.Column="1" Margin="27,3,8,0"
               ColumnDefinitions="0,*" RowDefinitions="Auto,*">
         <controls:RegionSearchPane x:Name="RegionSearchEditor" Grid.Column="0" Grid.RowSpan="2"
                                    IsVisible="{Binding IsRegionSearchActive}" Margin="0,0,12,8"/>
@@ -862,7 +862,8 @@
                    Text="选择、拖入、粘贴或截图后，搜索结果会显示在这里" TextWrapping="Wrap"
                    HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24" Classes="workspace-meta"/>
             <!-- A single content surface: folders and media scroll together. -->
-        <ScrollViewer x:Name="ThumbnailScrollViewer" Grid.Column="1" Grid.Row="1">
+        <ScrollViewer x:Name="ThumbnailScrollViewer" Grid.Column="1" Grid.Row="1"
+                      Classes="gallery-scroller" AllowAutoHide="False">
             <Grid x:Name="ImagePanelHost" RowDefinitions="Auto,Auto,*"
                   Background="Transparent"
                   PointerPressed="ImagePanelHost_PointerPressed"

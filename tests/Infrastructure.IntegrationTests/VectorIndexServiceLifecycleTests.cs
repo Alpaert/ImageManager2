@@ -411,4 +411,214 @@ public sealed class VectorIndexServiceLifecycleTests : IAsyncLifetime
             catch { }
         }
     }
+
+    [Fact]
+    public async Task RepairHashesAsync_OffloadsWorkOffCallingThread()
+    {
+        CreateTestImage("offload_hash_1.png");
+        CreateTestImage("offload_hash_2.png");
+
+        using var releaseWorker = new ManualResetEventSlim(false);
+        var workerEntered = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var callerReturned = new TaskCompletionSource<(int CallerThreadId, Task PendingTask)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var progress = new SyncProgress<HashRepairProgress>(p =>
+        {
+            workerEntered.TrySetResult(Environment.CurrentManagedThreadId);
+            releaseWorker.Wait(TimeSpan.FromSeconds(5));
+        });
+
+        var scope = new VectorIndexScope(_testRoot, true);
+        var callerThread = new Thread(() =>
+        {
+            var callerId = Environment.CurrentManagedThreadId;
+            try
+            {
+                var task = _indexService.RepairHashesAsync(scope, progress);
+                callerReturned.TrySetResult((callerId, task));
+            }
+            catch (Exception ex)
+            {
+                callerReturned.TrySetException(ex);
+            }
+        }) { IsBackground = true };
+
+        callerThread.Start();
+        Task? pending = null;
+        try
+        {
+            var (callerId, task) = await callerReturned.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            pending = task;
+            Assert.False(pending.IsCompleted);
+
+            var workerId = await workerEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.NotEqual(callerId, workerId);
+        }
+        finally
+        {
+            releaseWorker.Set();
+            if (pending is not null)
+                await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        Assert.False(_indexService.IsRunning);
+    }
+
+    [Fact]
+    public async Task BuildAsync_OffloadsWorkOffCallingThread()
+    {
+        var img = CreateTestImage("offload_build_1.png");
+        var info = new FileInfo(img);
+        await _metaRepo.UpsertAsync(new ImageMeta
+        {
+            FilePath = img,
+            FileHash = "offload_build_h1",
+            PerceptualHash = new string('0', 64),
+            Width = 64,
+            Height = 64,
+            FileSize = info.Length,
+            LastWriteTicks = info.LastWriteTimeUtc.Ticks
+        });
+
+        using var releaseWorker = new ManualResetEventSlim(false);
+        var workerEntered = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var callerReturned = new TaskCompletionSource<(int CallerThreadId, Task PendingTask)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var progress = new SyncProgress<VectorIndexProgress>(_ =>
+        {
+            workerEntered.TrySetResult(Environment.CurrentManagedThreadId);
+            releaseWorker.Wait(TimeSpan.FromSeconds(5));
+        });
+
+        var callerThread = new Thread(() =>
+        {
+            var callerId = Environment.CurrentManagedThreadId;
+            try
+            {
+                var task = _indexService.BuildAsync(VectorIndexKind.Color, rebuild: true, VectorIndexScope.All, progress);
+                callerReturned.TrySetResult((callerId, task));
+            }
+            catch (Exception ex)
+            {
+                callerReturned.TrySetException(ex);
+            }
+        }) { IsBackground = true };
+
+        callerThread.Start();
+        Task? pending = null;
+        try
+        {
+            var (callerId, task) = await callerReturned.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            pending = task;
+            Assert.False(pending.IsCompleted);
+
+            var workerId = await workerEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.NotEqual(callerId, workerId);
+        }
+        finally
+        {
+            releaseWorker.Set();
+            if (pending is not null)
+                await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        Assert.False(_indexService.IsRunning);
+    }
+
+    [Fact]
+    public async Task BuildSscdAsync_WithSkippedAndGeneratedItems_NeverDoubleCountsProgress()
+    {
+        var sscdWriter = new SscdIndexWriter(_dbFactory);
+        var service = new VectorIndexService(
+            _embeddingRepo, _metaRepo, _semanticEmbedding, _similarService, sscdWriter: sscdWriter)
+        {
+            SscdValidatorOverride = _ => Task.CompletedTask,
+            SscdEncoderOverride = (_, _) =>
+            {
+                var vector = new float[SscdEmbeddingService.Dimension];
+                vector[0] = 1f;
+                return Task.FromResult(vector);
+            }
+        };
+
+        var seedVector = new float[SscdEmbeddingService.Dimension];
+        seedVector[0] = 1f;
+
+        // 3 already-indexed images (should be skipped without incrementing Processed)
+        var seedWrites = new List<SscdIndexWrite>();
+        for (int i = 0; i < 3; i++)
+        {
+            var path = CreateTestImage($"sscd_skip_{i}.png");
+            var info = new FileInfo(path);
+            var hash = $"sscd_skip_h{i}";
+            var id = await _metaRepo.UpsertAsync(new ImageMeta
+            {
+                FilePath = path,
+                FileHash = hash,
+                PerceptualHash = new string('0', 64),
+                Width = 64,
+                Height = 64,
+                FileSize = info.Length,
+                LastWriteTicks = info.LastWriteTimeUtc.Ticks
+            });
+            seedWrites.Add(new SscdIndexWrite(id, path, info.Length, info.LastWriteTimeUtc.Ticks, seedVector, hash));
+        }
+        Assert.Equal(3, await sscdWriter.WriteAsync(seedWrites));
+
+        // 1 missing valid image (should be generated)
+        var pendingPath = CreateTestImage("sscd_pending.png");
+        var pendingInfo = new FileInfo(pendingPath);
+        await _metaRepo.UpsertAsync(new ImageMeta
+        {
+            FilePath = pendingPath,
+            FileHash = "sscd_pending_h",
+            PerceptualHash = new string('0', 64),
+            Width = 64,
+            Height = 64,
+            FileSize = pendingInfo.Length,
+            LastWriteTicks = pendingInfo.LastWriteTimeUtc.Ticks
+        });
+
+        // 1 stale image whose recorded FileSize mismatches disk (should fail MatchesFileState)
+        var stalePath = CreateTestImage("sscd_stale.png");
+        var staleInfo = new FileInfo(stalePath);
+        await _metaRepo.UpsertAsync(new ImageMeta
+        {
+            FilePath = stalePath,
+            FileHash = "sscd_stale_h",
+            PerceptualHash = new string('0', 64),
+            Width = 64,
+            Height = 64,
+            FileSize = staleInfo.Length + 1,
+            LastWriteTicks = staleInfo.LastWriteTimeUtc.Ticks
+        });
+
+        var reports = new List<VectorIndexProgress>();
+        var progress = new SyncProgress<VectorIndexProgress>(p => reports.Add(p));
+
+        await service.BuildAsync(VectorIndexKind.Sscd, rebuild: false, VectorIndexScope.All, progress);
+
+        Assert.NotEmpty(reports);
+        foreach (var report in reports)
+        {
+            Assert.Equal(5, report.Total);
+            Assert.True(report.Processed + report.Skipped <= report.Total,
+                $"Progress numerator exceeded total: Processed={report.Processed}, Skipped={report.Skipped}, Total={report.Total}");
+        }
+
+        var final = reports[^1];
+        Assert.Equal(5, final.Total);
+        Assert.Equal(3, final.Skipped);
+        Assert.Equal(2, final.Processed);
+        Assert.Equal(1, final.Generated);
+        Assert.Equal(1, final.Failed);
+        Assert.Equal(final.Total, final.Processed + final.Skipped);
+
+        var status = await service.GetStatusAsync(VectorIndexKind.Sscd, VectorIndexScope.All);
+        Assert.Equal(5, status.TotalImages);
+        Assert.Equal(4, status.IndexedImages);
+        Assert.Equal(1, status.MissingOrStaleImages);
+    }
 }

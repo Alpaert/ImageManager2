@@ -327,7 +327,10 @@ public partial class MainWindowViewModel : ViewModelBase
             () => ContinuousImageItemSource, src => ContinuousImageItemSource = src,
             b => IsContinuousGeometryBuilding = b,
             CancelContinuousViewportThumbnailLoad, InvalidateContinuousThumbnailRanges,
-            GetTagsForFile, PopulateMediaIdentity, IsFileSelected, () => ContinuousDisplayRefreshRequested);
+            GetTagsForFile, PopulateMediaIdentity, IsFileSelected, () => ContinuousDisplayRefreshRequested,
+            () => ContinuousDisplayGeometryIndex,
+            () => ContinuousGeometryWillUpdateInPlace?.Invoke(),
+            () => ContinuousGeometryUpdatedInPlace?.Invoke());
 
         DetailsPane = new DetailPaneViewModel(
             new DetailPaneDataLoader(_metaRepo, _thumbCache, FolderSidebar.FolderDetailsService),
@@ -696,7 +699,8 @@ public partial class MainWindowViewModel : ViewModelBase
     public List<TagCount> GetAllTagCountsSnapshot() => TagCatalog.GetAllTagCountsSnapshot();
     public Task DeleteTagFromAllImagesAsync(string tagName) => TagCatalog.DeleteTagFromAllImagesAsync(tagName);
     public Task RefreshImageTagsAsync(string filePath) => TagCatalog.RefreshImageTagsAsync(filePath);
-    public Task SetImageTagsAsync(string filePath, List<string> tags) => TagCatalog.SetImageTagsAsync(filePath, tags);
+    public Task SetImageTagsAsync(string filePath, List<string> tags, bool resetAutoTagAndSuppressions = false) =>
+        TagCatalog.SetImageTagsAsync(filePath, tags, resetAutoTagAndSuppressions);
     public Task AddTagToImageAsync(string filePath, string tag) => TagCatalog.AddTagToImageAsync(filePath, tag);
     public Task RemoveTagFromImageAsync(string filePath, string tag) => TagCatalog.RemoveTagFromImageAsync(filePath, tag);
     public Task AddTagToImagesBatchAsync(List<string> filePaths, string tag) => TagCatalog.AddTagToImagesBatchAsync(filePaths, tag);

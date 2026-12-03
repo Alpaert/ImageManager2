@@ -114,8 +114,9 @@ internal sealed class WorkspaceLayoutController
         var gutter = narrowGallery ? 12 : searchGutter;
         _controls.WorkspaceSearchBar.Padding = new Thickness(searchGutter, 2, searchGutter, 10);
         _controls.WorkspaceHeader.Padding = new Thickness(gutter, 12, gutter, 8);
-        // Both native card templates already contribute 5 DIP of outer margin.
-        _controls.WorkspaceGallery.Margin = new Thickness(gutter - 5, 0, gutter - 5, 0);
+        // Left side aligns cards with header/footer; right side releases the gutter corridor
+        // to the dedicated 16 DIP gallery scrollbar track so the capsule never overlaps thumbnails.
+        _controls.WorkspaceGallery.Margin = new Thickness(gutter - 5, 0, Math.Max(4, gutter - 24), 0);
         _controls.WorkspaceFooter.Padding = new Thickness(gutter, 0, gutter, 0);
         _controls.WorkspaceZoomSlider.Width = narrowGallery ? 52 : 80;
         _controls.WorkspaceLoadedInfo.MaxWidth = narrowGallery ? 90 : double.PositiveInfinity;

@@ -11,13 +11,13 @@ using ImageManager.Core.Services;
 namespace ImageManager.App.Gallery;
 
 /// <summary>
-/// 连续展示模式下的几何快照构建、窗口缩放重排、增量删除与视频尺寸后台修复协作者。
+/// 连续展示模式下的几何快照构建、窗口缩放重排、增量删除与图片/视频尺寸修复协作者。
 /// </summary>
 public sealed class ContinuousDisplayGeometryCoordinator
 {
     private readonly IImageMetaRepository _metaRepo;
     private readonly IThumbnailCacheService _thumbCache;
-    private readonly IVideoService? _videoService;
+    private readonly ContinuousMediaDimensionProber _dimensionProber;
     private readonly IDispatcher _dispatcher;
     private readonly Func<IReadOnlyList<string>> _getActiveFileList;
     private readonly Func<string[], IReadOnlyDictionary<string, (int Width, int Height)>> _getKnownSortDimensions;
@@ -26,9 +26,9 @@ public sealed class ContinuousDisplayGeometryCoordinator
     private readonly Func<double> _getThumbnailBaseWidth;
     private readonly Func<double> _getGridAspectRatio;
     private readonly Func<ImageDisplayMode> _getDisplayMode;
-    private readonly Func<int> _getVisibleRangeStartIndex;
     private readonly Func<ContinuousDisplayGeometrySnapshot?> _getSnapshot;
     private readonly Action<ContinuousDisplayGeometrySnapshot?> _setSnapshot;
+    private readonly Func<ImageDisplayGeometryIndex?>? _getGeometryIndex;
     private readonly Action<ImageDisplayGeometryIndex?> _setGeometryIndex;
     private readonly Func<ContinuousImageItemSource?> _getItemSource;
     private readonly Action<ContinuousImageItemSource?> _setItemSource;
@@ -38,14 +38,18 @@ public sealed class ContinuousDisplayGeometryCoordinator
     private readonly Func<string, List<string>> _getTagsForFile;
     private readonly Action<ImageViewItem> _populateMediaIdentity;
     private readonly Func<string?, bool> _isFileSelected;
-    private readonly Func<Func<int, Task>?> _getRefreshRequested;
+    private readonly Action? _onBeforeInPlaceGeometryUpdate;
+    private readonly Action? _onAfterInPlaceGeometryUpdate;
 
     private readonly ContinuousDisplayGeometryBuilder _builder = new();
     private CancellationTokenSource? _geometryCts;
     private CancellationTokenSource? _dimensionRepairCts;
+    private Task? _dimensionRepairTask;
     private readonly ConcurrentDictionary<string, (int Width, int Height)> _resolvedDimensions =
         new(StringComparer.OrdinalIgnoreCase);
     private int _version;
+
+    internal Task? ActiveDimensionRepairTask => _dimensionRepairTask;
 
     public ContinuousDisplayGeometryCoordinator(
         IImageMetaRepository metaRepo,
@@ -71,11 +75,18 @@ public sealed class ContinuousDisplayGeometryCoordinator
         Func<string, List<string>> getTagsForFile,
         Action<ImageViewItem> populateMediaIdentity,
         Func<string?, bool> isFileSelected,
-        Func<Func<int, Task>?> getRefreshRequested)
+        Func<Func<int, Task>?> getRefreshRequested,
+        Func<ImageDisplayGeometryIndex?>? getGeometryIndex = null,
+        Action? onBeforeInPlaceGeometryUpdate = null,
+        Action? onAfterInPlaceGeometryUpdate = null,
+        int inlineImageProbeLimit = ContinuousMediaDimensionProber.DefaultInlineImageProbeLimit,
+        int inlineImageProbeBudgetMs = ContinuousMediaDimensionProber.DefaultInlineImageProbeBudgetMs,
+        int backgroundDimensionBatchSize = ContinuousMediaDimensionProber.DefaultBackgroundBatchSize)
     {
         _metaRepo = metaRepo;
         _thumbCache = thumbCache;
-        _videoService = videoService;
+        _dimensionProber = new ContinuousMediaDimensionProber(
+            thumbCache, videoService, inlineImageProbeLimit, inlineImageProbeBudgetMs, backgroundDimensionBatchSize);
         _dispatcher = dispatcher;
         _getActiveFileList = getActiveFileList;
         _getKnownSortDimensions = getKnownSortDimensions;
@@ -84,9 +95,10 @@ public sealed class ContinuousDisplayGeometryCoordinator
         _getThumbnailBaseWidth = getThumbnailBaseWidth;
         _getGridAspectRatio = getGridAspectRatio;
         _getDisplayMode = getDisplayMode;
-        _getVisibleRangeStartIndex = getVisibleRangeStartIndex;
+        _ = getVisibleRangeStartIndex;
         _getSnapshot = getSnapshot;
         _setSnapshot = setSnapshot;
+        _getGeometryIndex = getGeometryIndex;
         _setGeometryIndex = setGeometryIndex;
         _getItemSource = getItemSource;
         _setItemSource = setItemSource;
@@ -96,11 +108,16 @@ public sealed class ContinuousDisplayGeometryCoordinator
         _getTagsForFile = getTagsForFile;
         _populateMediaIdentity = populateMediaIdentity;
         _isFileSelected = isFileSelected;
-        _getRefreshRequested = getRefreshRequested;
+        _ = getRefreshRequested;
+        _onBeforeInPlaceGeometryUpdate = onBeforeInPlaceGeometryUpdate;
+        _onAfterInPlaceGeometryUpdate = onAfterInPlaceGeometryUpdate;
     }
 
-    public Task<bool> PrepareAsync(double containerWidth, CancellationToken cancellationToken = default)
-        => _dispatcher.InvokeAsync(() => PrepareCoreAsync(containerWidth, cancellationToken));
+    public Task<bool> PrepareAsync(
+        double containerWidth,
+        CancellationToken cancellationToken = default,
+        bool preserveExistingUntilReady = false)
+        => _dispatcher.InvokeAsync(() => PrepareCoreAsync(containerWidth, cancellationToken, preserveExistingUntilReady));
 
     /// <summary>
     /// Reflows an already published continuous result for a new viewport width.
@@ -144,6 +161,7 @@ public sealed class ContinuousDisplayGeometryCoordinator
         _geometryCts = null;
         _dimensionRepairCts?.Cancel();
         _dimensionRepairCts = null;
+        _dimensionRepairTask = null;
         _cancelViewportThumbnailLoad();
         _setIsBuilding(false);
 
@@ -160,6 +178,7 @@ public sealed class ContinuousDisplayGeometryCoordinator
         _geometryCts = null;
         _dimensionRepairCts?.Cancel();
         _dimensionRepairCts = null;
+        _dimensionRepairTask = null;
         _setIsBuilding(false);
     }
 
@@ -206,10 +225,16 @@ public sealed class ContinuousDisplayGeometryCoordinator
         return true;
     }
 
-    private async Task<bool> PrepareCoreAsync(double containerWidth, CancellationToken cancellationToken)
+    private async Task<bool> PrepareCoreAsync(
+        double containerWidth,
+        CancellationToken cancellationToken,
+        bool preserveExistingUntilReady)
     {
-        Invalidate();
         var activeFiles = _getActiveFileList();
+        if (!preserveExistingUntilReady || activeFiles.Count == 0)
+            Invalidate();
+        else
+            CancelWorkPreservingSource();
         if (activeFiles.Count == 0 || !double.IsFinite(containerWidth) || containerWidth <= 0)
             return false;
 
@@ -226,7 +251,10 @@ public sealed class ContinuousDisplayGeometryCoordinator
         _geometryCts = cts;
         _setIsBuilding(true);
         var cachedDimensionRepairs = new ConcurrentDictionary<string, (int Width, int Height)>(StringComparer.OrdinalIgnoreCase);
-        var unresolvedVideoPaths = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+        var unresolvedImagePaths = new ConcurrentQueue<string>();
+        var unresolvedVideoPaths = new ConcurrentQueue<string>();
+        var inlineProbeSession = new InlineImageProbeSession();
+        var needsAspectRatio = options.Mode != ImageDisplayLayoutMode.None;
 
         try
         {
@@ -234,7 +262,14 @@ public sealed class ContinuousDisplayGeometryCoordinator
             var snapshot = await _builder.BuildAsync(
                 sourcePaths,
                 options,
-                (paths, token) => LoadMissingDimensionsAsync(paths, cachedDimensionRepairs, unresolvedVideoPaths, token),
+                (paths, token) => LoadMissingDimensionsAsync(
+                    paths,
+                    needsAspectRatio,
+                    inlineProbeSession,
+                    cachedDimensionRepairs,
+                    unresolvedImagePaths,
+                    unresolvedVideoPaths,
+                    token),
                 cts.Token,
                 sortDimensions).ConfigureAwait(false);
 
@@ -255,6 +290,19 @@ public sealed class ContinuousDisplayGeometryCoordinator
                 }
 
                 var previousSource = _getItemSource();
+                Dictionary<string, (byte[] Bytes, string? Version)>? reusableThumbnails = null;
+                if (preserveExistingUntilReady && previousSource is not null)
+                {
+                    foreach (var cachedItem in previousSource.GetAllCachedItems())
+                    {
+                        if (cachedItem.ThumbnailData is { Length: > 0 } bytes && !cachedItem.IsRefreshingThumbnail)
+                        {
+                            reusableThumbnails ??= new(StringComparer.OrdinalIgnoreCase);
+                            reusableThumbnails.TryAdd(cachedItem.FilePath, (bytes, cachedItem.ThumbnailVersion));
+                        }
+                    }
+                }
+
                 _setSnapshot(snapshot);
                 _setGeometryIndex(snapshot.GeometryIndex);
                 _setItemSource(new ContinuousImageItemSource(
@@ -265,6 +313,15 @@ public sealed class ContinuousDisplayGeometryCoordinator
                     {
                         _populateMediaIdentity(item);
                         item.IsSelected = _isFileSelected(item.FilePath);
+                        if (reusableThumbnails is not null &&
+                            reusableThumbnails.TryGetValue(item.FilePath, out var cached))
+                        {
+                            item.ThumbnailData = cached.Bytes;
+                            item.ThumbnailVersion = cached.Version;
+                            item.IsLoaded = true;
+                            item.IsLoading = false;
+                            item.HasNoPreview = false;
+                        }
                     }));
                 previousSource?.ClearCache();
                 return true;
@@ -279,9 +336,15 @@ public sealed class ContinuousDisplayGeometryCoordinator
             if (cachedDimensionRepairs.Count > 0)
                 _ = PersistCachedDimensionsAsync(cachedDimensionRepairs);
 
-            if (unresolvedVideoPaths.Count > 0)
+            var imageRepairPaths = unresolvedImagePaths.IsEmpty
+                ? Array.Empty<string>()
+                : unresolvedImagePaths.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            var videoRepairPaths = unresolvedVideoPaths.IsEmpty
+                ? Array.Empty<string>()
+                : unresolvedVideoPaths.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+            if (imageRepairPaths.Length > 0 || videoRepairPaths.Length > 0)
             {
-                var repairPaths = unresolvedVideoPaths.Keys.ToArray();
                 await _dispatcher.InvokeAsync(() =>
                 {
                     if (!cts.IsCancellationRequested
@@ -289,7 +352,7 @@ public sealed class ContinuousDisplayGeometryCoordinator
                         && displayFilterVersion == _getDisplayFilterVersion()
                         && _getDisplayMode() == ImageDisplayMode.Continuous)
                     {
-                        StartVideoDimensionRepair(repairPaths, requestVersion, displayFilterVersion);
+                        StartMediaDimensionRepair(imageRepairPaths, videoRepairPaths, requestVersion, displayFilterVersion);
                     }
                 }).ConfigureAwait(false);
             }
@@ -322,8 +385,11 @@ public sealed class ContinuousDisplayGeometryCoordinator
 
     private async Task<Dictionary<string, (int Width, int Height)>> LoadMissingDimensionsAsync(
         IReadOnlyList<string> paths,
+        bool needsAspectRatio,
+        InlineImageProbeSession inlineProbeSession,
         ConcurrentDictionary<string, (int Width, int Height)> cachedDimensionRepairs,
-        ConcurrentDictionary<string, byte> unresolvedVideoPaths,
+        ConcurrentQueue<string> unresolvedImagePaths,
+        ConcurrentQueue<string> unresolvedVideoPaths,
         CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -355,16 +421,34 @@ public sealed class ContinuousDisplayGeometryCoordinator
                 foreach (var (path, size) in cachedDimensions.Where(pair => HasUsableDimensions(pair.Value)))
                 {
                     result[path] = size;
+                    _resolvedDimensions[path] = size;
                     cachedDimensionRepairs[path] = size;
                 }
 
-                foreach (var path in missingPaths)
+                if (needsAspectRatio)
                 {
-                    if (!FileTypeConstants.IsVideoFile(path))
-                        continue;
-                    if (result.TryGetValue(path, out var size) && HasUsableDimensions(size))
-                        continue;
-                    unresolvedVideoPaths.TryAdd(path, 0);
+                    var candidateImages = new List<string>();
+                    foreach (var path in missingPaths)
+                    {
+                        if (result.TryGetValue(path, out var size) && HasUsableDimensions(size))
+                            continue;
+                        if (FileTypeConstants.IsImageFile(path))
+                            candidateImages.Add(path);
+                        else if (FileTypeConstants.IsVideoFile(path) && !_dimensionProber.ShouldSkipFailedProbe(path))
+                            unresolvedVideoPaths.Enqueue(path);
+                    }
+
+                    if (candidateImages.Count > 0)
+                    {
+                        _dimensionProber.ProbeImagesInline(
+                            candidateImages,
+                            inlineProbeSession,
+                            result,
+                            cachedDimensionRepairs,
+                            _resolvedDimensions,
+                            unresolvedImagePaths,
+                            token);
+                    }
                 }
             }
 
@@ -387,86 +471,201 @@ public sealed class ContinuousDisplayGeometryCoordinator
         }
     }
 
-    private void StartVideoDimensionRepair(IReadOnlyCollection<string> paths, long requestVersion, long displayFilterVersion)
+    private void StartMediaDimensionRepair(
+        IReadOnlyList<string> imagePaths,
+        IReadOnlyList<string> videoPaths,
+        long requestVersion,
+        long displayFilterVersion)
     {
         _dimensionRepairCts?.Cancel();
         var cts = new CancellationTokenSource();
         _dimensionRepairCts = cts;
-        _ = RepairVideoDimensionsAsync(paths, requestVersion, displayFilterVersion, cts);
+        // Always offload onto the ThreadPool so synchronous image-header probes
+        // never run on the UI dispatcher thread before yielding.
+        _dimensionRepairTask = Task.Run(
+            () => RepairMediaDimensionsAsync(imagePaths, videoPaths, requestVersion, displayFilterVersion, cts),
+            CancellationToken.None);
     }
 
-    private async Task RepairVideoDimensionsAsync(
-        IReadOnlyCollection<string> paths,
+    private async Task RepairMediaDimensionsAsync(
+        IReadOnlyList<string> imagePaths,
+        IReadOnlyList<string> videoPaths,
         long requestVersion,
         long displayFilterVersion,
         CancellationTokenSource cts)
     {
-        if (_videoService == null)
-            return;
-
         try
         {
-            var videoService = _videoService;
-            var resolved = new ConcurrentDictionary<string, (int Width, int Height)>(StringComparer.OrdinalIgnoreCase);
-            await Parallel.ForEachAsync(
-                paths,
-                new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = cts.Token },
-                async (path, token) =>
-                {
-                    var size = await videoService.TryGetDisplayDimensionsAsync(path, token).ConfigureAwait(false);
-                    if (size is { Width: > 1, Height: > 1 })
-                        resolved[path] = size.Value;
-                }).ConfigureAwait(false);
-
-            if (resolved.Count == 0 || cts.IsCancellationRequested)
-                return;
-
-            foreach (var (path, size) in resolved)
-                _resolvedDimensions[path] = size;
-
-            await _metaRepo.UpdateDimensionsByPathsAsync(resolved).ConfigureAwait(false);
-            if (cts.IsCancellationRequested ||
-                requestVersion != _version ||
-                displayFilterVersion != _getDisplayFilterVersion() ||
-                _getDisplayMode() != ImageDisplayMode.Continuous)
+            var batchSize = _dimensionProber.BackgroundBatchSize;
+            for (var start = 0; start < imagePaths.Count; start += batchSize)
             {
-                return;
+                if (!IsRepairStillCurrent(cts, requestVersion, displayFilterVersion))
+                    return;
+
+                var chunk = SlicePaths(imagePaths, start, batchSize);
+                var resolved = await _dimensionProber
+                    .ProbeImagesBackgroundAsync(chunk, cts.Token)
+                    .ConfigureAwait(false);
+                if (resolved.Count > 0)
+                    await PublishRepairedDimensionsAsync(resolved, requestVersion, displayFilterVersion, cts).ConfigureAwait(false);
             }
 
-            await _dispatcher.InvokeAsync(async () =>
+            for (var start = 0; start < videoPaths.Count; start += batchSize)
             {
-                if (cts.IsCancellationRequested ||
-                    requestVersion != _version ||
-                    displayFilterVersion != _getDisplayFilterVersion() ||
-                    _getDisplayMode() != ImageDisplayMode.Continuous)
-                {
+                if (!IsRepairStillCurrent(cts, requestVersion, displayFilterVersion))
                     return;
-                }
 
-                if (_getRefreshRequested() is { } refresh)
-                    await refresh(Math.Max(0, _getVisibleRangeStartIndex())).ConfigureAwait(false);
-            }).ConfigureAwait(false);
+                var chunk = SlicePaths(videoPaths, start, batchSize);
+                var resolved = await _dimensionProber
+                    .ProbeVideosBackgroundAsync(chunk, cts.Token)
+                    .ConfigureAwait(false);
+                if (resolved.Count > 0)
+                    await PublishRepairedDimensionsAsync(resolved, requestVersion, displayFilterVersion, cts).ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
         }
         catch (Exception ex)
         {
-            AppLogger.Warn($"Continuous video dimension repair failed: {ex}");
+            AppLogger.Warn($"Continuous media dimension repair failed: {ex}");
         }
         finally
         {
             await _dispatcher.InvokeAsync(() =>
             {
                 if (ReferenceEquals(_dimensionRepairCts, cts))
+                {
                     _dimensionRepairCts = null;
+                    _dimensionRepairTask = null;
+                }
             }).ConfigureAwait(false);
             cts.Dispose();
         }
     }
 
+    private async Task PublishRepairedDimensionsAsync(
+        IReadOnlyDictionary<string, (int Width, int Height)> resolved,
+        long requestVersion,
+        long displayFilterVersion,
+        CancellationTokenSource cts)
+    {
+        if (resolved.Count == 0 || cts.IsCancellationRequested)
+            return;
+
+        foreach (var (path, size) in resolved)
+            _resolvedDimensions[path] = size;
+
+        await PersistCachedDimensionsAsync(resolved).ConfigureAwait(false);
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            if (!IsRepairStillCurrent(cts, requestVersion, displayFilterVersion))
+                return;
+
+            var current = await _dispatcher.InvokeAsync<(ContinuousDisplayGeometrySnapshot? Snapshot, ContinuousImageItemSource? Source, ImageDisplayGeometryOptions Options)>(() =>
+            {
+                if (!IsRepairStillCurrent(cts, requestVersion, displayFilterVersion))
+                    return (null, null, default);
+
+                var snap = _getSnapshot();
+                var src = _getItemSource();
+                if (snap is null || src is null || snap.Paths.Count != src.Count)
+                    return (null, null, default);
+
+                var activeOptions = _getGeometryIndex?.Invoke()?.Options ?? snap.GeometryIndex.Options;
+                return (snap, src, activeOptions);
+            }).ConfigureAwait(false);
+
+            if (current.Snapshot is null || current.Source is null)
+                return;
+
+            var buildResult = await Task.Run<(bool Changed, ImageDisplayItemSize[] Sizes, ImageDisplayGeometryIndex? Geometry, int HitCount)>(() =>
+            {
+                var updatedSizes = new ImageDisplayItemSize[current.Snapshot.Paths.Count];
+                var changed = false;
+                var hitCount = 0;
+                for (var i = 0; i < current.Snapshot.Paths.Count; i++)
+                {
+                    var size = current.Snapshot.Sizes[i];
+                    if (resolved.TryGetValue(current.Snapshot.Paths[i], out var next) &&
+                        HasUsableDimensions(next) &&
+                        (!HasUsableDimensions(size) ||
+                         Math.Abs(size.Width - next.Width) >= 1 ||
+                         Math.Abs(size.Height - next.Height) >= 1))
+                    {
+                        size = new ImageDisplayItemSize(next.Width, next.Height);
+                        changed = true;
+                    }
+
+                    updatedSizes[i] = size;
+                    if (HasUsableDimensions(size))
+                        hitCount++;
+                }
+
+                if (!changed)
+                    return (false, updatedSizes, null, hitCount);
+
+                var geometry = ImageDisplayGeometryIndex.Build(updatedSizes, current.Options);
+                return (true, updatedSizes, geometry, hitCount);
+            }, cts.Token).ConfigureAwait(false);
+
+            if (!buildResult.Changed || buildResult.Geometry is null)
+                return;
+
+            var retryNeeded = await _dispatcher.InvokeAsync(() =>
+            {
+                if (!IsRepairStillCurrent(cts, requestVersion, displayFilterVersion) ||
+                    !ReferenceEquals(current.Snapshot, _getSnapshot()) ||
+                    !ReferenceEquals(current.Source, _getItemSource()))
+                {
+                    return false;
+                }
+
+                var latestOptions = _getGeometryIndex?.Invoke()?.Options ?? current.Snapshot.GeometryIndex.Options;
+                if (latestOptions != current.Options)
+                    return true;
+
+                _onBeforeInPlaceGeometryUpdate?.Invoke();
+                current.Source.UpdateSizes(resolved);
+                var nextSnapshot = new ContinuousDisplayGeometrySnapshot(
+                    current.Snapshot.Paths.ToArray(),
+                    buildResult.Sizes,
+                    buildResult.Geometry,
+                    buildResult.HitCount);
+                _setSnapshot(nextSnapshot);
+                _setGeometryIndex(buildResult.Geometry);
+                _onAfterInPlaceGeometryUpdate?.Invoke();
+                return false;
+            }).ConfigureAwait(false);
+
+            if (!retryNeeded)
+                return;
+        }
+    }
+
+    private bool IsRepairStillCurrent(CancellationTokenSource cts, long requestVersion, long displayFilterVersion) =>
+        !cts.IsCancellationRequested &&
+        requestVersion == _version &&
+        displayFilterVersion == _getDisplayFilterVersion() &&
+        _getDisplayMode() == ImageDisplayMode.Continuous;
+
+    private static IReadOnlyList<string> SlicePaths(IReadOnlyList<string> paths, int start, int count)
+    {
+        var take = Math.Min(count, paths.Count - start);
+        if (start == 0 && take == paths.Count)
+            return paths;
+        var slice = new string[take];
+        for (var i = 0; i < take; i++)
+            slice[i] = paths[start + i];
+        return slice;
+    }
+
     private static bool HasUsableDimensions((int Width, int Height) size) =>
         size.Width > 1 && size.Height > 1;
+
+    private static bool HasUsableDimensions(ImageDisplayItemSize size) =>
+        double.IsFinite(size.Width) && double.IsFinite(size.Height) && size.Width > 1 && size.Height > 1;
 
     private static ImageDisplayLayoutMode ToImageDisplayLayoutMode(string? waterfallMode) =>
         waterfallMode switch

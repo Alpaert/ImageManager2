@@ -192,7 +192,7 @@ public partial class MainWindowViewModel
             }
 
             CaptureSelectionForNextPageRefresh();
-            await RebuildDisplayFilterAsync(CurrentPage);
+            await RebuildDisplayFilterAsync(CurrentPage, preserveScrollAnchor: true);
             if (folderWorkToken.IsCancellationRequested) return;
 
             // PublishAllFiles schedules the automatic sync through the idle coordinator.
@@ -330,10 +330,14 @@ public partial class MainWindowViewModel
                                 else
                                 {
                                     var fi = new FileInfo(file);
+                                    var (dupW, dupH) = match.Width > 1 && match.Height > 1
+                                        ? (match.Width, match.Height)
+                                        : FileTypeConstants.IsImageFile(file) ? _thumbCache.GetDimensionsOrUnknown(file) : (0, 0);
                                     var newMeta = new ImageMeta
                                     {
                                         Id = capturedSource?.Id ?? 0, SourceRevision = capturedSource?.SourceRevision ?? 0,
                                         FilePath = file, FileHash = md5, FolderId = folderId,
+                                        Width = dupW, Height = dupH,
                                         FileSize = fi.Length, LastWriteTicks = fi.LastWriteTimeUtc.Ticks
                                     };
                                     var newId = await _metaRepo.UpsertAsync(newMeta);
@@ -348,6 +352,9 @@ public partial class MainWindowViewModel
                             }
                         }
                         var newFileInfo = new FileInfo(file);
+                        var (dimW, dimH) = FileTypeConstants.IsImageFile(file)
+                            ? _thumbCache.GetDimensionsOrUnknown(file)
+                            : (0, 0);
                         ct.ThrowIfCancellationRequested();
                         await _metaRepo.UpsertAsync(new ImageMeta
                         {
@@ -356,6 +363,8 @@ public partial class MainWindowViewModel
                             FilePath = file,
                             FileHash = md5,
                             FolderId = folderId,
+                            Width = dimW,
+                            Height = dimH,
                             FileSize = newFileInfo.Length,
                             LastWriteTicks = newFileInfo.LastWriteTimeUtc.Ticks,
                             HashStatus = 0
@@ -392,7 +401,7 @@ public partial class MainWindowViewModel
                     await _dispatcher.InvokeAsync(async () =>
                     {
                         if (ct.IsCancellationRequested || isCurrent?.Invoke() == false) return;
-                        await RebuildFileListAsync();
+                        await RebuildFileListAsync(preserveScrollAnchor: true);
                     });
                 }
                 return true;

@@ -48,17 +48,23 @@ public sealed class VectorIndexService : IVectorIndexService
 
     public bool IsRunning => Volatile.Read(ref _running) != 0;
 
-    public async Task<IReadOnlyList<VectorIndexStatus>> GetStatusesAsync(VectorIndexScope scope)
+    internal Func<CancellationToken, Task>? SscdValidatorOverride { get; set; }
+    internal Func<SkiaSharp.SKBitmap, CancellationToken, Task<float[]>>? SscdEncoderOverride { get; set; }
+
+    public Task<IReadOnlyList<VectorIndexStatus>> GetStatusesAsync(VectorIndexScope scope)
+        => Task.Run(() => GetStatusesCoreAsync(scope));
+
+    private async Task<IReadOnlyList<VectorIndexStatus>> GetStatusesCoreAsync(VectorIndexScope scope)
     {
-        var candidates = await GetImageCandidatesAsync(scope);
+        var candidates = await GetImageCandidatesAsync(scope).ConfigureAwait(false);
         var candidateIds = candidates.Select(item => item.ImageMetaId).ToHashSet();
         var statuses = new List<VectorIndexStatus>(4);
         foreach (var kind in new[] { VectorIndexKind.Semantic, VectorIndexKind.Atmosphere, VectorIndexKind.Color, VectorIndexKind.Sscd })
         {
             var (modelKey, modelVersion) = ResolveModel(kind);
             var validIds = kind == VectorIndexKind.Sscd && _sscdWriter is not null
-                ? await _sscdWriter.GetValidIdsAsync()
-                : await _repository.GetValidSearchEmbeddingIdsAsync(modelKey, modelVersion);
+                ? await _sscdWriter.GetValidIdsAsync().ConfigureAwait(false)
+                : await _repository.GetValidSearchEmbeddingIdsAsync(modelKey, modelVersion).ConfigureAwait(false);
             var indexed = kind == VectorIndexKind.Sscd
                 ? candidates.Count(item => validIds.Contains(item.ImageMetaId) &&
                     RegionSearchService.MatchesFileState(item.FilePath, item.FileSize, item.LastWriteTicks))
@@ -70,7 +76,7 @@ public sealed class VectorIndexService : IVectorIndexService
 
     public async Task<VectorIndexStatus> GetStatusAsync(VectorIndexKind kind, VectorIndexScope scope)
     {
-        var statuses = await GetStatusesAsync(scope);
+        var statuses = await GetStatusesAsync(scope).ConfigureAwait(false);
         return statuses.First(status => status.Kind == kind);
     }
 
@@ -84,51 +90,77 @@ public sealed class VectorIndexService : IVectorIndexService
         if (Interlocked.CompareExchange(ref _running, 1, 0) != 0)
             throw new InvalidOperationException("已有向量索引任务正在运行");
 
+        CancellationToken token;
         lock (_stateLock)
         {
             _runCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
             _paused = false;
+            token = _runCancellation.Token;
         }
 
-        var token = _runCancellation.Token;
+        try
+        {
+            await Task.Run(() => BuildCoreAsync(kind, rebuild, scope, progress, token), CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_stateLock)
+            {
+                _runCancellation?.Dispose();
+                _runCancellation = null;
+                _paused = false;
+            }
+            Interlocked.Exchange(ref _running, 0);
+        }
+    }
+
+    private async Task BuildCoreAsync(
+        VectorIndexKind kind,
+        bool rebuild,
+        VectorIndexScope scope,
+        IProgress<VectorIndexProgress>? progress,
+        CancellationToken token)
+    {
         var (modelKey, modelVersion) = ResolveModel(kind);
         try
         {
+            token.ThrowIfCancellationRequested();
             if (kind == VectorIndexKind.Sscd)
             {
-                await BuildSscdAsync(rebuild, scope, progress, token);
+                await BuildSscdAsync(rebuild, scope, progress, token).ConfigureAwait(false);
                 return;
             }
 
             if (kind == VectorIndexKind.Semantic)
                 _semanticEmbedding.ValidateModelFiles();
-            var candidates = await GetImageCandidatesAsync(scope);
+            var candidates = await GetImageCandidatesAsync(scope, token).ConfigureAwait(false);
             if (rebuild)
             {
                 var candidateIds = candidates.Select(item => item.ImageMetaId).ToArray();
                 if (scope.IsAll)
                 {
-                    await _repository.DeleteModelAsync(modelKey, modelVersion);
+                    await _repository.DeleteModelAsync(modelKey, modelVersion).ConfigureAwait(false);
                     if (kind == VectorIndexKind.Semantic && _sidecarStore is not null)
-                        await _sidecarStore.DeleteModelAsync(modelKey, modelVersion, token);
+                        await _sidecarStore.DeleteModelAsync(modelKey, modelVersion, token).ConfigureAwait(false);
                     else if ((kind is VectorIndexKind.Color or VectorIndexKind.Atmosphere) && _lightweightSidecarStore is not null)
-                        await _lightweightSidecarStore.DeleteSignatureModelAsync(modelKey, modelVersion, token);
+                        await _lightweightSidecarStore.DeleteSignatureModelAsync(modelKey, modelVersion, token).ConfigureAwait(false);
                 }
                 else
-                    await _repository.DeleteModelForImagesAsync(modelKey, modelVersion, candidateIds);
+                    await _repository.DeleteModelForImagesAsync(modelKey, modelVersion, candidateIds).ConfigureAwait(false);
 
                 if (kind == VectorIndexKind.Semantic)
-                    await DeleteLegacySemanticVectorsAsync(scope, candidateIds);
+                    await DeleteLegacySemanticVectorsAsync(scope, candidateIds).ConfigureAwait(false);
             }
             var validIds = rebuild
                 ? []
-                : await _repository.GetValidSearchEmbeddingIdsAsync(modelKey, modelVersion);
+                : await _repository.GetValidSearchEmbeddingIdsAsync(modelKey, modelVersion).ConfigureAwait(false);
             var pending = candidates.Where(item => !validIds.Contains(item.ImageMetaId)).ToList();
             var skipped = candidates.Count - pending.Count;
 
             if (kind == VectorIndexKind.Semantic)
             {
-                await BuildSemanticBatchAsync(candidates.Count, pending, skipped, modelKey, modelVersion, progress, token);
+                await BuildSemanticBatchAsync(candidates.Count, pending, skipped, modelKey, modelVersion, progress, token).ConfigureAwait(false);
                 return;
             }
 
@@ -141,10 +173,10 @@ public sealed class VectorIndexService : IVectorIndexService
             foreach (var candidate in pending)
             {
                 token.ThrowIfCancellationRequested();
-                await WaitWhilePausedAsync(token);
+                await WaitWhilePausedAsync(token).ConfigureAwait(false);
                 try
                 {
-                    var vector = await GenerateAsync(kind, candidate.FilePath, token);
+                    var vector = await GenerateAsync(kind, candidate.FilePath, token).ConfigureAwait(false);
                     if (vector.Length == 0)
                     {
                         failed++;
@@ -172,48 +204,35 @@ public sealed class VectorIndexService : IVectorIndexService
 
                 processed++;
                 if (batch.Count >= 64)
-                    await FlushAsync(batch, modelKey, modelVersion);
+                    await FlushAsync(batch, modelKey, modelVersion).ConfigureAwait(false);
                 Report(progress, kind, candidates.Count, processed, generated, skipped, failed, candidate.FilePath, null);
             }
 
-            await FlushAsync(batch, modelKey, modelVersion);
+            await FlushAsync(batch, modelKey, modelVersion).ConfigureAwait(false);
             Report(progress, kind, candidates.Count, processed, generated, skipped, failed, null, null);
         }
         finally
         {
             try
             {
+                if (kind != VectorIndexKind.Sscd)
+                    _similarImageService.InvalidateVectorSnapshots();
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"Failed to invalidate vector snapshots after build: {ex.Message}");
+            }
+
+            if (kind == VectorIndexKind.Semantic)
+            {
                 try
                 {
-                    if (kind != VectorIndexKind.Sscd)
-                        _similarImageService.InvalidateVectorSnapshots();
+                    _semanticEmbedding.ReleaseModel();
                 }
                 catch (Exception ex)
                 {
-                    AppLogger.Warn($"Failed to invalidate vector snapshots after build: {ex.Message}");
+                    AppLogger.Warn($"Failed to release Qwen3-VL embedding worker: {ex.Message}");
                 }
-
-                if (kind == VectorIndexKind.Semantic)
-                {
-                    try
-                    {
-                        _semanticEmbedding.ReleaseModel();
-                    }
-                    catch (Exception ex)
-                    {
-                        AppLogger.Warn($"Failed to release Qwen3-VL embedding worker: {ex.Message}");
-                    }
-                }
-            }
-            finally
-            {
-                lock (_stateLock)
-                {
-                    _runCancellation?.Dispose();
-                    _runCancellation = null;
-                    _paused = false;
-                }
-                Interlocked.Exchange(ref _running, 0);
             }
         }
     }
@@ -221,16 +240,21 @@ public sealed class VectorIndexService : IVectorIndexService
     private async Task BuildSscdAsync(
         bool rebuild, VectorIndexScope scope, IProgress<VectorIndexProgress>? progress, CancellationToken ct)
     {
-        if (_sscd is null || _sscdWriter is null || !_sscd.IsAvailable)
+        var hasCustomSscd = SscdValidatorOverride is not null && SscdEncoderOverride is not null;
+        if (_sscdWriter is null || (!hasCustomSscd && (_sscd is null || !_sscd.IsAvailable)))
             throw new InvalidOperationException("SSCD 模型不可用，请先安装模型。");
 
-        await AutoTagRuntimeState.WaitForIdleAsync(ct);
-        await _sscd.ValidateModelAsync(ct);
+        await AutoTagRuntimeState.WaitForIdleAsync(ct).ConfigureAwait(false);
+        if (SscdValidatorOverride is not null)
+            await SscdValidatorOverride(ct).ConfigureAwait(false);
+        else
+            await _sscd!.ValidateModelAsync(ct).ConfigureAwait(false);
 
         const VectorIndexKind kind = VectorIndexKind.Sscd;
         const int batchSize = 8;
-        var candidates = await GetImageCandidatesAsync(scope);
-        var validIds = rebuild ? [] : await _sscdWriter.GetValidIdsAsync(ct);
+        const int skipReportStride = 64;
+        var candidates = await GetImageCandidatesAsync(scope, ct).ConfigureAwait(false);
+        var validIds = rebuild ? [] : await _sscdWriter.GetValidIdsAsync(ct).ConfigureAwait(false);
         var batch = new List<SscdIndexWrite>(batchSize);
         var processed = 0;
         var written = 0;
@@ -241,9 +265,10 @@ public sealed class VectorIndexService : IVectorIndexService
         foreach (var candidate in candidates)
         {
             ct.ThrowIfCancellationRequested();
-            await WaitWhilePausedAsync(ct);
-            await AutoTagRuntimeState.WaitForIdleAsync(ct);
+            await WaitWhilePausedAsync(ct).ConfigureAwait(false);
+            await AutoTagRuntimeState.WaitForIdleAsync(ct).ConfigureAwait(false);
             string? error = null;
+            var wasSkipped = false;
             try
             {
                 if (!RegionSearchService.MatchesFileState(candidate.FilePath, candidate.FileSize, candidate.LastWriteTicks))
@@ -252,10 +277,11 @@ public sealed class VectorIndexService : IVectorIndexService
                 if (validIds.Contains(candidate.ImageMetaId))
                 {
                     skipped++;
+                    wasSkipped = true;
                 }
                 else
                 {
-                    var state = await _sscdWriter.GetSourceAsync(candidate.ImageMetaId, ct);
+                    var state = await _sscdWriter.GetSourceAsync(candidate.ImageMetaId, ct).ConfigureAwait(false);
                     if (state is not { } current || current.FileSize != candidate.FileSize ||
                         current.LastWriteTicks != candidate.LastWriteTicks ||
                         !string.Equals(current.FilePath, candidate.FilePath, StringComparison.OrdinalIgnoreCase))
@@ -267,7 +293,9 @@ public sealed class VectorIndexService : IVectorIndexService
                         throw new IOException("源图片在编码前发生变化。");
                     using var bitmap = InferenceImageLoader.DecodeForInference(candidate.FilePath)
                         ?? throw new InvalidDataException("无法解码图片。");
-                    var vector = await _sscd.EncodeAsync(bitmap, ct);
+                    var vector = SscdEncoderOverride is not null
+                        ? await SscdEncoderOverride(bitmap, ct).ConfigureAwait(false)
+                        : await _sscd!.EncodeAsync(bitmap, ct).ConfigureAwait(false);
                     if (!RegionSearchService.IsUsableVector(vector, SscdEmbeddingService.Dimension))
                         throw new InvalidDataException("无法提取有效的 SSCD 向量。");
                     if (!RegionSearchService.MatchesFileState(candidate.FilePath, candidate.FileSize, candidate.LastWriteTicks))
@@ -285,19 +313,26 @@ public sealed class VectorIndexService : IVectorIndexService
                 AppLogger.Warn($"SSCD index failed file={candidate.FilePath}: {error}");
             }
 
+            if (wasSkipped)
+            {
+                if (skipped % skipReportStride == 0)
+                    Report(progress, kind, candidates.Count, processed, written, skipped, failed, candidate.FilePath, null);
+                continue;
+            }
+
             processed++;
             if (batch.Count >= batchSize)
-                await FlushSscdAsync();
+                await FlushSscdAsync().ConfigureAwait(false);
             Report(progress, kind, candidates.Count, processed, written, skipped, failed, candidate.FilePath, error);
         }
-        await FlushSscdAsync();
+        await FlushSscdAsync().ConfigureAwait(false);
         Report(progress, kind, candidates.Count, processed, written, skipped, failed, null, null);
 
         async Task FlushSscdAsync()
         {
             if (batch.Count == 0)
                 return;
-            var committed = await _sscdWriter.WriteAsync(batch, rebuild, ct);
+            var committed = await _sscdWriter.WriteAsync(batch, rebuild, ct).ConfigureAwait(false);
             written += committed;
             failed += batch.Count - committed;
             batch.Clear();
@@ -312,23 +347,48 @@ public sealed class VectorIndexService : IVectorIndexService
         if (Interlocked.CompareExchange(ref _running, 1, 0) != 0)
             throw new InvalidOperationException("已有向量索引或图片指纹任务正在运行");
 
+        CancellationToken token;
         lock (_stateLock)
         {
             _runCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
             _paused = false;
+            token = _runCancellation.Token;
         }
-        var token = _runCancellation.Token;
+
+        try
+        {
+            await Task.Run(() => RepairHashesCoreAsync(scope, progress, token), CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_stateLock)
+            {
+                _runCancellation?.Dispose();
+                _runCancellation = null;
+                _paused = false;
+            }
+            Interlocked.Exchange(ref _running, 0);
+        }
+    }
+
+    private async Task RepairHashesCoreAsync(
+        VectorIndexScope scope,
+        IProgress<HashRepairProgress>? progress,
+        CancellationToken token)
+    {
         var batch = new List<ImageMeta>(64);
         try
         {
-            var files = await EnumerateImageFilesAsync(scope, token);
+            token.ThrowIfCancellationRequested();
+            var files = await EnumerateImageFilesAsync(scope, token).ConfigureAwait(false);
             if (files.Count == 0)
             {
                 progress?.Report(new HashRepairProgress(0, 0, 0, 0, 0, null, null));
                 return;
             }
 
-            var metadata = await _metaRepository.GetHashMetadataByPathsAsync(files);
+            var metadata = await _metaRepository.GetHashMetadataByPathsAsync(files).ConfigureAwait(false);
             var metadataMap = metadata.ToDictionary(item => item.FilePath, StringComparer.OrdinalIgnoreCase);
             var pending = new List<string>();
             foreach (var path in files)
@@ -346,12 +406,14 @@ public sealed class VectorIndexService : IVectorIndexService
             foreach (var path in pending)
             {
                 token.ThrowIfCancellationRequested();
-                await WaitWhilePausedAsync(token);
+                await WaitWhilePausedAsync(token).ConfigureAwait(false);
                 try
                 {
                     var info = new FileInfo(path);
-                    using var stream = File.OpenRead(path);
-                    var fileHash = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(stream)).ToLowerInvariant();
+                    await using var stream = new FileStream(
+                        path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.SequentialScan);
+                    var hashBytes = await System.Security.Cryptography.MD5.HashDataAsync(stream, token).ConfigureAwait(false);
+                    var fileHash = Convert.ToHexString(hashBytes).ToLowerInvariant();
                     var perceptualHash = HashService.ComputeCombinedPerceptualHashFromFile(path);
                     var dimensions = ThumbnailGenerator.GetDimensions(path);
                     metadataMap.TryGetValue(path, out var existing);
@@ -372,7 +434,7 @@ public sealed class VectorIndexService : IVectorIndexService
                     if (string.IsNullOrEmpty(perceptualHash)) failed++; else generated++;
                     if (batch.Count >= 64)
                     {
-                        await _metaRepository.BulkUpsertAsync(batch);
+                        await _metaRepository.BulkUpsertAsync(batch).ConfigureAwait(false);
                         batch.Clear();
                     }
                 }
@@ -380,31 +442,22 @@ public sealed class VectorIndexService : IVectorIndexService
                 catch (Exception ex)
                 {
                     failed++;
+                    AppLogger.Warn($"Hash repair failed file={path}: {ex.Message}");
                     progress?.Report(new HashRepairProgress(files.Count, processed, generated, skipped, failed, path, ex.Message));
                 }
                 processed++;
                 progress?.Report(new HashRepairProgress(files.Count, processed, generated, skipped, failed, path, null));
             }
             if (batch.Count > 0)
-                await _metaRepository.BulkUpsertAsync(batch);
+                await _metaRepository.BulkUpsertAsync(batch).ConfigureAwait(false);
             batch.Clear();
             progress?.Report(new HashRepairProgress(files.Count, processed, generated, skipped, failed, null, null));
         }
         catch (OperationCanceledException)
         {
             if (batch.Count > 0)
-                await _metaRepository.BulkUpsertAsync(batch);
+                await _metaRepository.BulkUpsertAsync(batch).ConfigureAwait(false);
             throw;
-        }
-        finally
-        {
-            lock (_stateLock)
-            {
-                _runCancellation?.Dispose();
-                _runCancellation = null;
-                _paused = false;
-            }
-            Interlocked.Exchange(ref _running, 0);
         }
     }
 
@@ -422,12 +475,16 @@ public sealed class VectorIndexService : IVectorIndexService
             _runCancellation?.Cancel();
     }
 
-    private async Task<List<SearchIndexCandidate>> GetImageCandidatesAsync(VectorIndexScope scope)
+    private async Task<List<SearchIndexCandidate>> GetImageCandidatesAsync(VectorIndexScope scope, CancellationToken ct = default)
     {
-        var candidates = await _repository.GetSearchIndexCandidatesAsync(scope);
-        var images = candidates
-            .Where(item => FileTypeConstants.IsImageFile(item.FilePath) && File.Exists(item.FilePath))
-            .ToList();
+        var candidates = await _repository.GetSearchIndexCandidatesAsync(scope).ConfigureAwait(false);
+        var images = new List<SearchIndexCandidate>(candidates.Count);
+        foreach (var item in candidates)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (FileTypeConstants.IsImageFile(item.FilePath) && File.Exists(item.FilePath))
+                images.Add(item);
+        }
         if (scope.IsAll || scope.IncludeSubfolders)
             return images;
 
@@ -447,12 +504,20 @@ public sealed class VectorIndexService : IVectorIndexService
     {
         if (scope.IsAll)
         {
-            var indexed = await _repository.GetSearchIndexCandidatesAsync(scope);
-            return indexed.Select(item => item.FilePath)
-                .Where(File.Exists)
-                .Where(FileTypeConstants.IsImageFile)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
+            var indexed = await _repository.GetSearchIndexCandidatesAsync(scope).ConfigureAwait(false);
+            var results = new List<string>(indexed.Count);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in indexed)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (FileTypeConstants.IsImageFile(item.FilePath) &&
+                    seen.Add(item.FilePath) &&
+                    File.Exists(item.FilePath))
+                {
+                    results.Add(item.FilePath);
+                }
+            }
+            return results;
         }
 
         var roots = new[] { Path.GetFullPath(scope.FolderPath!) };

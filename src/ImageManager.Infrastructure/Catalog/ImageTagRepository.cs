@@ -463,17 +463,31 @@ public sealed class ImageTagRepository : IImageTagRepository
             .ToList();
         if (distinctPaths.Count == 0) return;
 
+        using var writer = await MetadataWriteCoordinator.EnterAsync(_dbFactory);
         using var conn = _dbFactory.CreateConnection();
-        using var txn = conn.BeginTransaction();
+        using var txn = conn.BeginTransaction(deferred: false);
+        var now = DateTime.UtcNow;
 
         foreach (var chunk in distinctPaths.Chunk(500))
         {
+            var ids = (await conn.QueryAsync<long>(
+                "SELECT Id FROM ImageMeta WHERE FilePath COLLATE NOCASE IN @Paths",
+                new { Paths = chunk }, txn)).AsList();
+            if (ids.Count == 0)
+                continue;
+
             await conn.ExecuteAsync(
-                "DELETE FROM ImageTag WHERE ImageMetaId IN (SELECT Id FROM ImageMeta WHERE FilePath COLLATE NOCASE IN @Paths)",
-                new { Paths = chunk }, txn);
+                "DELETE FROM ImageTag WHERE ImageMetaId IN @Ids",
+                new { Ids = ids }, txn);
             await conn.ExecuteAsync(
-                "UPDATE ImageMeta SET AutoTagStatus = 0 WHERE FilePath COLLATE NOCASE IN @Paths",
-                new { Paths = chunk }, txn);
+                "DELETE FROM SuppressedCharacterTag WHERE ImageMetaId IN @Ids",
+                new { Ids = ids }, txn);
+            await conn.ExecuteAsync(
+                "DELETE FROM SuppressedArtistTag WHERE ImageMetaId IN @Ids",
+                new { Ids = ids }, txn);
+            await conn.ExecuteAsync(
+                "UPDATE ImageMeta SET AutoTagStatus = 0, SystemRating = -1, UpdatedAt = @Now WHERE Id IN @Ids",
+                new { Ids = ids, Now = now }, txn);
         }
 
         txn.Commit();
