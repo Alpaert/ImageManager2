@@ -1,5 +1,6 @@
 <Styles xmlns="https://github.com/avaloniaui"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:conv="using:ImageManager.App.Converters">
     <Styles.Resources>
         <ResourceDictionary>
             <ResourceDictionary.ThemeDictionaries>
@@ -72,7 +73,8 @@
                     <Setter Property="Width" Value="12"/>
                     <Setter Property="Template">
                         <ControlTemplate>
-                            <Grid x:Name="PART_Root" Background="Transparent" Margin="1,4,1,4">
+                            <Grid x:Name="PART_Root" Background="Transparent" Margin="1,4,1,4"
+                                  IsVisible="{TemplateBinding Maximum, Converter={x:Static conv:PositiveScrollMaximumConverter.Instance}}">
                                 <Border x:Name="PART_TrackBackdrop"
                                         Background="{DynamicResource ScrollBarTrackHoverBrush}"
                                         BorderBrush="{DynamicResource ScrollBarTrackHoverBorderBrush}"
@@ -116,7 +118,8 @@
                     <Setter Property="Height" Value="12"/>
                     <Setter Property="Template">
                         <ControlTemplate>
-                            <Grid x:Name="PART_Root" Background="Transparent" Margin="4,1,4,1">
+                            <Grid x:Name="PART_Root" Background="Transparent" Margin="4,1,4,1"
+                                  IsVisible="{TemplateBinding Maximum, Converter={x:Static conv:PositiveScrollMaximumConverter.Instance}}">
                                 <Border x:Name="PART_TrackBackdrop"
                                         Background="{DynamicResource ScrollBarTrackHoverBrush}"
                                         BorderBrush="{DynamicResource ScrollBarTrackHoverBorderBrush}"

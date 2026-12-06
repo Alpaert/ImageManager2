@@ -55,7 +55,7 @@ public class SettingsRepository : ISettingsRepository, IDisposable
             using var conn = _dbFactory.CreateConnection();
             using var txn = conn.BeginTransaction();
 
-            await conn.ExecuteAsync("DELETE FROM AppSetting", transaction: txn).ConfigureAwait(false);
+            await conn.ExecuteAsync("DELETE FROM AppSetting WHERE Key NOT LIKE 'Internal.%'", transaction: txn).ConfigureAwait(false);
 
             var props = AppSettingProperties;
             foreach (var prop in props)

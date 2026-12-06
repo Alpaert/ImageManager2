@@ -160,10 +160,11 @@ public sealed class FolderTreeCacheService : IFolderTreeCacheService, IDisposabl
             _debounceTimer.Change(Timeout.Infinite, Timeout.Infinite);
         }
 
+        var disposeTimeout = TimeSpan.FromMilliseconds(1500);
         using (var timerDisposed = new ManualResetEvent(false))
         {
-            if (_debounceTimer.Dispose(timerDisposed))
-                timerDisposed.WaitOne();
+            if (_debounceTimer.Dispose(timerDisposed) && !timerDisposed.WaitOne(disposeTimeout))
+                AppLogger.Warn("Timed out waiting for folder tree cache debounce timer disposal.");
         }
 
         Task pendingBackground;
@@ -174,7 +175,8 @@ public sealed class FolderTreeCacheService : IFolderTreeCacheService, IDisposabl
 
         try
         {
-            pendingBackground.GetAwaiter().GetResult();
+            if (!pendingBackground.Wait(disposeTimeout))
+                AppLogger.Warn("Timed out waiting for background folder tree cache flush during dispose.");
         }
         catch (Exception ex)
         {
@@ -185,7 +187,12 @@ public sealed class FolderTreeCacheService : IFolderTreeCacheService, IDisposabl
         {
             try
             {
-                FlushCoreAsync(CancellationToken.None).GetAwaiter().GetResult();
+                using var flushCts = new CancellationTokenSource(disposeTimeout);
+                FlushCoreAsync(flushCts.Token).GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException)
+            {
+                AppLogger.Warn("Final folder tree cache flush timed out during dispose.");
             }
             catch (Exception ex)
             {

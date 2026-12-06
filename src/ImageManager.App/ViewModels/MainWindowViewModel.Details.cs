@@ -60,10 +60,25 @@ public partial class MainWindowViewModel
         QueueDetailsSelectionRefresh();
     }
 
+    private List<string>? _activeFileSetSource;
+    private int _activeFileSetCount;
+    private HashSet<string>? _activeFileSetCache;
+
+    private HashSet<string> GetActiveFileSet(List<string> files)
+    {
+        if (ReferenceEquals(_activeFileSetSource, files) && _activeFileSetCount == files.Count && _activeFileSetCache is not null)
+            return _activeFileSetCache;
+        var set = new HashSet<string>(files, StringComparer.OrdinalIgnoreCase);
+        _activeFileSetSource = files;
+        _activeFileSetCount = files.Count;
+        _activeFileSetCache = set;
+        return set;
+    }
+
     /// <summary>Only called after a complete result snapshot has been committed, never on a page change.</summary>
     internal void ReconcileSelectionWithPublishedResults()
     {
-        var valid = new HashSet<string>(ActiveFileList, StringComparer.OrdinalIgnoreCase);
+        var valid = GetActiveFileSet(ActiveFileList);
         var changed = _selectedFilePaths.RemoveWhere(path => !valid.Contains(path)) > 0;
         _pendingSelectionRestorePaths?.IntersectWith(valid);
         if (changed) ApplySelectionToRealizedItems();
@@ -73,7 +88,7 @@ public partial class MainWindowViewModel
     public IReadOnlyList<string> GetValidSelectedFilePaths()
     {
         if (IsDisplayFilterBusy) return Array.Empty<string>();
-        var valid = new HashSet<string>(ActiveFileList, StringComparer.OrdinalIgnoreCase);
+        var valid = GetActiveFileSet(ActiveFileList);
         return _selectedFilePaths.Where(valid.Contains).ToArray();
     }
 
@@ -102,8 +117,8 @@ public partial class MainWindowViewModel
     {
         if (IsDisplayFilterBusy) return;
         var files = ActiveFileList;
-        bool IsValid(string? path) => path is not null && IsFileSelected(path) &&
-            files.Contains(path, StringComparer.OrdinalIgnoreCase);
+        var activeSet = GetActiveFileSet(files);
+        bool IsValid(string? path) => path is not null && IsFileSelected(path) && activeSet.Contains(path);
 
         string? path;
         if (IsRegionSearchActive)
@@ -191,7 +206,7 @@ public partial class MainWindowViewModel
                 DetailsPane.Refresh();
                 return;
             }
-            if (!IsFileSelected(path) || !ActiveFileList.Contains(path, StringComparer.OrdinalIgnoreCase))
+            if (!IsFileSelected(path) || !GetActiveFileSet(ActiveFileList).Contains(path))
                 UpdateDetailsSelection();
             else
                 DetailsPane.Refresh(reloadThumbnail);

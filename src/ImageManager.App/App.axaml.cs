@@ -394,18 +394,20 @@ public partial class App : Application
                 AppLogger.Error($"Startup recovery for pending media moves failed: {ex.Message}");
             }
 
-            await ApplySavedThemeAsync();
+            var startupSettings = await ApplySavedThemeAsync();
 
             var vm = Services.GetRequiredService<MainWindowViewModel>();
             if (!string.IsNullOrEmpty(startupRecoveryNotice))
             {
                 vm.StatusText = startupRecoveryNotice;
             }
-            desktop.MainWindow = new MainWindow
+            var mainWindow = new MainWindow
             {
                 DataContext = vm,
                 ScreenCaptureCoordinator = Services.GetRequiredService<ScreenCaptureCoordinator>()
             };
+            ApplyStartupWindowSize(mainWindow, startupSettings);
+            desktop.MainWindow = mainWindow;
             desktop.MainWindow.Closed += (_, _) => desktop.Shutdown();
             // MainWindow closes after bounded background inference cleanup.
             // Repeating it here would put the native wait back on the UI thread.
@@ -533,7 +535,19 @@ public partial class App : Application
         return tcs.Task;
     }
 
-    private async Task ApplySavedThemeAsync()
+    internal static (double Width, double Height) ResolveStartupWindowSize(
+        double defaultWidth, double defaultHeight, AppSettings settings) =>
+        (double.IsFinite(settings.StartupWidth) && settings.StartupWidth > 0 ? settings.StartupWidth : defaultWidth,
+         double.IsFinite(settings.StartupHeight) && settings.StartupHeight > 0 ? settings.StartupHeight : defaultHeight);
+
+    private static void ApplyStartupWindowSize(Window window, AppSettings settings)
+    {
+        var (width, height) = ResolveStartupWindowSize(window.Width, window.Height, settings);
+        if (!width.Equals(window.Width)) window.Width = width;
+        if (!height.Equals(window.Height)) window.Height = height;
+    }
+
+    private async Task<AppSettings> ApplySavedThemeAsync()
     {
         var settings = await Services.GetRequiredService<ISettingsRepository>().LoadAsync();
         bool dark = !string.Equals(settings.ThemeVariant, "Light", StringComparison.OrdinalIgnoreCase);
@@ -550,10 +564,11 @@ public partial class App : Application
                 accentHex: cfg.AccentHex,
                 visibility: cfg.Visibility);
             ThemeSkinManager.ApplyBaseColors(dark, initialPalette);
-            return;
+            return settings;
         }
 
         ApplyColors(dark);
+        return settings;
     }
 
     public static void ApplyColors(bool dark)

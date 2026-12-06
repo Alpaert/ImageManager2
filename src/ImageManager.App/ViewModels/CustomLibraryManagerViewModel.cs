@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.IO;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using ImageManager.App.Converters;
 using ImageManager.Common.Helpers;
 using ImageManager.Core.Models;
 using ImageManager.Core.Services;
@@ -691,7 +692,13 @@ public sealed partial class CustomLibraryManagerViewModel : ViewModelBase, IDisp
             try
             {
                 ct.ThrowIfCancellationRequested();
-                var (data, _, _) = await thumbCache.GetOrCreateThumbnailAsync(item.FilePath, 200, ct);
+                var (data, _, _) = await Task.Run(async () =>
+                {
+                    var loaded = await thumbCache.GetOrCreateThumbnailAsync(item.FilePath, 200, ct).ConfigureAwait(false);
+                    if (!ct.IsCancellationRequested && loaded.Data is { Length: > 0 })
+                        ByteArrayToBitmapConverter.Predecode(loaded.Data);
+                    return loaded;
+                }, ct);
                 if (!ct.IsCancellationRequested && data is { Length: > 0 })
                     item.ThumbnailData = data;
             }

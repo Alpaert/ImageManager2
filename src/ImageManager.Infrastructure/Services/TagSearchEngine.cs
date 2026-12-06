@@ -115,13 +115,20 @@ public class TagSearchEngine : ITagSearchEngine, IDisposable
             return;
         }
 
-        var fileSet = new HashSet<string>(allFiles, StringComparer.OrdinalIgnoreCase);
+        var filesSnapshot = allFiles.ToArray();
 
         if (query.OnlyUntagged)
         {
-            var untagged = await Task.Run(() => _metaRepo.GetFilePathsWithNoTagsAsync(), cancellationToken);
-            var matches = untagged.Where(fileSet.Contains).ToList();
-            matches.Sort(StringComparer.OrdinalIgnoreCase);
+            var matches = await Task.Run(async () =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var fileSet = new HashSet<string>(filesSnapshot, StringComparer.OrdinalIgnoreCase);
+                var untagged = await _metaRepo.GetFilePathsWithNoTagsAsync().ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                var filtered = untagged.Where(fileSet.Contains).ToList();
+                filtered.Sort(StringComparer.OrdinalIgnoreCase);
+                return filtered;
+            }, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             SearchResultFiles = matches;
             _lastQuery = query;
@@ -133,46 +140,50 @@ public class TagSearchEngine : ITagSearchEngine, IDisposable
         var includeAny = query.IncludeAnyTags.ToList();
         var exclude = query.ExcludeTags.ToList();
 
-        List<string> taggedPaths;
-        if (includeAll.Count == 0 && includeAny.Count == 0 && exclude.Count > 0)
+        var taggedMatches = await Task.Run(async () =>
         {
-            // 纯排除模式：排除包含任一红胶囊标签的文件
-            taggedPaths = await Task.Run(
-                () => _metaRepo.GetFilePathsExcludingTagsAsync(exclude, requireAll: false),
-                cancellationToken);
-        }
-        else if (includeAll.Count > 0 && includeAny.Count > 0)
-        {
-            // 绿(全满足) AND 蓝(任满足) AND NOT 红(任满足)
-            taggedPaths = await Task.Run(
-                () => _metaRepo.GetFilePathsByTagAndEachAsync(
+            cancellationToken.ThrowIfCancellationRequested();
+            var fileSet = new HashSet<string>(filesSnapshot, StringComparer.OrdinalIgnoreCase);
+            List<string> taggedPaths;
+            if (includeAll.Count == 0 && includeAny.Count == 0 && exclude.Count > 0)
+            {
+                // 纯排除模式：排除包含任一红胶囊标签的文件
+                taggedPaths = await _metaRepo.GetFilePathsExcludingTagsAsync(exclude, requireAll: false).ConfigureAwait(false);
+            }
+            else if (includeAll.Count > 0 && includeAny.Count > 0)
+            {
+                // 绿(全满足) AND 蓝(任满足) AND NOT 红(任满足)
+                taggedPaths = await _metaRepo.GetFilePathsByTagAndEachAsync(
                     includeAll,
                     requireAllBase: true,
                     includeAny,
-                    exclude.Count > 0 ? exclude : null),
-                cancellationToken);
-        }
-        else if (includeAll.Count > 0)
-        {
-            // 仅绿(全满足) + 可选红(排除)
-            taggedPaths = exclude.Count > 0
-                ? await Task.Run(() => _metaRepo.GetFilePathsByTagsExcludingAsync(includeAll, requireAll: true, exclude), cancellationToken)
-                : includeAll.Count == 1
-                    ? await Task.Run(() => _metaRepo.GetFilePathsByTagAsync(includeAll[0]), cancellationToken)
-                    : await Task.Run(() => _metaRepo.GetFilePathsByTagsAsync(includeAll, requireAll: true), cancellationToken);
-        }
-        else
-        {
-            // 仅蓝(任满足) + 可选红(排除)
-            taggedPaths = exclude.Count > 0
-                ? await Task.Run(() => _metaRepo.GetFilePathsByTagsExcludingAsync(includeAny, requireAll: false, exclude), cancellationToken)
-                : includeAny.Count == 1
-                    ? await Task.Run(() => _metaRepo.GetFilePathsByTagAsync(includeAny[0]), cancellationToken)
-                    : await Task.Run(() => _metaRepo.GetFilePathsByTagsAsync(includeAny, requireAll: false), cancellationToken);
-        }
+                    exclude.Count > 0 ? exclude : null).ConfigureAwait(false);
+            }
+            else if (includeAll.Count > 0)
+            {
+                // 仅绿(全满足) + 可选红(排除)
+                taggedPaths = exclude.Count > 0
+                    ? await _metaRepo.GetFilePathsByTagsExcludingAsync(includeAll, requireAll: true, exclude).ConfigureAwait(false)
+                    : includeAll.Count == 1
+                        ? await _metaRepo.GetFilePathsByTagAsync(includeAll[0]).ConfigureAwait(false)
+                        : await _metaRepo.GetFilePathsByTagsAsync(includeAll, requireAll: true).ConfigureAwait(false);
+            }
+            else
+            {
+                // 仅蓝(任满足) + 可选红(排除)
+                taggedPaths = exclude.Count > 0
+                    ? await _metaRepo.GetFilePathsByTagsExcludingAsync(includeAny, requireAll: false, exclude).ConfigureAwait(false)
+                    : includeAny.Count == 1
+                        ? await _metaRepo.GetFilePathsByTagAsync(includeAny[0]).ConfigureAwait(false)
+                        : await _metaRepo.GetFilePathsByTagsAsync(includeAny, requireAll: false).ConfigureAwait(false);
+            }
 
-        var taggedMatches = taggedPaths.Where(fileSet.Contains).ToList();
-        taggedMatches.Sort(StringComparer.OrdinalIgnoreCase);
+            cancellationToken.ThrowIfCancellationRequested();
+            var filtered = taggedPaths.Where(fileSet.Contains).ToList();
+            filtered.Sort(StringComparer.OrdinalIgnoreCase);
+            return filtered;
+        }, cancellationToken);
+
         cancellationToken.ThrowIfCancellationRequested();
         SearchResultFiles = taggedMatches;
         _lastQuery = query;
@@ -200,10 +211,14 @@ public class TagSearchEngine : ITagSearchEngine, IDisposable
             return;
         }
 
-        var matched = await Task.Run(
-            () => _metaRepo.ExecuteScopedTagQueryAsync(query, scope, cancellationToken),
-            cancellationToken);
-        matched.Sort(StringComparer.OrdinalIgnoreCase);
+        var matched = await Task.Run(async () =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var results = await _metaRepo.ExecuteScopedTagQueryAsync(query, scope, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            results.Sort(StringComparer.OrdinalIgnoreCase);
+            return results;
+        }, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
 
         SearchResultFiles = matched;

@@ -23,9 +23,11 @@ public static class DatabaseInitializer
         if (version < CurrentSchemaVersion)
             RunMigrations(conn, transaction);
 
-        // Schema migrations are version-gated, but this data repair is deliberately
-        // rerun on every startup. The UPDATE only targets unknown ratings and is idempotent.
-        BackfillSystemRatingsFromLegacyTags(conn, transaction);
+        if (!IsLegacySystemRatingBackfilled(conn, transaction))
+        {
+            BackfillSystemRatingsFromLegacyTags(conn, transaction);
+            MarkLegacySystemRatingBackfilled(conn, transaction);
+        }
         CreateIndexes(conn, transaction);
         SetUserVersion(conn, transaction, CurrentSchemaVersion);
         transaction.Commit();
@@ -375,6 +377,26 @@ public static class DatabaseInitializer
                 ON ImageTag(Source, ImageMetaId, TagId)
                 WHERE Source = 'CharacterEmbedding';
             """;
+        cmd.ExecuteNonQuery();
+    }
+
+    internal const string LegacyRatingBackfillSettingKey = "Internal.LegacySystemRatingBackfilled";
+
+    private static bool IsLegacySystemRatingBackfilled(SqliteConnection conn, SqliteTransaction transaction)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = "SELECT Value FROM AppSetting WHERE Key = @Key LIMIT 1;";
+        cmd.Parameters.AddWithValue("@Key", LegacyRatingBackfillSettingKey);
+        return string.Equals(cmd.ExecuteScalar() as string, "1", StringComparison.Ordinal);
+    }
+
+    private static void MarkLegacySystemRatingBackfilled(SqliteConnection conn, SqliteTransaction transaction)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = "INSERT OR REPLACE INTO AppSetting (Key, Value) VALUES (@Key, '1');";
+        cmd.Parameters.AddWithValue("@Key", LegacyRatingBackfillSettingKey);
         cmd.ExecuteNonQuery();
     }
 

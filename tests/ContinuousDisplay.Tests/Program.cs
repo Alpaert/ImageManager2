@@ -31,6 +31,11 @@ private static void Main(string[] args)
 {
 AppBuilder.Configure<Application>().UsePlatformDetect().SetupWithoutStarting();
 Application.Current!.Styles.Add(new FluentTheme());
+if (args.Contains("--scrollbar-lane-only"))
+{
+    GalleryScrollbarNativeChecks.Run();
+    return;
+}
 if (args.Contains("--folder-navigation-shortcuts-only"))
 {
     FolderNavigationShortcutNativeChecks.Run();

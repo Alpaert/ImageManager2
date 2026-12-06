@@ -283,13 +283,23 @@ internal sealed class SettingsDialogCoordinator
                 accentHex: accentHex,
                 visibility: cfg.Visibility);
 
+            var predecoded = await Task.Run(
+                () => ThemeSkinManager.TryLoadAndDecodeBitmap(displayBytes, renderImagePath),
+                ct);
+            if (ct.IsCancellationRequested)
+            {
+                predecoded?.Dispose();
+                return;
+            }
+
             ThemeSkinManager.ApplyBakedSkin(
                 _owner,
                 isBaseDark,
                 palette,
                 imagePath: renderImagePath,
                 config: cfg,
-                preloadedBytes: displayBytes);
+                preloadedBytes: displayBytes,
+                predecodedBitmap: predecoded);
 
             if (needsSave)
                 await vm.SaveSettingsAsync();

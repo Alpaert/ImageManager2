@@ -149,6 +149,7 @@ public sealed class ContinuousDisplayGeometryCoordinator
                 return false;
             }
 
+            _setSnapshot(snapshot.WithUpdatedGeometry(geometry));
             _setGeometryIndex(geometry);
             return true;
         });
@@ -202,27 +203,54 @@ public sealed class ContinuousDisplayGeometryCoordinator
             return false;
 
         var requestVersion = _version;
-        var options = snapshot.GeometryIndex.Options;
-        var geometry = await Task.Run(
-            () => ImageDisplayGeometryIndex.Build(remainingSizes, options));
-
-        if (requestVersion != _version ||
-            !ReferenceEquals(snapshot, _getSnapshot()) ||
-            !ReferenceEquals(source, _getItemSource()) ||
-            !ReferenceEquals(activeFiles, _getActiveFileList()) ||
-            _getDisplayMode() != ImageDisplayMode.Continuous)
+        var currentSnapshot = _getSnapshot();
+        if (currentSnapshot is null || !currentSnapshot.HasSameData(snapshot))
             return false;
 
-        source.RemovePaths(deletedPaths);
-        if (source.Count != remainingPaths.Length)
-            return false;
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var options = ResolveCurrentGeometryOptions(currentSnapshot);
+            var geometry = await Task.Run(
+                () => ImageDisplayGeometryIndex.Build(remainingSizes, options));
 
-        _invalidateContinuousThumbnailRanges();
+            var latestSnapshot = _getSnapshot();
+            if (requestVersion != _version ||
+                latestSnapshot is null ||
+                !latestSnapshot.HasSameData(snapshot) ||
+                !ReferenceEquals(source, _getItemSource()) ||
+                !ReferenceEquals(activeFiles, _getActiveFileList()) ||
+                _getDisplayMode() != ImageDisplayMode.Continuous)
+                return false;
 
-        var dimensionHitCount = remainingSizes.Count(size => size.Width > 1 && size.Height > 1);
-        _setSnapshot(new ContinuousDisplayGeometrySnapshot(remainingPaths, remainingSizes, geometry, dimensionHitCount));
-        _setGeometryIndex(geometry);
-        return true;
+            if (ResolveCurrentGeometryOptions(latestSnapshot) != options)
+            {
+                currentSnapshot = latestSnapshot;
+                continue;
+            }
+
+            source.RemovePaths(deletedPaths);
+            if (source.Count != remainingPaths.Length)
+                return false;
+
+            _invalidateContinuousThumbnailRanges();
+
+            var dimensionHitCount = remainingSizes.Count(size => size.Width > 1 && size.Height > 1);
+            _setSnapshot(new ContinuousDisplayGeometrySnapshot(remainingPaths, remainingSizes, geometry, dimensionHitCount));
+            _setGeometryIndex(geometry);
+            return true;
+        }
+
+        return false;
+    }
+
+    private ImageDisplayGeometryOptions ResolveCurrentGeometryOptions(ContinuousDisplayGeometrySnapshot snapshot)
+    {
+        var baseOptions = _getGeometryIndex?.Invoke()?.Options ?? snapshot.GeometryIndex.Options;
+        return baseOptions with
+        {
+            ThumbnailBaseWidth = _getThumbnailBaseWidth(),
+            GridAspectRatio = _getGridAspectRatio()
+        };
     }
 
     private async Task<bool> PrepareCoreAsync(
@@ -558,7 +586,7 @@ public sealed class ContinuousDisplayGeometryCoordinator
 
         await PersistCachedDimensionsAsync(resolved).ConfigureAwait(false);
 
-        for (var attempt = 0; attempt < 2; attempt++)
+        for (var attempt = 0; attempt < 3; attempt++)
         {
             if (!IsRepairStillCurrent(cts, requestVersion, displayFilterVersion))
                 return;
@@ -615,21 +643,22 @@ public sealed class ContinuousDisplayGeometryCoordinator
 
             var retryNeeded = await _dispatcher.InvokeAsync(() =>
             {
+                var latestSnapshot = _getSnapshot();
                 if (!IsRepairStillCurrent(cts, requestVersion, displayFilterVersion) ||
-                    !ReferenceEquals(current.Snapshot, _getSnapshot()) ||
+                    latestSnapshot is null ||
+                    !latestSnapshot.HasSameData(current.Snapshot) ||
                     !ReferenceEquals(current.Source, _getItemSource()))
                 {
                     return false;
                 }
 
-                var latestOptions = _getGeometryIndex?.Invoke()?.Options ?? current.Snapshot.GeometryIndex.Options;
+                var latestOptions = _getGeometryIndex?.Invoke()?.Options ?? latestSnapshot.GeometryIndex.Options;
                 if (latestOptions != current.Options)
                     return true;
 
                 _onBeforeInPlaceGeometryUpdate?.Invoke();
                 current.Source.UpdateSizes(resolved);
-                var nextSnapshot = new ContinuousDisplayGeometrySnapshot(
-                    current.Snapshot.Paths.ToArray(),
+                var nextSnapshot = current.Snapshot.WithUpdatedGeometry(
                     buildResult.Sizes,
                     buildResult.Geometry,
                     buildResult.HitCount);

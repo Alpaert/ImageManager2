@@ -61,8 +61,10 @@ internal sealed class MediaContextActionCoordinator
 
     public MediaAvailability GetAvailability(string path) => _getVm().GetMediaAvailability(path);
 
-    public bool IsSourceAvailable(string path) =>
-        GetAvailability(path) is MediaAvailability.Available or MediaAvailability.Unknown;
+    public bool IsSourceAvailable(string path) => IsSourceAvailable(_getVm(), path);
+
+    private static bool IsSourceAvailable(MainWindowViewModel vm, string path) =>
+        vm.GetMediaAvailability(path) is MediaAvailability.Available or MediaAvailability.Unknown;
 
     public string? SourceUnavailableMessage(string path) => GetAvailability(path) switch
     {
@@ -112,11 +114,16 @@ internal sealed class MediaContextActionCoordinator
     public async Task OpenPreviewForFileAsync(string filePath)
     {
         var vm = _getVm();
+        var activeSnapshot = vm.ActiveFileList.ToArray();
+        var isVirtualLocation = vm.IsVirtualLocation;
         // The built-in preview only decodes images. Video and music remain in
         // the browser and open through their system-default handlers.
-        var fileList = vm.ActiveFileList.Where(p => FileTypeConstants.IsImageFile(p) && IsSourceAvailable(p)).ToList();
+        // Capture vm on the UI thread: calling _getVm() inside Task.Run reads Window.DataContext off-thread.
+        var (fileList, index) = await Task.Run(() => BuildPreviewFileList(
+            activeSnapshot,
+            filePath,
+            p => !isVirtualLocation || IsSourceAvailable(vm, p)));
         if (fileList.Count == 0) return;
-        int index = Math.Max(0, fileList.FindIndex(f => string.Equals(f, filePath, StringComparison.OrdinalIgnoreCase)));
 
         var win = PreviewWindow.Create(fileList, index);
         if (vm.AppSettings.PreviewWidth > 0) win.Width = vm.AppSettings.PreviewWidth;
@@ -155,6 +162,25 @@ internal sealed class MediaContextActionCoordinator
         await tcs.Task;
     }
 
+    internal static (List<string> FileList, int TargetIndex) BuildPreviewFileList(
+        IReadOnlyList<string> activeSnapshot,
+        string targetFilePath,
+        Func<string, bool> isSourceAvailable)
+    {
+        var images = new List<string>(activeSnapshot.Count);
+        int targetIndex = 0;
+        for (var i = 0; i < activeSnapshot.Count; i++)
+        {
+            var p = activeSnapshot[i];
+            if (!FileTypeConstants.IsImageFile(p) || !isSourceAvailable(p))
+                continue;
+            if (string.Equals(p, targetFilePath, StringComparison.OrdinalIgnoreCase))
+                targetIndex = images.Count;
+            images.Add(p);
+        }
+        return (images, targetIndex);
+    }
+
     public async Task OpenMediaFileAsync(string filePath)
     {
         if (!RequireMediaSources([filePath]) || !File.Exists(filePath)) return;
@@ -191,15 +217,20 @@ internal sealed class MediaContextActionCoordinator
     private async Task CopyFilesToClipboardAsync(IReadOnlyList<string> filePaths, bool useSingleFileApi)
     {
         var topLevel = TopLevel.GetTopLevel(_owner);
-        if (topLevel?.Clipboard is not { } clipboard) return;
+        if (topLevel?.Clipboard is not { } clipboard || topLevel.StorageProvider is not { } storageProvider) return;
         try
         {
-            var storageFiles = new List<IStorageFile>();
-            foreach (var filePath in filePaths)
+            var pathSnapshot = filePaths.ToArray();
+            var storageFiles = await Task.Run(async () =>
             {
-                var sf = await topLevel.StorageProvider.TryGetFileFromPathAsync(filePath);
-                if (sf != null) storageFiles.Add(sf);
-            }
+                var resolved = new List<IStorageFile>(pathSnapshot.Length);
+                foreach (var filePath in pathSnapshot)
+                {
+                    var sf = await storageProvider.TryGetFileFromPathAsync(filePath).ConfigureAwait(false);
+                    if (sf != null) resolved.Add(sf);
+                }
+                return resolved;
+            });
             if (storageFiles.Count == 0) return;
             if (useSingleFileApi) await clipboard.SetFileAsync(storageFiles[0]);
             else await clipboard.SetFilesAsync(storageFiles);

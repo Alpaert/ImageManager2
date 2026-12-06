@@ -13,11 +13,14 @@ namespace ImageManager.App.Services;
 /// </summary>
 public sealed class ContinuousImageItemSource : IList, INotifyCollectionChanged
 {
+    private const int BulkResetThreshold = 16;
+
     private readonly List<string> _paths;
     private readonly List<ImageDisplayItemSize> _sizes;
     private readonly Func<string, List<string>> _getTags;
     private readonly Action<ImageViewItem>? _initializeItem;
     private readonly Dictionary<int, ImageViewItem> _cachedItems = new();
+    private Dictionary<string, List<int>>? _pathIndexMap;
 
     public event NotifyCollectionChangedEventHandler? CollectionChanged;
 
@@ -119,30 +122,54 @@ public sealed class ContinuousImageItemSource : IList, INotifyCollectionChanged
         if (resolvedDimensions.Count == 0)
             return false;
 
+        var indexMap = EnsurePathIndexMap();
         var changed = false;
-        for (var i = 0; i < _paths.Count; i++)
+        foreach (var pair in resolvedDimensions)
         {
-            if (!resolvedDimensions.TryGetValue(_paths[i], out var size) ||
-                size.Width <= 1 || size.Height <= 1)
-            {
+            var size = pair.Value;
+            if (size.Width <= 1 || size.Height <= 1 || !indexMap.TryGetValue(pair.Key, out var indices))
                 continue;
-            }
 
-            var current = _sizes[i];
-            if (Math.Abs(current.Width - size.Width) >= 1 || Math.Abs(current.Height - size.Height) >= 1)
+            for (var k = 0; k < indices.Count; k++)
             {
-                _sizes[i] = new ImageDisplayItemSize(size.Width, size.Height);
-                changed = true;
-            }
+                var i = indices[k];
+                var current = _sizes[i];
+                if (Math.Abs(current.Width - size.Width) >= 1 || Math.Abs(current.Height - size.Height) >= 1)
+                {
+                    _sizes[i] = new ImageDisplayItemSize(size.Width, size.Height);
+                    changed = true;
+                }
 
-            if (_cachedItems.TryGetValue(i, out var item) && (item.Width <= 1 || item.Height <= 1))
-            {
-                item.Width = size.Width;
-                item.Height = size.Height;
+                if (_cachedItems.TryGetValue(i, out var item) && (item.Width <= 1 || item.Height <= 1))
+                {
+                    item.Width = size.Width;
+                    item.Height = size.Height;
+                }
             }
         }
 
         return changed;
+    }
+
+    private Dictionary<string, List<int>> EnsurePathIndexMap()
+    {
+        if (_pathIndexMap is not null)
+            return _pathIndexMap;
+
+        var map = new Dictionary<string, List<int>>(_paths.Count, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < _paths.Count; i++)
+        {
+            var path = _paths[i];
+            if (!map.TryGetValue(path, out var list))
+            {
+                list = new List<int>(1);
+                map[path] = list;
+            }
+            list.Add(i);
+        }
+
+        _pathIndexMap = map;
+        return map;
     }
 
     /// <summary>
@@ -202,16 +229,64 @@ public sealed class ContinuousImageItemSource : IList, INotifyCollectionChanged
     public IReadOnlyList<int> RemovePaths(ISet<string> deletedPaths)
     {
         ArgumentNullException.ThrowIfNull(deletedPaths);
-        var indexes = _paths
-            .Select((path, index) => (path, index))
-            .Where(entry => deletedPaths.Contains(entry.path))
-            .Select(entry => entry.index)
-            .OrderByDescending(index => index)
-            .ToArray();
+        if (deletedPaths.Count == 0 || _paths.Count == 0)
+            return Array.Empty<int>();
 
-        foreach (var index in indexes)
-            RemoveAt(index);
-        return indexes;
+        var removedAscending = new List<int>();
+        for (var i = 0; i < _paths.Count; i++)
+        {
+            if (deletedPaths.Contains(_paths[i]))
+                removedAscending.Add(i);
+        }
+
+        if (removedAscending.Count == 0)
+            return Array.Empty<int>();
+
+        var descending = new int[removedAscending.Count];
+        for (var i = 0; i < removedAscending.Count; i++)
+            descending[i] = removedAscending[removedAscending.Count - 1 - i];
+
+        if (descending.Length <= BulkResetThreshold)
+        {
+            foreach (var index in descending)
+                RemoveAt(index);
+            return descending;
+        }
+
+        // Single-pass O(N) compaction for large bulk deletions, followed by one Reset notification.
+        var remappedCache = new Dictionary<int, ImageViewItem>(_cachedItems.Count);
+        var writeIndex = 0;
+        var removeCursor = 0;
+        for (var readIndex = 0; readIndex < _paths.Count; readIndex++)
+        {
+            if (removeCursor < removedAscending.Count && removedAscending[removeCursor] == readIndex)
+            {
+                removeCursor++;
+                if (_cachedItems.TryGetValue(readIndex, out var removedItem))
+                    removedItem.ThumbnailData = null;
+                continue;
+            }
+
+            if (writeIndex != readIndex)
+            {
+                _paths[writeIndex] = _paths[readIndex];
+                _sizes[writeIndex] = _sizes[readIndex];
+            }
+
+            if (_cachedItems.TryGetValue(readIndex, out var survivingItem))
+                remappedCache[writeIndex] = survivingItem;
+            writeIndex++;
+        }
+
+        _paths.RemoveRange(writeIndex, _paths.Count - writeIndex);
+        _sizes.RemoveRange(writeIndex, _sizes.Count - writeIndex);
+        _cachedItems.Clear();
+        foreach (var pair in remappedCache)
+            _cachedItems[pair.Key] = pair.Value;
+        _pathIndexMap = null;
+
+        CollectionChanged?.Invoke(this, new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+        return descending;
     }
 
     public void RemoveAt(int index)
@@ -222,6 +297,7 @@ public sealed class ContinuousImageItemSource : IList, INotifyCollectionChanged
         var oldPath = _paths[index];
         _paths.RemoveAt(index);
         _sizes.RemoveAt(index);
+        _pathIndexMap = null;
 
         if (_cachedItems.Remove(index, out var removed))
             removed.ThumbnailData = null;

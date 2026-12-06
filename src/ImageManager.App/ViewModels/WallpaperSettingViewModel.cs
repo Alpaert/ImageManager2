@@ -260,6 +260,17 @@ public partial class WallpaperSettingViewModel : ViewModelBase, IDisposable
             if (ct.IsCancellationRequested || _disposed)
                 return;
 
+            Bitmap? decodedPreview = null;
+            if (bytes is { Length: > 0 } && Application.Current is not null)
+            {
+                decodedPreview = await Task.Run(() => DecodePreviewBitmap(bytes), ct);
+                if (ct.IsCancellationRequested || _disposed)
+                {
+                    decodedPreview?.Dispose();
+                    return;
+                }
+            }
+
             var prevInit = IsInitializing;
             var prevSuppress = _suppressLivePreview;
             if (!isUserSelection)
@@ -272,7 +283,7 @@ public partial class WallpaperSettingViewModel : ViewModelBase, IDisposable
                 OnPropertyChanged(nameof(LastAnalysis));
                 _previewBytes = bytes;
                 PreviewData = bytes;
-                ReplacePreviewBitmap(bytes);
+                ReplacePreviewBitmap(decodedPreview);
 
                 ExtractedSwatches.Clear();
                 if (analysis is not null)
@@ -527,23 +538,23 @@ public partial class WallpaperSettingViewModel : ViewModelBase, IDisposable
         _onLivePreview(BuildCurrentConfig(), _lastAnalysis, _previewBytes);
     }
 
-    private void ReplacePreviewBitmap(byte[]? bytes)
+    private static Bitmap? DecodePreviewBitmap(byte[] bytes)
+    {
+        try
+        {
+            using var ms = new MemoryStream(bytes, writable: false);
+            return new Bitmap(ms);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[WallpaperSetting] 预览位图解码失败: {ex.Message}");
+            return null;
+        }
+    }
+
+    private void ReplacePreviewBitmap(Bitmap? next)
     {
         var previous = PreviewBitmap;
-        Bitmap? next = null;
-        if (bytes is { Length: > 0 } && Application.Current is not null)
-        {
-            try
-            {
-                using var ms = new MemoryStream(bytes, writable: false);
-                next = new Bitmap(ms);
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn($"[WallpaperSetting] 预览位图解码失败: {ex.Message}");
-            }
-        }
-
         PreviewBitmap = next;
         if (previous is not null && !ReferenceEquals(previous, next))
         {

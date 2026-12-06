@@ -167,7 +167,7 @@ public partial class MainWindow : Window
         await _virtualAndCards.SyncVirtualTreeSelectionAsync();
 
         OnlineSearchHelper.SetTempDir(Path.Combine(Vm.AppSettings.DiskCacheDirectory, "search_temp"));
-        OnlineSearchHelper.CleanupOldTempFiles();
+        TaskHelper.FireAndForget(() => Task.Run(OnlineSearchHelper.CleanupOldTempFiles), "CleanupOldTempFiles");
 
         Vm.ScrollRestoreRequested += OnScrollRestore;
         Vm.ScrollToSelectedRequested += OnScrollToSelected;
@@ -181,8 +181,6 @@ public partial class MainWindow : Window
             }, DispatcherPriority.Loaded);
         _viewportController.AttachPanelsOnLoaded();
 
-        if (Vm.AppSettings.StartupWidth > 0) Width = Vm.AppSettings.StartupWidth;
-        if (Vm.AppSettings.StartupHeight > 0) Height = Vm.AppSettings.StartupHeight;
         ApplyWorkspaceGeometry(ClientSize.Width, ClientSize.Height);
         _settingsDialogs.ApplyWallpaper();
 

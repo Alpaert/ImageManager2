@@ -13,7 +13,7 @@ public partial class TagManageViewModel : ViewModelBase, IDisposable
     private readonly Func<string, Task> _onDelete;
     private readonly List<TagCount> _allTags;
 
-    [ObservableProperty] private ObservableCollection<TagCount> _tags = new();
+    [ObservableProperty] private ObservableCollection<TagCount> _tags = new BatchObservableCollection<TagCount>();
     [ObservableProperty] private string _filterText = string.Empty;
     [ObservableProperty] private string _statusText = string.Empty;
 
@@ -73,9 +73,14 @@ public partial class TagManageViewModel : ViewModelBase, IDisposable
             Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
             {
                 if (version != _filterVersion) return;
-                Tags.Clear();
-                foreach (var t in result)
-                    Tags.Add(t);
+                if (Tags is BatchObservableCollection<TagCount> batch)
+                    batch.ReplaceAll(result);
+                else
+                {
+                    Tags.Clear();
+                    foreach (var t in result)
+                        Tags.Add(t);
+                }
                 StatusText = $"共 {result.Count} 个标签";
             });
         });

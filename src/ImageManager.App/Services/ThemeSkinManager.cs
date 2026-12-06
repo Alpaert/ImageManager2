@@ -255,7 +255,8 @@ public static class ThemeSkinManager
         DynamicThemePalette palette,
         string? imagePath,
         WallpaperSkinConfig? config = null,
-        byte[]? preloadedBytes = null)
+        byte[]? preloadedBytes = null,
+        Bitmap? predecodedBitmap = null)
     {
         RegisterMainWindow(mainWindow);
         _activePalette = palette;
@@ -264,22 +265,12 @@ public static class ThemeSkinManager
         Bitmap? loaded = null;
         if (palette.HasWallpaperSkin)
         {
-            if (preloadedBytes is { Length: > 0 })
-            {
-                loaded = DecodeBitmapFromBytes(preloadedBytes, "已加载字节流");
-            }
-            else if (!string.IsNullOrWhiteSpace(imagePath) && File.Exists(imagePath))
-            {
-                try
-                {
-                    var bytes = File.ReadAllBytes(imagePath);
-                    loaded = DecodeBitmapFromBytes(bytes, imagePath);
-                }
-                catch (Exception ex)
-                {
-                    AppLogger.Warn($"[ThemeSkin] 读取壁纸文件失败 ({imagePath}): {ex.Message}");
-                }
-            }
+            loaded = predecodedBitmap ?? TryLoadAndDecodeBitmap(preloadedBytes, imagePath);
+        }
+        else if (predecodedBitmap is not null)
+        {
+            try { predecodedBitmap.Dispose(); }
+            catch (Exception ex) { AppLogger.Warn($"[ThemeSkin] 释放未使用的预解码壁纸失败: {ex.Message}"); }
         }
 
         ApplyToApplicationAndMainWindow(
@@ -290,6 +281,33 @@ public static class ThemeSkinManager
             takeOwnership: true,
             backdropConfig: config,
             applyGpuBlurEffect: false);
+    }
+
+    /// <summary>
+    /// 可安全在后台线程调用：读取并解码壁纸位图，避免 4K 壁纸阻塞 UI 线程。
+    /// </summary>
+    public static Bitmap? TryLoadAndDecodeBitmap(byte[]? preloadedBytes, string? imagePath)
+    {
+        if (Application.Current is null)
+            return null;
+
+        if (preloadedBytes is { Length: > 0 })
+            return DecodeBitmapFromBytes(preloadedBytes, "已加载字节流");
+
+        if (!string.IsNullOrWhiteSpace(imagePath) && File.Exists(imagePath))
+        {
+            try
+            {
+                var bytes = File.ReadAllBytes(imagePath);
+                return DecodeBitmapFromBytes(bytes, imagePath);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"[ThemeSkin] 读取壁纸文件失败 ({imagePath}): {ex.Message}");
+            }
+        }
+
+        return null;
     }
 
     /// <summary>

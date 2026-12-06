@@ -27,7 +27,7 @@ public partial class TagEditViewModel : ViewModelBase
     [ObservableProperty] private bool _showTagCount = true;
     [ObservableProperty] private string _currentTagsFilterText = string.Empty;
 
-    public ObservableCollection<TagDisplayItem> AutoTagSuggestions { get; } = new();
+    public ObservableCollection<TagDisplayItem> AutoTagSuggestions { get; } = new BatchObservableCollection<TagDisplayItem>();
     public ObservableCollection<string> CurrentTags { get; } = new();
     public ObservableCollection<string> FilteredCurrentTags { get; } = new();
     public ObservableCollection<string> FavoriteTagSuggestions { get; } = new();
@@ -329,17 +329,16 @@ public partial class TagEditViewModel : ViewModelBase
                     .ThenBy(t => t.Name, StringComparer.OrdinalIgnoreCase);
             }
 
+            var maxSuggestions = string.IsNullOrWhiteSpace(captured) ? 300 : 500;
             var results = query
-                .Take(1000)  // 限制显示数量，防止大数据量卡顿；搜索时先匹配全库再截断
+                .Take(maxSuggestions)  // 限制显示数量，防止非虚拟化 WrapPanel 卡顿；搜索时先匹配全库再截断
                 .Select(t => new TagDisplayItem { Name = t.Name, Count = t.Count, Display = showCount ? $"{t.Name} ({t.Count})" : t.Name })
                 .ToList();
 
             Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
             {
                 if (version != _autoSuggestVersion) return;
-                AutoTagSuggestions.Clear();
-                foreach (var item in results)
-                    AutoTagSuggestions.Add(item);
+                ((BatchObservableCollection<TagDisplayItem>)AutoTagSuggestions).ReplaceAll(results);
             });
         });
     }

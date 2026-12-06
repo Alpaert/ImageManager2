@@ -31,13 +31,14 @@ public sealed partial class DuplicateReviewViewModel : ViewModelBase, IDisposabl
     private DuplicateGroupItemViewModel? _lastBatchSelectionAnchorGroup;
     private CancellationTokenSource? _scanCts;
     private CancellationTokenSource? _disposeCts;
+    private CancellationTokenSource? _searchDebounceCts;
     private bool _disposed;
 
     public SearchScopePickerViewModel SingleScopePicker { get; }
     public SearchScopePickerViewModel PoolAScopePicker { get; }
     public SearchScopePickerViewModel PoolBScopePicker { get; }
     public DuplicateIgnoredManagerViewModel IgnoredManager { get; }
-    public ObservableCollection<DuplicateGroupItemViewModel> VisibleGroups { get; } = new();
+    public ObservableCollection<DuplicateGroupItemViewModel> VisibleGroups { get; } = new BatchObservableCollection<DuplicateGroupItemViewModel>();
 
     public IReadOnlyList<string> SensitivityOptions { get; } =
         ["严格（默认，低误报）", "标准（推荐）", "宽松（高召回）"];
@@ -417,7 +418,36 @@ public sealed partial class DuplicateReviewViewModel : ViewModelBase, IDisposabl
     }
 
     partial void OnSelectedFilterTabChanged(int value) => RebuildVisibleGroups();
-    partial void OnGroupSearchTextChanged(string value) => RebuildVisibleGroups();
+    partial void OnGroupSearchTextChanged(string value)
+    {
+        _searchDebounceCts?.Cancel();
+        _searchDebounceCts?.Dispose();
+        _searchDebounceCts = null;
+
+        if (string.IsNullOrWhiteSpace(value) || Avalonia.Application.Current is null)
+        {
+            RebuildVisibleGroups();
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        _searchDebounceCts = cts;
+        var token = cts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(150, token).ConfigureAwait(false);
+                if (!token.IsCancellationRequested && !_disposed)
+                    await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (!token.IsCancellationRequested && !_disposed)
+                            RebuildVisibleGroups();
+                    });
+            }
+            catch (OperationCanceledException) { }
+        });
+    }
     partial void OnMergeMetadataOnDisposeChanged(bool value) => _ = PersistPreferencesAsync();
 
     partial void OnSelectedGroupChanged(DuplicateGroupItemViewModel? value)
@@ -665,8 +695,7 @@ public sealed partial class DuplicateReviewViewModel : ViewModelBase, IDisposabl
         if (preferredFallbackIndex < 0 && previousSelected is not null)
             preferredFallbackIndex = VisibleGroups.IndexOf(previousSelected);
 
-        VisibleGroups.Clear();
-        foreach (var g in filtered) VisibleGroups.Add(g);
+        ((BatchObservableCollection<DuplicateGroupItemViewModel>)VisibleGroups).ReplaceAll(filtered);
 
         if (previousSelected is not null && VisibleGroups.Contains(previousSelected))
             SelectedGroup = previousSelected;
@@ -748,8 +777,10 @@ public sealed partial class DuplicateReviewViewModel : ViewModelBase, IDisposabl
         _disposed = true;
         CancelActiveScan();
         try { _disposeCts?.Cancel(); } catch (ObjectDisposedException) { }
+        try { _searchDebounceCts?.Cancel(); } catch (ObjectDisposedException) { }
         _scanCts?.Dispose();
         _disposeCts?.Dispose();
+        _searchDebounceCts?.Dispose();
         _thumbLoader.Dispose();
         foreach (var group in _allGroups) group.DisposeThumbnails();
         _allGroups.Clear();

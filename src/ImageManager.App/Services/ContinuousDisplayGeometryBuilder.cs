@@ -17,12 +17,34 @@ public sealed class ContinuousDisplayGeometrySnapshot
         ImageDisplayItemSize[] sizes,
         ImageDisplayGeometryIndex geometryIndex,
         int dimensionHitCount)
+        : this(Array.AsReadOnly(paths), Array.AsReadOnly(sizes), geometryIndex, dimensionHitCount)
     {
-        _paths = Array.AsReadOnly(paths);
-        _sizes = Array.AsReadOnly(sizes);
+    }
+
+    private ContinuousDisplayGeometrySnapshot(
+        ReadOnlyCollection<string> paths,
+        ReadOnlyCollection<ImageDisplayItemSize> sizes,
+        ImageDisplayGeometryIndex geometryIndex,
+        int dimensionHitCount)
+    {
+        _paths = paths;
+        _sizes = sizes;
         GeometryIndex = geometryIndex;
         DimensionHitCount = dimensionHitCount;
     }
+
+    internal ContinuousDisplayGeometrySnapshot WithUpdatedGeometry(
+        ImageDisplayGeometryIndex geometryIndex) =>
+        new(_paths, _sizes, geometryIndex, DimensionHitCount);
+
+    internal ContinuousDisplayGeometrySnapshot WithUpdatedGeometry(
+        ImageDisplayItemSize[] sizes,
+        ImageDisplayGeometryIndex geometryIndex,
+        int dimensionHitCount) =>
+        new(_paths, Array.AsReadOnly(sizes), geometryIndex, dimensionHitCount);
+
+    internal bool HasSameData(ContinuousDisplayGeometrySnapshot other) =>
+        ReferenceEquals(_paths, other._paths) && ReferenceEquals(_sizes, other._sizes);
 
     /// <summary>Frozen source paths in display-result order.</summary>
     public IReadOnlyList<string> Paths => _paths;
@@ -63,77 +85,71 @@ public sealed class ContinuousDisplayGeometryBuilder
         cancellationToken.ThrowIfCancellationRequested();
 
         // Snapshot before the first await: search, filter, and folder changes can
-        // replace the active list while metadata loading is in progress.
-        var paths = new string[sourcePaths.Count];
-        for (var index = 0; index < paths.Length; index++)
+        // replace or mutate the active list while metadata loading is in progress.
+        var paths = sourcePaths switch
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            paths[index] = sourcePaths[index];
-        }
-
-        var sizes = new ImageDisplayItemSize[paths.Length];
-        var dimensionHitCount = 0;
-        for (var batchStart = 0; batchStart < paths.Length; batchStart += BatchSize)
+            string[] sourceArray => (string[])sourceArray.Clone(),
+            List<string> sourceList => sourceList.ToArray(),
+            _ => sourcePaths.ToArray()
+        };
+        return await Task.Run(async () =>
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var batchEnd = Math.Min(batchStart + BatchSize, paths.Length);
-            var missingPaths = new List<string>(batchEnd - batchStart);
-            for (var index = batchStart; index < batchEnd; index++)
+            var sizes = new ImageDisplayItemSize[paths.Length];
+            var dimensionHitCount = 0;
+            for (var batchStart = 0; batchStart < paths.Length; batchStart += BatchSize)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (knownDimensions is not null &&
-                    knownDimensions.TryGetValue(paths[index], out var known) &&
-                    known.Width > 0 && known.Height > 0)
+
+                var batchEnd = Math.Min(batchStart + BatchSize, paths.Length);
+                var missingPaths = new List<string>(batchEnd - batchStart);
+                for (var index = batchStart; index < batchEnd; index++)
                 {
-                    sizes[index] = new ImageDisplayItemSize(known.Width, known.Height);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (knownDimensions is not null &&
+                        knownDimensions.TryGetValue(paths[index], out var known) &&
+                        known.Width > 0 && known.Height > 0)
+                    {
+                        sizes[index] = new ImageDisplayItemSize(known.Width, known.Height);
+                        dimensionHitCount++;
+                    }
+                    else
+                    {
+                        missingPaths.Add(paths[index]);
+                    }
+                }
+
+                var dimensions = missingPaths.Count == 0
+                    ? new Dictionary<string, (int Width, int Height)>(StringComparer.OrdinalIgnoreCase)
+                    : await loadDimensionsAsync(missingPaths, cancellationToken).ConfigureAwait(false)
+                        ?? throw new InvalidOperationException("The dimension loader returned no result.");
+                cancellationToken.ThrowIfCancellationRequested();
+
+                // Read from the frozen snapshot: the loader owns its input for the
+                // duration of its call and must not affect filling.
+                for (var index = batchStart; index < batchEnd; index++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    if (sizes[index].Width > 0 && sizes[index].Height > 0)
+                        continue;
+
+                    if (!dimensions.TryGetValue(paths[index], out var dimension)
+                        || dimension.Width <= 0
+                        || dimension.Height <= 0)
+                    {
+                        continue;
+                    }
+
+                    sizes[index] = new ImageDisplayItemSize(dimension.Width, dimension.Height);
                     dimensionHitCount++;
                 }
-                else
-                {
-                    missingPaths.Add(paths[index]);
-                }
             }
 
-            var dimensions = missingPaths.Count == 0
-                ? new Dictionary<string, (int Width, int Height)>(StringComparer.OrdinalIgnoreCase)
-                : await loadDimensionsAsync(missingPaths, cancellationToken).ConfigureAwait(false)
-                    ?? throw new InvalidOperationException("The dimension loader returned no result.");
+            cancellationToken.ThrowIfCancellationRequested();
+            var geometryIndex = ImageDisplayGeometryIndex.Build(sizes, options);
             cancellationToken.ThrowIfCancellationRequested();
 
-            // Read from the frozen snapshot: the loader owns its input for the
-            // duration of its call and must not affect filling.
-            for (var index = batchStart; index < batchEnd; index++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                if (knownDimensions is not null &&
-                    knownDimensions.TryGetValue(paths[index], out var known) &&
-                    known.Width > 0 && known.Height > 0)
-                    continue;
-
-                if (!dimensions.TryGetValue(paths[index], out var dimension)
-                    || dimension.Width <= 0
-                    || dimension.Height <= 0)
-                {
-                    continue;
-                }
-
-                sizes[index] = new ImageDisplayItemSize(dimension.Width, dimension.Height);
-                dimensionHitCount++;
-            }
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
-        var geometryIndex = await Task.Run(() =>
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var index = ImageDisplayGeometryIndex.Build(sizes, options);
-            cancellationToken.ThrowIfCancellationRequested();
-            return index;
-        }, cancellationToken).ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
-
-        return new ContinuousDisplayGeometrySnapshot(paths, sizes, geometryIndex, dimensionHitCount);
+            return new ContinuousDisplayGeometrySnapshot(paths, sizes, geometryIndex, dimensionHitCount);
+        }, CancellationToken.None).ConfigureAwait(false);
     }
 }

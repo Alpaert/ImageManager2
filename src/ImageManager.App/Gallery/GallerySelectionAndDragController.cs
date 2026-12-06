@@ -349,21 +349,26 @@ internal sealed class GallerySelectionAndDragController
             _setInternalMediaDragSelection(await vm.ResolveMediaReferencesAsync(filePaths));
             var dt = new DataTransfer();
             var topLevel = TopLevel.GetTopLevel(border);
-            if (topLevel?.StorageProvider != null)
+            if (topLevel?.StorageProvider is { } storageProvider)
             {
-                var storageFiles = new List<IStorageItem>();
-                foreach (var path in filePaths)
+                var pathSnapshot = filePaths.ToArray();
+                var storageFiles = await Task.Run(async () =>
                 {
-                    try
+                    var resolved = new List<IStorageItem>(pathSnapshot.Length);
+                    foreach (var path in pathSnapshot)
                     {
-                        var file = await topLevel.StorageProvider.TryGetFileFromPathAsync(path);
-                        if (file != null) storageFiles.Add(file);
+                        try
+                        {
+                            var file = await storageProvider.TryGetFileFromPathAsync(path).ConfigureAwait(false);
+                            if (file != null) resolved.Add(file);
+                        }
+                        catch (Exception ex)
+                        {
+                            AppLogger.Warn($"解析拖拽文件失败: {path}, {ex.Message}");
+                        }
                     }
-                    catch (Exception ex)
-                    {
-                        AppLogger.Warn($"解析拖拽文件失败: {path}, {ex.Message}");
-                    }
-                }
+                    return resolved;
+                });
 
                 if (storageFiles.Count == 0) return;
 

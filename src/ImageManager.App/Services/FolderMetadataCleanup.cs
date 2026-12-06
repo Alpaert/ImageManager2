@@ -8,7 +8,7 @@ namespace ImageManager.App.Services;
 internal sealed class FolderMetadataCleanup(
     IImageMetaRepository repository, string folder, bool recursive, IReadOnlyCollection<string> existingFiles)
 {
-    private readonly HashSet<string> _existingFiles = new(existingFiles, StringComparer.OrdinalIgnoreCase);
+    private HashSet<string>? _existingFiles;
     private IReadOnlyList<ImageSortMetadata>? _rows;
     private int _nextIndex;
 
@@ -16,6 +16,7 @@ internal sealed class FolderMetadataCleanup(
     {
         ensureCurrent();
         cancellationToken.ThrowIfCancellationRequested();
+        var existingSet = _existingFiles ??= new HashSet<string>(existingFiles, StringComparer.OrdinalIgnoreCase);
         // This projection does not hydrate ImageMeta or its Tags collection.
         _rows ??= await repository.GetSortMetadataByFolderAsync(folder, recursive, cancellationToken).ConfigureAwait(false);
         for (; _nextIndex < _rows.Count; _nextIndex++)
@@ -23,7 +24,7 @@ internal sealed class FolderMetadataCleanup(
             cancellationToken.ThrowIfCancellationRequested();
             ensureCurrent();
             var path = _rows[_nextIndex].FilePath;
-            if (_existingFiles.Contains(path) || File.Exists(path)) continue;
+            if (existingSet.Contains(path) || File.Exists(path)) continue;
 
             // Check again just before a write. A single non-cancellable UPDATE may finish
             // after interaction resumes; the next record must not start after cancellation.

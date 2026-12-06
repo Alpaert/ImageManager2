@@ -863,7 +863,9 @@
                    HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24" Classes="workspace-meta"/>
             <!-- A single content surface: folders and media scroll together. -->
         <ScrollViewer x:Name="ThumbnailScrollViewer" Grid.Column="1" Grid.Row="1"
-                      Classes="gallery-scroller" AllowAutoHide="False">
+                      Classes="gallery-scroller" AllowAutoHide="False"
+                      HorizontalScrollBarVisibility="Disabled"
+                      VerticalScrollBarVisibility="Visible">
             <Grid x:Name="ImagePanelHost" RowDefinitions="Auto,Auto,*"
                   Background="Transparent"
                   PointerPressed="ImagePanelHost_PointerPressed"

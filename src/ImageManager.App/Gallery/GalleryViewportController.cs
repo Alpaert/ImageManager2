@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
@@ -8,6 +9,7 @@ using ImageManager.App.Helpers;
 using ImageManager.App.Models;
 using ImageManager.App.Services;
 using ImageManager.App.ViewModels;
+using ImageManager.Common.Helpers;
 
 namespace ImageManager.App.Gallery;
 
@@ -40,6 +42,8 @@ internal sealed class GalleryViewportController
 
     private readonly DispatcherTimer _continuousResizeTimer;
     private readonly GalleryScrollAnchorCoordinator _scrollAnchor = new();
+    private readonly ContinuousReflowOscillationGuard _reflowOscillationGuard = new();
+    private readonly long _clockStart = Stopwatch.GetTimestamp();
     private MainWindowViewModel? _attachedFolderEventsVm;
     private CancellationTokenSource? _continuousModeCts;
     private CancellationTokenSource? _continuousReflowCts;
@@ -56,6 +60,7 @@ internal sealed class GalleryViewportController
     private ContinuousRefreshAnchor? _inPlaceGeometryAnchor;
     private double? _restoredContinuousOffset;
     private bool _continuousInitialLayoutRunning;
+    private int _lastObservedContinuousSnapshotCount = -1;
 
     public GalleryViewportController(
         GalleryViewportControls controls,
@@ -320,7 +325,23 @@ internal sealed class GalleryViewportController
     {
         var vm = _requireVm();
         if (propertyName == nameof(MainWindowViewModel.ContinuousDisplayGeometrySnapshot))
+        {
             AttachContinuousWaterfallPanelWhenAvailable();
+            var snapshot = vm.ContinuousDisplayGeometrySnapshot;
+            var previousCount = _lastObservedContinuousSnapshotCount;
+            _lastObservedContinuousSnapshotCount = snapshot?.Paths.Count ?? -1;
+            if (snapshot is not null &&
+                previousCount >= 0 &&
+                snapshot.Paths.Count != previousCount &&
+                vm.DisplayMode == ImageDisplayMode.Continuous &&
+                !_continuousInitialLayoutRunning &&
+                _continuousReflowCts is null)
+            {
+                var width = GetContinuousContainerWidth();
+                if (width > 0 && NeedsContinuousGeometryReflow(vm, snapshot.GeometryIndex, width))
+                    QueueContinuousGeometryReflow(GetContinuousAnchorIndex());
+            }
+        }
         if (propertyName == nameof(MainWindowViewModel.DisplayMode) && vm.IsPagedDisplay)
             _ = ApplyDisplayModeAsync(0);
         if (vm.DisplayMode == ImageDisplayMode.Continuous &&
@@ -328,7 +349,10 @@ internal sealed class GalleryViewportController
             _ = ApplyDisplayModeAsync(GetContinuousAnchorIndex());
         if (vm.DisplayMode == ImageDisplayMode.Continuous &&
             propertyName == nameof(MainWindowViewModel.ThumbnailBaseWidth))
+        {
+            _reflowOscillationGuard.Reset();
             QueueContinuousGeometryReflow(GetContinuousAnchorIndex());
+        }
     }
 
     public void QueueContinuousGeometryReflow(int anchorIndex)
@@ -381,6 +405,7 @@ internal sealed class GalleryViewportController
         if (!preserveAnchor || refreshAnchor is { KeepCurrentOffset: false })
             _stopWheelAnimation("interrupted");
         _continuousResizeAnchor = null;
+        _reflowOscillationGuard.Reset();
         _continuousInitialLayoutRunning = false;
         _continuousReflowCts?.Cancel();
         _continuousReflowCts = null;
@@ -489,8 +514,29 @@ internal sealed class GalleryViewportController
 
         if (viewModel.ContinuousDisplayGeometryIndex is { } geometry)
         {
-            if (NeedsContinuousGeometryReflow(viewModel, geometry, width))
+            var widthChanged = Math.Abs(width - geometry.Options.ContainerWidth) >= 1;
+            var nonWidthChanged = HasNonWidthGeometryChange(viewModel, geometry);
+            if (widthChanged || nonWidthChanged)
             {
+                if (nonWidthChanged || _getDetailDragWidth() is not null)
+                {
+                    _reflowOscillationGuard.Reset();
+                }
+                else if (!_reflowOscillationGuard.TryAllowWidthOnlyReflow(
+                             geometry.Options.ContainerWidth,
+                             width,
+                             Stopwatch.GetElapsedTime(_clockStart),
+                             out var justTripped))
+                {
+                    if (justTripped)
+                    {
+                        AppLogger.Warn(
+                            $"Continuous geometry reflow oscillation damped between {geometry.Options.ContainerWidth:F1} and {width:F1} DIP.");
+                    }
+                    _continuousResizeAnchor = null;
+                    return;
+                }
+
                 _continuousReflowCts = new CancellationTokenSource();
                 _ = ReflowContinuousDisplayAsync(width, _continuousReflowCts);
             }
@@ -575,6 +621,10 @@ internal sealed class GalleryViewportController
     private static bool NeedsContinuousGeometryReflow(
         MainWindowViewModel viewModel, ImageDisplayGeometryIndex geometry, double containerWidth) =>
         Math.Abs(containerWidth - geometry.Options.ContainerWidth) >= 1 ||
+        HasNonWidthGeometryChange(viewModel, geometry);
+
+    private static bool HasNonWidthGeometryChange(
+        MainWindowViewModel viewModel, ImageDisplayGeometryIndex geometry) =>
         Math.Abs(viewModel.ThumbnailBaseWidth - geometry.Options.ThumbnailBaseWidth) >= 0.01 ||
         Math.Abs(viewModel.AppSettings.ThumbnailAspectRatio - geometry.Options.GridAspectRatio) >= 0.0001;
 

@@ -6,6 +6,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
+using ImageManager.App.Converters;
 using ImageManager.App.Services;
 using ImageManager.App.ViewModels;
 using ImageManager.Common.Helpers;
@@ -308,7 +309,12 @@ public partial class PreviewWindow : Window
             _imageReady = false;
 
             // First frame: decode on background thread too
-            var firstFrame = await Task.Run(() => ThumbnailGenerator.DecodeFirstGifFrame(filePath, 800), token);
+            var firstFrame = await Task.Run(() =>
+            {
+                var frame = ThumbnailGenerator.DecodeFirstGifFrame(filePath, 800);
+                ByteArrayToBitmapConverter.Predecode(frame?.JpegData);
+                return frame;
+            }, token);
             if (token.IsCancellationRequested || version != _loadVersion) return;
 
             if (firstFrame != null)
@@ -327,7 +333,19 @@ public partial class PreviewWindow : Window
 
             // Remaining frames: decode on background
             var path = filePath;
-            var frames = await Task.Run(() => ThumbnailGenerator.DecodeGifFrames(path, 800), token);
+            var frames = await Task.Run(() =>
+            {
+                var decoded = ThumbnailGenerator.DecodeGifFrames(path, 800);
+                if (decoded != null)
+                {
+                    foreach (var f in decoded)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        ByteArrayToBitmapConverter.Predecode(f.JpegData);
+                    }
+                }
+                return decoded;
+            }, token);
             if (token.IsCancellationRequested || version != _loadVersion) return;
 
             if (frames != null && frames.Count > 1)

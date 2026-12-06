@@ -570,4 +570,45 @@ public sealed class DatabaseInitializerMigrationTests : IDisposable
         Assert.Contains("999", ex.Message);
         Assert.Contains("高于当前程序支持的版本", ex.Message);
     }
+
+    [Fact]
+    public async Task Initialize_SecondRunSkipsLegacyRatingBackfill_AndPersistsFlagAcrossSettingsSave()
+    {
+        var dbFactory = new DbContextFactory(_dbPath);
+        using (var conn = dbFactory.CreateConnection())
+        {
+            DatabaseInitializer.Initialize(conn);
+            var marker = conn.ExecuteScalar<string>(
+                "SELECT Value FROM AppSetting WHERE Key = @Key",
+                new { Key = DatabaseInitializer.LegacyRatingBackfillSettingKey });
+            Assert.Equal("1", marker);
+        }
+
+        // Saving AppSettings must preserve internal migration markers.
+        using (var settingsRepo = new ImageManager.Infrastructure.Data.Repositories.SettingsRepository(dbFactory))
+        {
+            await settingsRepo.SaveAsync(new ImageManager.Core.Models.AppSettings());
+        }
+
+        using (var conn = dbFactory.CreateConnection())
+        {
+            var markerAfterSave = conn.ExecuteScalar<string>(
+                "SELECT Value FROM AppSetting WHERE Key = @Key",
+                new { Key = DatabaseInitializer.LegacyRatingBackfillSettingKey });
+            Assert.Equal("1", markerAfterSave);
+
+            // Insert an unrated row with a legacy rating tag after initial backfill already ran.
+            conn.Execute("""
+                INSERT INTO ImageMeta (Id, FilePath, SystemRating) VALUES (99, 'C:\after\new.png', -1);
+                INSERT INTO Tag (Id, Name) VALUES (99, 'explicit');
+                INSERT INTO ImageTag (ImageMetaId, TagId) VALUES (99, 99);
+                """);
+
+            // Second startup must skip the expensive legacy backfill scan.
+            DatabaseInitializer.Initialize(conn);
+
+            var rating = conn.ExecuteScalar<int>("SELECT SystemRating FROM ImageMeta WHERE Id = 99;");
+            Assert.Equal(-1, rating);
+        }
+    }
 }

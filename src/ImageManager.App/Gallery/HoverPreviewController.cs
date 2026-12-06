@@ -73,7 +73,7 @@ internal sealed class HoverPreviewController
     {
         if (sender is not Border border || border.DataContext is not ImageViewItem item)
             return;
-        if (!_isSourceAvailable(item.FilePath) || !FileTypeConstants.IsImageFile(item.FilePath) || !File.Exists(item.FilePath))
+        if (!_isSourceAvailable(item.FilePath) || !FileTypeConstants.IsImageFile(item.FilePath))
             return;
 
         var pointer = _owner.PointToScreen(e.GetPosition(_owner));
@@ -204,6 +204,9 @@ internal sealed class HoverPreviewController
             var result = await Task.Run(() =>
             {
                 cts.Token.ThrowIfCancellationRequested();
+                if (!File.Exists(item.FilePath))
+                    return (Pixels: (byte[]?)null, DecodedWidth: 0, DecodedHeight: 0, OriginalWidth: 0, OriginalHeight: 0, FileSize: 0L);
+
                 var (width, height) = thumbCache.GetDimensions(item.FilePath);
                 if (width <= 0 || height <= 0)
                     return (Pixels: (byte[]?)null, DecodedWidth: 0, DecodedHeight: 0, OriginalWidth: 0, OriginalHeight: 0, FileSize: 0L);
