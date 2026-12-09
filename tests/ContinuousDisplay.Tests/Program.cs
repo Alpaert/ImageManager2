@@ -399,8 +399,10 @@ try
                 throw new InvalidOperationException($"Desktop too narrow for fixed-pane resize check: available={availableWidth}, max={main.MaxWidth}.");
             ResizeWorkspace(wideWidth);
             var wideMiddle = root.ColumnDefinitions[1].ActualWidth;
-            if (Math.Abs(pane.Bounds.Width - 312) > 1 || Grid.GetColumnSpan(search) != 3)
-                throw new InvalidOperationException("The detail pane or full-width search row differs from the prototype.");
+            var searchHost = ReferenceEquals(search.Parent, root) ? search : (Control)search.Parent!;
+            var expectedSearchWidth = root.ColumnDefinitions[1].ActualWidth + root.ColumnDefinitions[2].ActualWidth + root.ColumnDefinitions[3].ActualWidth;
+            if (Math.Abs(pane.Bounds.Width - 312) > 1 || Grid.GetColumnSpan(searchHost) != 3 || Math.Abs(search.Bounds.Width - expectedSearchWidth) > 1.5)
+                throw new InvalidOperationException($"The detail pane or full-width search row differs from the prototype (pane={pane.Bounds.Width:F1}, span={Grid.GetColumnSpan(searchHost)}, searchWidth={search.Bounds.Width:F1}, expected={expectedSearchWidth:F1}).");
             ResizeWorkspace(narrowerWidth);
             if (Math.Abs(pane.Bounds.Width - 312) > 1 || root.ColumnDefinitions[1].ActualWidth >= wideMiddle)
                 throw new InvalidOperationException($"Shrinking the outer window should first shrink the gallery: client {wideWidth}->{main.ClientSize.Width}, gallery {wideMiddle}->{root.ColumnDefinitions[1].ActualWidth}, pane={pane.Bounds.Width}.");
@@ -623,14 +625,15 @@ try
     SendWheel(-1);
     SendWheel(-1);
     SendWheel(0, deltaX: 1);
-    try { WaitUntil(() => pagedScroll.Offset.Y == 800); }
+    var expectedWheelOffset = ImageManager.App.Gallery.GalleryScrollController.WheelStepDistance * 2;
+    try { WaitUntil(() => pagedScroll.Offset.Y == expectedWheelOffset); }
     catch (TimeoutException exception)
     {
         const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
         var motion = (SmoothScrollMotion)typeof(MainWindow).GetField("_wheelMotion", fields)!.GetValue(main)!;
         var pending = typeof(MainWindow).GetField("_wheelFramePending", fields)!.GetValue(main);
         throw new InvalidOperationException(
-            $"Wheel did not settle at 800 DIP. Offset={pagedScroll.Offset.Y:R}, position={motion.Position:R}, " +
+            $"Wheel did not settle at {expectedWheelOffset:R} DIP. Offset={pagedScroll.Offset.Y:R}, position={motion.Position:R}, " +
             $"target={motion.Target:R}, velocity={motion.Velocity:R}, needsFrame={motion.NeedsFrame}, pending={pending}.",
             exception);
     }
@@ -848,6 +851,7 @@ void VerifyThumbnailCardRecycling()
         Width = 400, Height = 185, DataContext = vm, ShowInTaskbar = false,
         Content = new ScrollViewer { Content = gallery }
     };
+    using var windowAppearanceSync = new ImageManager.App.Gallery.ThumbnailAppearanceResourceSync(window);
 
     try
     {
@@ -855,44 +859,61 @@ void VerifyThumbnailCardRecycling()
         WaitForCard(() => panel.RealizedCount == 1 && gallery.ContainerFromIndex(0) is Decorator { Child: Border });
         var container = (Decorator)gallery.ContainerFromIndex(0)!;
         var card = (Border)container.Child!;
-        var contextMenu = card.ContextMenu!;
+        if (card.ContextMenu is not null)
+            throw new InvalidOperationException("Thumbnail cards should share SharedThumbnailContextMenu instead of allocating per-card ContextMenu instances.");
+        var contextMenu = (ContextMenu)main.Resources["SharedThumbnailContextMenu"]!;
         var tagItem = contextMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "编辑 Tag"));
         var explorerItem = contextMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "在资源管理器中打开"));
         var image = card.GetVisualDescendants().OfType<AsyncThumbnailImage>().Single();
         var selectionBorder = card.GetVisualDescendants().OfType<Border>().Single(border =>
             border.BorderBrush is ISolidColorBrush brush && brush.Color == Color.Parse("#FF3D7FFF"));
         WaitForCard(() => image.Source is Avalonia.Media.Imaging.Bitmap first && first.PixelSize.Width == 100);
-        contextMenu.Open(card);
-        WaitForCard(() => contextMenu.IsOpen && ReferenceEquals(tagItem.DataContext, firstItem));
+        card.RaiseEvent(new ContextRequestedEventArgs());
+        WaitForCard(() => contextMenu.IsOpen && ReferenceEquals(contextMenu.PlacementTarget, card) && ReferenceEquals(tagItem.DataContext, firstItem));
         if (!selectionBorder.IsVisible || !tagItem.IsVisible)
             throw new InvalidOperationException("The first thumbnail did not show its selection and image commands.");
 
-        var clearedWhileRecycling = false;
-        card.DataContextChanged += (_, _) =>
+        var reboundWithoutStaleBitmap = false;
+        image.DataContextChanged += (_, _) =>
         {
-            if (card.DataContext is null && image.Source is null)
-                clearedWhileRecycling = true;
+            if ((image.DataContext is null || ReferenceEquals(image.DataContext, lastItem)) && image.Source is null)
+                reboundWithoutStaleBitmap = true;
         };
         if (!panel.ScrollToIndex(fixtures.Length - 1) || contextMenu.IsOpen)
             throw new InvalidOperationException("Recycling a card did not close its open context menu.");
-        if (!ReferenceEquals(container, gallery.ContainerFromIndex(fixtures.Length - 1)) ||
-            !ReferenceEquals(card, container.Child) || !ReferenceEquals(contextMenu, card.ContextMenu) ||
-            !ReferenceEquals(tagItem, contextMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "编辑 Tag"))) ||
-            !ReferenceEquals(image, card.GetVisualDescendants().OfType<AsyncThumbnailImage>().Single()) ||
-            !clearedWhileRecycling || image.Source is Avalonia.Media.Imaging.Bitmap stale && stale.PixelSize.Width == 100)
-            throw new InvalidOperationException("The thumbnail template was rebuilt or retained the previous item.");
+        var sameContainer = ReferenceEquals(container, gallery.ContainerFromIndex(fixtures.Length - 1));
+        var sameCard = ReferenceEquals(card, container.Child);
+        var noPerCardMenu = card.ContextMenu is null;
+        var sameTagItem = ReferenceEquals(tagItem, contextMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "编辑 Tag")));
+        var sameImage = ReferenceEquals(image, card.GetVisualDescendants().OfType<AsyncThumbnailImage>().Single());
+        var hasStaleBitmap = image.Source is Avalonia.Media.Imaging.Bitmap stale && stale.PixelSize.Width == 100;
+        if (!sameContainer || !sameCard || !noPerCardMenu || !sameTagItem || !sameImage ||
+            !reboundWithoutStaleBitmap || hasStaleBitmap || !ReferenceEquals(card.DataContext, lastItem))
+            throw new InvalidOperationException(
+                $"The thumbnail template was rebuilt or retained the previous item " +
+                $"(sameContainer={sameContainer}, sameCard={sameCard}, noPerCardMenu={noPerCardMenu}, " +
+                $"sameTagItem={sameTagItem}, sameImage={sameImage}, reboundCleared={reboundWithoutStaleBitmap}, " +
+                $"hasStaleBitmap={hasStaleBitmap}, boundLast={ReferenceEquals(card.DataContext, lastItem)}).");
 
         WaitForCard(() => image.Source is Avalonia.Media.Imaging.Bitmap cover && cover.PixelSize.Width == 47);
-        contextMenu.Open(card);
-        WaitForCard(() => contextMenu.IsOpen && ReferenceEquals(explorerItem.DataContext, lastItem));
+        card.RaiseEvent(new ContextRequestedEventArgs());
+        WaitForCard(() => contextMenu.IsOpen && ReferenceEquals(contextMenu.PlacementTarget, card) && ReferenceEquals(explorerItem.DataContext, lastItem));
         if (!ReferenceEquals(container.DataContext, lastItem) || !ReferenceEquals(card.DataContext, lastItem) ||
             !ReferenceEquals(contextMenu.DataContext, lastItem) || selectionBorder.IsVisible || tagItem.IsVisible)
             throw new InvalidOperationException("The recycled template did not bind the music item's image, selection and menu state.");
 
         var getContextItem = typeof(MainWindow).GetMethod("GetCtxItem", BindingFlags.NonPublic | BindingFlags.Static)!;
         ImageViewItem? clickedItem = null;
-        explorerItem.Click += (sender, _) => clickedItem = (ImageViewItem?)getContextItem.Invoke(null, [sender]);
-        explorerItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        EventHandler<RoutedEventArgs> clickHandler = (sender, _) => clickedItem = (ImageViewItem?)getContextItem.Invoke(null, [sender]);
+        explorerItem.Click += clickHandler;
+        try
+        {
+            explorerItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        }
+        finally
+        {
+            explorerItem.Click -= clickHandler;
+        }
         if (!ReferenceEquals(clickedItem, lastItem))
             throw new InvalidOperationException("The recycled menu action targeted the previous item.");
         contextMenu.Close();
@@ -989,6 +1010,7 @@ void ComparePagedLayouts()
         {
             Width = 920, Height = 640, Content = scroll, DataContext = vm, ShowInTaskbar = false
         };
+        using var layoutAppearanceSync = new ImageManager.App.Gallery.ThumbnailAppearanceResourceSync(layoutWindow);
         try
         {
             var timer = System.Diagnostics.Stopwatch.StartNew();

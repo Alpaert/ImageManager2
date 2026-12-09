@@ -50,14 +50,15 @@ internal static class RegionSearchNativeChecks
 
     private static void CheckMainWindow(string folder)
     {
-        var paths = new[] { "library-a.png", "library-b.png", "library-c.png", "external.png" }
-            .Select(name => Path.Combine(folder, name)).ToArray();
-        SaveFixtures(paths);
-        var libraryPaths = paths.Take(3).ToList();
-        var extraPaths = Enumerable.Range(0, 100).Select(i => Path.Combine(folder, $"scroll-{i}.png")).ToArray();
-        SaveFixtures(extraPaths);
+        var libraryFolder = Path.Combine(folder, "library");
+        Directory.CreateDirectory(libraryFolder);
+        var libraryPaths = new[] { "library-a.png", "library-b.png", "library-c.png" }
+            .Select(name => Path.Combine(libraryFolder, name)).ToList();
+        var extraPaths = Enumerable.Range(0, 100).Select(i => Path.Combine(libraryFolder, $"scroll-{i}.png")).ToArray();
         libraryPaths.AddRange(extraPaths);
-        var external = paths[3];
+        SaveFixtures(libraryPaths);
+        var external = Path.Combine(folder, "external.png");
+        SaveFixtures([external]);
         var repo = DispatchProxy.Create<IImageMetaRepository, MetadataProxy>();
         var dispatcher = new AvaloniaDispatcher();
         var messenger = new WeakReferenceMessenger();
@@ -82,6 +83,9 @@ internal static class RegionSearchNativeChecks
             new FolderSidebarViewModel(null!, repo, cache, dispatcher),
             new BackgroundTaskCenterViewModel(messenger, dispatcher));
         vm.AppSettings.SimilaritySearchResultLimit = 1;
+        vm.CurrentFolder = libraryFolder;
+        typeof(MainWindowViewModel).GetMethod("SetCurrentLocation", PrivateInstance)!
+            .Invoke(vm, [ImageManager.Core.Catalog.BrowseLocation.ForPhysical(libraryFolder)]);
         typeof(MainWindowViewModel).GetField("_allFiles", PrivateInstance)!.SetValue(vm, libraryPaths);
         typeof(MainWindowViewModel).GetField("_displayFilteredFiles", PrivateInstance)!.SetValue(vm, libraryPaths);
         var window = new TestMainWindow
@@ -409,6 +413,8 @@ internal static class RegionSearchNativeChecks
             "Changing the preference interrupted an existing region-search session.");
         vm.UseRegionSearchOnImageDrop = true;
         CheckAwaitingSelection(window, vm, pane, search, external, libraryPaths, regionCalls);
+        // CheckAwaitingSelection toggles RegionSearchRecursive, which persists SearchScopeSelectionJson via SaveSettingsAsync.
+        while (settings.SavedPreferences.TryDequeue(out _)) { }
 
         flyout.ShowAt(toolbar);
         Pump(window);

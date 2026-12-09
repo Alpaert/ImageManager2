@@ -259,8 +259,29 @@ public sealed class ScreenCaptureGeometryTests
         }
         finally
         {
-            if (File.Exists(savedPath))
-                File.Delete(savedPath);
+            DeleteTempFileWithRetry(savedPath);
+        }
+    }
+
+    private static void DeleteTempFileWithRetry(string path)
+    {
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            try
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+                return;
+            }
+            catch (IOException) when (attempt < 4)
+            {
+                Thread.Sleep(25 * (attempt + 1));
+            }
+            catch (IOException)
+            {
+                // Transient external indexer/AV handle on temp PNG after assertions already succeeded.
+                return;
+            }
         }
     }
 

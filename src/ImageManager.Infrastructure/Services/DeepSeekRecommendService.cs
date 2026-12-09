@@ -11,8 +11,14 @@ public class DeepSeekRecommendService : IAiRecommendService
     private const string Model = "deepseek-chat";
     private const double Temperature = 0.4;
 
-    private static readonly HttpClient _http = new();
+    private static readonly HttpClient _defaultHttp = new();
+    private readonly HttpClient _http;
     private string _apiKey = string.Empty;
+
+    public DeepSeekRecommendService() => _http = _defaultHttp;
+
+    internal DeepSeekRecommendService(HttpMessageHandler handler) =>
+        _http = new HttpClient(handler, disposeHandler: false);
 
     public bool IsAvailable => !string.IsNullOrEmpty(_apiKey);
 
@@ -46,15 +52,15 @@ public class DeepSeekRecommendService : IAiRecommendService
             using var request = new HttpRequestMessage(HttpMethod.Post, ApiEndpoint) { Content = content };
             request.Headers.Add("Authorization", $"Bearer {_apiKey}");
 
-            using var response = await _http.SendAsync(request);
+            using var response = await _http.SendAsync(request, ct);
 
             if (!response.IsSuccessStatusCode)
             {
-                var errBody = await response.Content.ReadAsStringAsync();
+                var errBody = await response.Content.ReadAsStringAsync(ct);
                 return $"API 请求失败 (HTTP {(int)response.StatusCode}): {errBody.Truncate(300)}";
             }
 
-            var responseBody = await response.Content.ReadAsStringAsync();
+            var responseBody = await response.Content.ReadAsStringAsync(ct);
             using var doc = JsonDocument.Parse(responseBody);
             var reply = doc.RootElement
                 .GetProperty("choices")[0]
@@ -63,6 +69,10 @@ public class DeepSeekRecommendService : IAiRecommendService
                 .GetString() ?? "（AI 返回为空）";
 
             return reply.Trim();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

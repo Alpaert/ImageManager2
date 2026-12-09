@@ -365,8 +365,7 @@ public partial class MainWindow : Window
             res is ContextMenu menu)
         {
             e.Handled = true;
-            menu.DataContext = item;
-            menu.Open(border);
+            _mediaActions.OpenSharedThumbnailContextMenu(menu, border, item);
         }
     }
 
@@ -382,8 +381,7 @@ public partial class MainWindow : Window
         if (sender is ContextMenu menu)
             Dispatcher.UIThread.Post(() =>
             {
-                if (!menu.IsOpen)
-                    menu.DataContext = null;
+                if (!menu.IsOpen) { menu.DataContext = null; menu.PlacementTarget = null; }
             }, DispatcherPriority.Background);
     }
 

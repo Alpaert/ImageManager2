@@ -176,8 +176,13 @@ internal sealed class TagEditDialogCoordinator
 
         var screen = _owner.Screens.ScreenFromPoint(screenPos) ?? _owner.Screens.Primary;
         var bounds = screen?.WorkingArea ?? new PixelRect(0, 0, 1920, 1080);
-        int x = screenPos.X;
-        int y = screenPos.Y;
+        return ClampToWorkingArea(screenPos, windowWidth, windowHeight, bounds);
+    }
+
+    internal static PixelPoint ClampToWorkingArea(PixelPoint desired, int windowWidth, int windowHeight, PixelRect bounds)
+    {
+        int x = desired.X;
+        int y = desired.Y;
         if (x + windowWidth > bounds.X + bounds.Width) x = bounds.X + bounds.Width - windowWidth;
         if (y + windowHeight > bounds.Y + bounds.Height) y = bounds.Y + bounds.Height - windowHeight;
         if (x < bounds.X) x = bounds.X;

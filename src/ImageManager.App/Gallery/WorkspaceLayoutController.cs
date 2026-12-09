@@ -109,14 +109,13 @@ internal sealed class WorkspaceLayoutController
         ToolTip.SetTip(_controls.RegionPreviewToggle, toggleText);
         _controls.PreviewToggleLabel.IsVisible = width > 720;
 
-        var searchGutter = Math.Round(Math.Clamp(width * 0.021, 16, 32));
-        var narrowGallery = layout.GalleryWidth <= 520;
-        var gutter = narrowGallery ? 12 : searchGutter;
+        var (searchGutter, narrowGallery, gutter, galleryMargin, stackSearch) =
+            CalculateChromeMetrics(width, sidebar, layout.GalleryWidth);
         _controls.WorkspaceSearchBar.Padding = new Thickness(searchGutter, 2, searchGutter, 10);
         _controls.WorkspaceHeader.Padding = new Thickness(gutter, 12, gutter, 8);
         // Left side aligns cards with header/footer; right side releases the gutter corridor
         // to the dedicated 16 DIP gallery scrollbar track so the capsule never overlaps thumbnails.
-        _controls.WorkspaceGallery.Margin = new Thickness(gutter - 5, 0, Math.Max(4, gutter - 24), 0);
+        _controls.WorkspaceGallery.Margin = galleryMargin;
         _controls.WorkspaceFooter.Padding = new Thickness(gutter, 0, gutter, 0);
         _controls.WorkspaceZoomSlider.Width = narrowGallery ? 52 : 80;
         _controls.WorkspaceLoadedInfo.MaxWidth = narrowGallery ? 90 : double.PositiveInfinity;
@@ -125,8 +124,18 @@ internal sealed class WorkspaceLayoutController
         Grid.SetRow(_controls.WorkspaceViewActions, narrowGallery ? 1 : 0);
         _controls.WorkspaceViewActions.Margin = narrowGallery ? new Thickness(0, 3, 0, 0) : new Thickness(8, 0, 0, 0);
 
-        var stackSearch = width - sidebar <= 1009;
         SetWorkspaceSearchRows(_controls.WorkspaceSearchModesA, _controls.WorkspaceSearchBodyA, stackSearch);
+    }
+
+    internal static (double SearchGutter, bool NarrowGallery, double Gutter, Thickness GalleryMargin, bool StackSearch)
+        CalculateChromeMetrics(double width, double sidebar, double galleryWidth)
+    {
+        var searchGutter = Math.Round(Math.Clamp(width * 0.021, 16, 32));
+        var narrowGallery = galleryWidth <= 520;
+        var gutter = narrowGallery ? 12 : searchGutter;
+        var galleryMargin = new Thickness(gutter - 5, 0, Math.Max(4, gutter - 24), 0);
+        var stackSearch = width - sidebar <= 1009;
+        return (searchGutter, narrowGallery, gutter, galleryMargin, stackSearch);
     }
 
     public void OnDetailPanePropertyChanged(PropertyChangedEventArgs e)

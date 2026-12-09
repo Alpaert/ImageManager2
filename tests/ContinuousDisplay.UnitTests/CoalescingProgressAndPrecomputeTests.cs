@@ -6,6 +6,7 @@ using Xunit;
 
 namespace ContinuousDisplay.UnitTests;
 
+[Collection("MainWindowStaticSerial")]
 public sealed class CoalescingProgressAndPrecomputeTests
 {
     [Fact]

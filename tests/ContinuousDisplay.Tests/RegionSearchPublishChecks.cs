@@ -76,6 +76,9 @@ internal static class RegionSearchPublishChecks
             new FolderSidebarViewModel(null!, repo, cache, dispatcher),
             new BackgroundTaskCenterViewModel(messenger, dispatcher));
         vm.WaterfallMode = "Horizontal";
+        vm.CurrentFolder = root;
+        typeof(MainWindowViewModel).GetMethod("SetCurrentLocation", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(vm, [ImageManager.Core.Catalog.BrowseLocation.ForPhysical(root)]);
         typeof(MainWindowViewModel).GetField("_allFiles", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(vm, paths);
         typeof(MainWindowViewModel).GetField("_displayFilteredFiles", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(vm, paths);
         var window = new TestMainWindow { DataContext = vm, Width = 1000, Height = 700, ShowInTaskbar = false };

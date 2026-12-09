@@ -17,6 +17,7 @@ using Xunit;
 
 namespace ContinuousDisplay.UnitTests;
 
+[Collection("MainWindowStaticSerial")]
 public sealed class FolderCardViewportLoadingTests : IDisposable
 {
     private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(10);

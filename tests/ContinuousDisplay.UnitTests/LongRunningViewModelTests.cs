@@ -15,6 +15,8 @@ public sealed class LongRunningViewModelTests
         public bool ShouldDelay { get; set; }
         public int TotalItemsToReport { get; set; } = 10;
         public Action? OnBuildStarted { get; set; }
+        public Action<int>? OnItemStarted { get; set; }
+        public TaskCompletionSource<bool>? AllowCancelExit { get; set; }
 
         public async Task<LibraryBuildResult> BuildLibraryAsync(
             LibraryBuildRequest request,
@@ -26,6 +28,8 @@ public sealed class LongRunningViewModelTests
             {
                 if (cancellationToken.IsCancellationRequested)
                 {
+                    if (AllowCancelExit is not null)
+                        await AllowCancelExit.Task.WaitAsync(TimeSpan.FromSeconds(5));
                     return new LibraryBuildResult(
                         TotalItems: TotalItemsToReport,
                         SkippedCount: 0,
@@ -35,6 +39,7 @@ public sealed class LongRunningViewModelTests
                         Cancelled: true);
                 }
 
+                OnItemStarted?.Invoke(i);
                 progress?.Report(new LibraryBuildProgress(
                     CurrentIndex: i,
                     TotalCount: TotalItemsToReport,
@@ -52,6 +57,8 @@ public sealed class LongRunningViewModelTests
                     }
                     catch (OperationCanceledException)
                     {
+                        if (AllowCancelExit is not null)
+                            await AllowCancelExit.Task.WaitAsync(TimeSpan.FromSeconds(5));
                         return new LibraryBuildResult(
                             TotalItems: TotalItemsToReport,
                             SkippedCount: 0,
@@ -127,12 +134,14 @@ public sealed class LongRunningViewModelTests
     [Fact]
     public async Task Cancel_CancelsRunningBuildAndUpdatesStatus()
     {
-        var buildStarted = new TaskCompletionSource<bool>();
+        var buildStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowCancelExit = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var mock = new MockLibraryBuilderService
         {
             ShouldDelay = true,
             TotalItemsToReport = 50,
-            OnBuildStarted = () => buildStarted.TrySetResult(true)
+            OnBuildStarted = () => buildStarted.TrySetResult(true),
+            AllowCancelExit = allowCancelExit
         };
 
         var vm = new ArtistDbBuilderViewModel(mock)
@@ -143,10 +152,12 @@ public sealed class LongRunningViewModelTests
         var buildTask = vm.BuildCommand.ExecuteAsync(null);
         await buildStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        // Cancel while running
+        // Cancel while running; hold mock exit until intermediate IsCancelling state is verified deterministically.
         vm.Cancel();
         Assert.True(vm.IsCancelling);
         Assert.Contains("正在停止", vm.StatusText);
+
+        allowCancelExit.TrySetResult(true);
         await buildTask.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.False(vm.IsRunning);
@@ -157,12 +168,12 @@ public sealed class LongRunningViewModelTests
     [Fact]
     public async Task Cancel_WhenPartialItemsSaved_DisplaysSavedCountAndResetsFlags()
     {
-        var buildStarted = new TaskCompletionSource<bool>();
+        var secondItemStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var mock = new MockLibraryBuilderService
         {
             ShouldDelay = true,
             TotalItemsToReport = 20,
-            OnBuildStarted = () => buildStarted.TrySetResult(true)
+            OnItemStarted = idx => { if (idx >= 2) secondItemStarted.TrySetResult(true); }
         };
 
         var vm = new ArtistDbBuilderViewModel(mock)
@@ -171,8 +182,7 @@ public sealed class LongRunningViewModelTests
         };
 
         var buildTask = vm.BuildCommand.ExecuteAsync(null);
-        await buildStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await Task.Delay(130); // Let >= 1 simulated item complete
+        await secondItemStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         vm.Cancel();
         await buildTask.WaitAsync(TimeSpan.FromSeconds(5));

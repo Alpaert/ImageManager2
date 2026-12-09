@@ -15,6 +15,7 @@ public partial class ArtistDbBuilderViewModel : ViewModelBase
     private readonly Func<bool>? _getKaloscopeAutoRelease;
     private CancellationTokenSource? _buildCts;
     private Task? _activeBuildTask;
+    private readonly object _statusGate = new();
 
     [ObservableProperty] private LibraryBuildTarget _target = LibraryBuildTarget.Artist;
     [ObservableProperty] private string _referenceDir = string.Empty;
@@ -102,6 +103,7 @@ public partial class ArtistDbBuilderViewModel : ViewModelBase
     public void Cancel()
     {
         if (IsRunning && !IsCancelling)
+        lock (_statusGate)
         {
             IsCancelling = true;
             StatusText = "正在停止并保存已完成进度…";
@@ -166,14 +168,26 @@ public partial class ArtistDbBuilderViewModel : ViewModelBase
         Total = 0;
         StatusText = "准备建库...";
 
-        var progress = new Progress<LibraryBuildProgress>(p =>
+        var progressClosed = false;
+        LibraryBuildProgress? latestProgress = null;
+        void ApplyProgress(LibraryBuildProgress p)
         {
-            if (IsCancelling) return;
-            Progress = p.CurrentIndex;
-            Total = p.TotalCount;
-            var itemDesc = string.IsNullOrEmpty(p.CurrentItemName) ? string.Empty : $": {p.CurrentItemName}";
-            StatusText = $"{p.Stage} ({p.CurrentIndex}/{p.TotalCount}){itemDesc}";
-        });
+            lock (_statusGate)
+            {
+                if (progressClosed || IsCancelling) return;
+                Progress = p.CurrentIndex;
+                Total = p.TotalCount;
+                var itemDesc = string.IsNullOrEmpty(p.CurrentItemName) ? string.Empty : $": {p.CurrentItemName}";
+                StatusText = $"{p.Stage} ({p.CurrentIndex}/{p.TotalCount}){itemDesc}";
+            }
+        }
+        IProgress<LibraryBuildProgress> progress = new ContextAwareProgress<LibraryBuildProgress>(
+            SynchronizationContext.Current,
+            p =>
+            {
+                lock (_statusGate) { latestProgress = p; }
+            },
+            ApplyProgress);
 
         try
         {
@@ -199,31 +213,52 @@ public partial class ArtistDbBuilderViewModel : ViewModelBase
                 progress,
                 ct);
 
-            if (result.Cancelled)
+            lock (_statusGate)
             {
-                StatusText = result.BuiltCount > 0
-                    ? $"已取消构建（已保存 {result.BuiltCount} 项，共 {result.TotalInStore} 项）"
-                    : "已取消构建";
-            }
-            else if (!string.IsNullOrEmpty(result.ErrorMessage))
-            {
-                StatusText = $"构建失败: {result.ErrorMessage}";
-            }
-            else
-            {
-                StatusText = $"完成！跳过 {result.SkippedCount} / 新增+更新 {result.BuiltCount}，共 {result.TotalInStore} 项";
+                progressClosed = true;
+                if (latestProgress is { } last)
+                {
+                    Progress = last.CurrentIndex;
+                    Total = last.TotalCount;
+                }
+                if (result.Cancelled)
+                {
+                    StatusText = result.BuiltCount > 0
+                        ? $"已取消构建（已保存 {result.BuiltCount} 项，共 {result.TotalInStore} 项）"
+                        : "已取消构建";
+                }
+                else if (!string.IsNullOrEmpty(result.ErrorMessage))
+                {
+                    StatusText = $"构建失败: {result.ErrorMessage}";
+                }
+                else
+                {
+                    StatusText = $"完成！跳过 {result.SkippedCount} / 新增+更新 {result.BuiltCount}，共 {result.TotalInStore} 项";
+                }
             }
         }
         catch (OperationCanceledException)
         {
-            StatusText = "已取消构建";
+            lock (_statusGate)
+            {
+                progressClosed = true;
+                StatusText = "已取消构建";
+            }
         }
         catch (Exception ex)
         {
-            StatusText = $"错误: {ex.Message}";
+            lock (_statusGate)
+            {
+                progressClosed = true;
+                StatusText = $"错误: {ex.Message}";
+            }
         }
         finally
         {
+            lock (_statusGate)
+            {
+                progressClosed = true;
+            }
             if (Target == LibraryBuildTarget.Artist && (_getKaloscopeAutoRelease?.Invoke() ?? true))
             {
                 try { _kaloscopeArtistService?.ReleaseSession(); } catch { }
@@ -239,8 +274,35 @@ public partial class ArtistDbBuilderViewModel : ViewModelBase
 
     public void ReportProgress(int done, int total, string artist)
     {
-        Progress = done;
-        Total = total;
-        StatusText = $"处理中 ({done}/{total}): {artist}";
+        lock (_statusGate)
+        {
+            Progress = done;
+            Total = total;
+            StatusText = $"处理中 ({done}/{total}): {artist}";
+        }
+    }
+
+    /// <summary>
+    /// 在存在 SynchronizationContext（如 UI 线程）时投递回该上下文，
+    /// 在无上下文（如单元测试/无头后台线程）时同步执行，避免 <see cref="Progress{T}"/>
+    /// 回落到线程池异步排队导致终态状态文本被迟到的进度回调覆盖。
+    /// </summary>
+    private sealed class ContextAwareProgress<T>(
+        SynchronizationContext? context,
+        Action<T> recordLatest,
+        Action<T> handler) : IProgress<T>
+    {
+        public void Report(T value)
+        {
+            recordLatest(value);
+            if (context is not null)
+                context.Post(static state =>
+                {
+                    var (callback, payload) = ((Action<T>, T))state!;
+                    callback(payload);
+                }, (handler, value));
+            else
+                handler(value);
+        }
     }
 }

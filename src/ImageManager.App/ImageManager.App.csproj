@@ -53,6 +53,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="ContinuousDisplay.UnitTests" />
+    <InternalsVisibleTo Include="ContinuousDisplay.Tests" />
   </ItemGroup>
 
   <ItemGroup>

@@ -32,6 +32,7 @@ internal sealed class MediaContextActionCoordinator
     private readonly Func<string?, Task<bool>> _tryOpenFolderPathAsync;
     private readonly Func<Window, Task<bool>> _createVirtualRootAsync;
     private readonly Action<string, Exception> _reportVirtualFolderError;
+    private Action? _detachSharedMenuTarget;
 
     public MediaContextActionCoordinator(
         Window owner, Func<MainWindowViewModel> getVm, Func<bool> isWindowClosing,
@@ -244,8 +245,16 @@ internal sealed class MediaContextActionCoordinator
         catch (Exception ex) { AppLogger.Warn($"在资源管理器中打开失败: {filePath}, {ex.Message}"); }
     }
 
+    public void OpenSharedThumbnailContextMenu(ContextMenu menu, Control target, ImageViewItem item)
+    {
+        menu.PlacementTarget = target;
+        menu.DataContext = item;
+        menu.Open(target);
+    }
+
     public void UpdateThumbnailContextMenu(ContextMenu menu, ImageViewItem clicked)
     {
+        AttachSharedContextMenuLifecycle(menu, clicked);
         var vm = _getVm();
         var selection = GetTargetFilePathsForContextMenu(clicked);
         var missing = GetAvailability(clicked.FilePath) == MediaAvailability.Missing;
@@ -271,6 +280,46 @@ internal sealed class MediaContextActionCoordinator
             }
             if (item.Classes.Contains("virtual-relink")) item.IsVisible = missing && vm.GetMediaId(clicked.FilePath) != null;
         }
+    }
+
+    /// <summary>
+    /// SharedThumbnailContextMenu 通过 menu.Open(card) 打开而非挂在 card.ContextMenu 上，
+    /// 虚拟化回收/卸载卡片时 Avalonia 不会自动关闭它；此处在目标卡片脱离视觉树或 DataContext 切换时立即关闭。
+    /// </summary>
+    private void AttachSharedContextMenuLifecycle(ContextMenu menu, ImageViewItem clicked)
+    {
+        _detachSharedMenuTarget?.Invoke();
+        _detachSharedMenuTarget = null;
+        if (menu.PlacementTarget is not Control target)
+            return;
+
+        void CloseIfOwned()
+        {
+            if (menu.IsOpen && ReferenceEquals(menu.PlacementTarget, target))
+                menu.Close();
+        }
+
+        void OnDetached(object? sender, VisualTreeAttachmentEventArgs e) => CloseIfOwned();
+        void OnDataContextChanged(object? sender, EventArgs e)
+        {
+            if (!ReferenceEquals(target.DataContext, clicked))
+                CloseIfOwned();
+        }
+        void OnMenuClosed(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+        {
+            _detachSharedMenuTarget?.Invoke();
+            _detachSharedMenuTarget = null;
+        }
+
+        target.DetachedFromVisualTree += OnDetached;
+        target.DataContextChanged += OnDataContextChanged;
+        menu.Closed += OnMenuClosed;
+        _detachSharedMenuTarget = () =>
+        {
+            target.DetachedFromVisualTree -= OnDetached;
+            target.DataContextChanged -= OnDataContextChanged;
+            menu.Closed -= OnMenuClosed;
+        };
     }
 
     public async Task AddToVirtualFolderAsync(ImageViewItem clicked)

@@ -30,7 +30,7 @@ internal sealed class GalleryScrollController
     private readonly Func<MainWindowViewModel> _requireVm;
 
     internal static readonly TimeSpan MaxWheelFrameElapsed = TimeSpan.FromMilliseconds(33);
-    private const double WheelStepDistance = 360;
+    internal const double WheelStepDistance = 360;
     private const double HighQualityRestoreDelayMs = 200;
     private const double ScrollIdleDelayMs = 350;
 
