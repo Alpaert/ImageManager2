@@ -22,6 +22,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Infrastructure.IntegrationTests" />
+    <InternalsVisibleTo Include="CacheLocation.UnitTests" />
   </ItemGroup>
 
 </Project>

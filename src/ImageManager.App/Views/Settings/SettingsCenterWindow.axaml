@@ -691,12 +691,15 @@
                             <StackPanel Spacing="10">
                                 <TextBlock Text="磁盘缓存目录" Classes="section-heading"/>
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                    <TextBox Text="{Binding AiAndStorage.CachePath}"/>
-                                    <Button Grid.Column="1" Content="浏览…" Width="74" Click="BtnBrowseCachePath_Click"/>
+                                    <TextBox Text="{Binding AiAndStorage.CachePath}"
+                                             IsReadOnly="{Binding AiAndStorage.IsCachePathReadOnly}"/>
+                                    <Button Grid.Column="1" Content="浏览…" Width="74"
+                                            IsEnabled="{Binding AiAndStorage.CanEditCachePath}"
+                                            Click="BtnBrowseCachePath_Click"/>
                                 </Grid>
                                 <TextBlock Text="{Binding AiAndStorage.DiskUsageHint}" Classes="field-label" TextWrapping="Wrap"/>
-                                <TextBlock Text="不同缩放档位的缩略图按 w(宽度) 子目录存放 .jpg 文件；修改缓存目录将在重启后生效。"
-                                           Classes="field-hint"/>
+                                <TextBlock Text="{Binding AiAndStorage.CachePathHintText}"
+                                           Classes="field-hint" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>
 

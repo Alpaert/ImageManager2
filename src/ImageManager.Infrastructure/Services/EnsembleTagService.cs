@@ -2,6 +2,7 @@
 using ImageManager.Infrastructure.Imaging;
 using System.Collections.Concurrent;
 using ImageManager.Common.Helpers;
+using ImageManager.Core.Models;
 using ImageManager.Core.Services;
 
 
@@ -20,6 +21,7 @@ public class EnsembleTagService : IEnsembleTagService, IDisposable
     private readonly ChineseTagLibrary _chineseLib;
     private readonly ArtistEmbeddingStore _artistStore;
     private readonly CharacterEmbeddingStore _characterStore;
+    private readonly WorkspaceStoragePaths? _storagePaths;
     private MergeConfig _mergeConfig = new();
     public TagMode Mode => TagMode.Ensemble;
     public bool IsModelLoaded => _wd.IsLoaded && _pixai.IsModelLoaded;
@@ -37,7 +39,8 @@ public class EnsembleTagService : IEnsembleTagService, IDisposable
         TagResultMerger merger,
         ChineseTagLibrary chineseLib,
         ArtistEmbeddingStore artistStore,
-        CharacterEmbeddingStore characterStore)
+        CharacterEmbeddingStore characterStore,
+        WorkspaceStoragePaths? storagePaths = null)
     {
         _wd = wd;
         _pixai = pixai;
@@ -45,6 +48,7 @@ public class EnsembleTagService : IEnsembleTagService, IDisposable
         _chineseLib = chineseLib;
         _artistStore = artistStore;
         _characterStore = characterStore;
+        _storagePaths = storagePaths;
 
         _pixai.ProgressChanged += p => ProgressChanged?.Invoke(p);
     }
@@ -70,12 +74,24 @@ public class EnsembleTagService : IEnsembleTagService, IDisposable
         // 加载中文标签库
         _chineseLib.LoadFromModelCsv("pixai", Path.Combine(modelsRootDir, "pixai", "selected_tags.csv"));
 
-        // 加载画师嵌入库 + 中文名映射（由 Kaloscope 3.0 独立流程消费）
-        var artistStoreDir = Path.Combine(modelsRootDir, "artist_store");
-        var artistDbPath = Path.Combine(modelsRootDir, "artist_embeddings.bin");
+        // 加载自定义画师/角色嵌入库（沙盒模式下严格指向沙盒自有 CustomStoresDirectory，不读取共享预训练模型目录中的主库文件）
+        var customStoresRoot = ResolveCustomStoresRoot(modelsRootDir);
+        LoadCustomRecognitionStores(customStoresRoot);
+
+        AppLogger.Info($"=== 模式 B 加载完成 wd={_wd.IsLoaded} pixai={_pixai.IsModelLoaded} zhTags={_chineseLib.Count} artists={_artistStore.Count} characters={_characterStore.Count} ===");
+    }
+
+    internal string ResolveCustomStoresRoot(string modelsRootDir) =>
+        _storagePaths?.CustomStoresDirectory ?? modelsRootDir;
+
+    internal void LoadCustomRecognitionStores(string customStoresRoot)
+    {
+        var artistStoreDir = Path.Combine(customStoresRoot, "artist_store");
+        var artistDbPath = Path.Combine(customStoresRoot, "artist_embeddings.bin");
         try
         {
-            _artistStore.LoadVersioned(artistStoreDir);
+            if (Directory.Exists(artistStoreDir))
+                _artistStore.LoadVersioned(artistStoreDir);
             if (_artistStore.Count == 0 && File.Exists(artistDbPath))
                 _artistStore.Load(artistDbPath);
         }
@@ -83,10 +99,14 @@ public class EnsembleTagService : IEnsembleTagService, IDisposable
         {
             AppLogger.Warn($"加载画师嵌入库异常（不影响常规打标）: {ex.Message}");
         }
-        _chineseLib.LoadArtistNames(Path.Combine(modelsRootDir, "artist_names.txt"));
-        _characterStore.Load(Path.Combine(modelsRootDir, "character_embeddings.bin"));
 
-        AppLogger.Info($"=== 模式 B 加载完成 wd={_wd.IsLoaded} pixai={_pixai.IsModelLoaded} zhTags={_chineseLib.Count} artists={_artistStore.Count} characters={_characterStore.Count} ===");
+        _chineseLib.LoadArtistNames(Path.Combine(customStoresRoot, "artist_names.txt"));
+
+        var characterStoreDir = Path.Combine(customStoresRoot, "character_store");
+        if (Directory.Exists(characterStoreDir))
+            _characterStore.LoadVersioned(characterStoreDir);
+        if (_characterStore.Count == 0)
+            _characterStore.Load(Path.Combine(customStoresRoot, "character_embeddings.bin"));
     }
 
     public async Task<SystemRating> PredictRatingAsync(string imagePath, CancellationToken ct = default)

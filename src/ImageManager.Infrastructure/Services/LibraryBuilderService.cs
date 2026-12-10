@@ -34,6 +34,7 @@ public class LibraryBuilderService : ILibraryBuilderService
     private readonly IKaloscopeArtistService? _kaloscopeArtistService;
     private readonly IRecognitionLibraryRepository? _recognitionLibraryRepo;
     private readonly IImageEmbeddingRepository? _embeddingRepo;
+    private readonly WorkspaceStoragePaths? _storagePaths;
 
     public LibraryBuilderService(
         IImageEmbeddingExtractor embeddingExtractor,
@@ -43,7 +44,8 @@ public class LibraryBuilderService : ILibraryBuilderService
         IThumbnailCacheService thumbCache,
         IKaloscopeArtistService? kaloscopeArtistService = null,
         IRecognitionLibraryRepository? recognitionLibraryRepo = null,
-        IImageEmbeddingRepository? embeddingRepo = null)
+        IImageEmbeddingRepository? embeddingRepo = null,
+        WorkspaceStoragePaths? storagePaths = null)
     {
         _embeddingExtractor = embeddingExtractor ?? throw new ArgumentNullException(nameof(embeddingExtractor));
         _artistStore = artistStore ?? throw new ArgumentNullException(nameof(artistStore));
@@ -53,6 +55,7 @@ public class LibraryBuilderService : ILibraryBuilderService
         _kaloscopeArtistService = kaloscopeArtistService;
         _recognitionLibraryRepo = recognitionLibraryRepo;
         _embeddingRepo = embeddingRepo;
+        _storagePaths = storagePaths;
     }
 
     public Task<LibraryBuildResult> BuildLibraryAsync(
@@ -277,7 +280,7 @@ public class LibraryBuilderService : ILibraryBuilderService
         {
             if (!_embeddingExtractor.IsModelLoaded)
             {
-                var pixaiModelsDir = Path.Combine(_thumbCache.CacheDirectory, "models", "pixai");
+                var pixaiModelsDir = Path.Combine(_storagePaths?.PretrainedModelsDirectory ?? Path.Combine(_thumbCache.CacheDirectory, "models"), "pixai");
                 try
                 {
                     progress?.Report(new LibraryBuildProgress(
@@ -1173,7 +1176,7 @@ public class LibraryBuilderService : ILibraryBuilderService
 
         if (!_embeddingExtractor.IsModelLoaded)
         {
-            var pixaiModelsDir = Path.Combine(_thumbCache.CacheDirectory, "models", "pixai");
+            var pixaiModelsDir = Path.Combine(_storagePaths?.PretrainedModelsDirectory ?? Path.Combine(_thumbCache.CacheDirectory, "models"), "pixai");
             try
             {
                 progress?.Report(new LibraryBuildProgress(0, 0, 0, 0, 0, string.Empty, "正在按需加载 PixAI 模型..."));

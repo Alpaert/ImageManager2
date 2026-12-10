@@ -62,8 +62,14 @@ public partial class MemorySettingViewModel : ViewModelBase
         }
     }
 
+    public const string DefaultCachePathHint =
+        "不同缩放档位的缩略图按 w(宽度) 子目录存放 .jpg 文件；修改缓存目录将在重启后生效。";
+
     public Func<bool, Task<bool>>? OnSave { get; set; }
     public Func<string, long>? GetDiskUsage { get; set; }
+    public bool IsCachePathReadOnly { get; }
+    public bool CanEditCachePath => !IsCachePathReadOnly;
+    public string CachePathHintText { get; }
 
     private string _originalCachePath = string.Empty;
     private int _diskUsageRefreshVersion;
@@ -83,9 +89,15 @@ public partial class MemorySettingViewModel : ViewModelBase
         double kaloscopeBuiltInProbThreshold = 0.50,
         int kaloscopeBatchSize = 4,
         int kaloscopeGpuMemLimitMb = 2048,
-        bool kaloscopeAutoReleaseSessionOnIdle = true)
+        bool kaloscopeAutoReleaseSessionOnIdle = true,
+        bool isCachePathReadOnly = false,
+        string? cachePathModeHint = null)
     {
         _cachePath = cachePath;
+        IsCachePathReadOnly = isCachePathReadOnly;
+        CachePathHintText = string.IsNullOrWhiteSpace(cachePathModeHint)
+            ? DefaultCachePathHint
+            : cachePathModeHint;
         _deepSeekApiKey = deepSeekApiKey ?? string.Empty;
         _tagMode = tagMode;
         _tagModeHint = GetTagModeHint(tagMode);
@@ -193,9 +205,14 @@ public partial class MemorySettingViewModel : ViewModelBase
         if (IsSaving) return false;
         IsSaving = true;
         var selectedPath = CachePath;
+        if (IsCachePathReadOnly)
+        {
+            CachePath = _originalCachePath;
+            selectedPath = _originalCachePath;
+        }
         try
         {
-            bool pathChanged = !string.Equals(
+            bool pathChanged = !IsCachePathReadOnly && !string.Equals(
                 (selectedPath ?? "").TrimEnd('\\', '/'),
                 (_originalCachePath ?? "").TrimEnd('\\', '/'),
                 StringComparison.OrdinalIgnoreCase);

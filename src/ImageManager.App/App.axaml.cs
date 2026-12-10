@@ -41,7 +41,20 @@ public partial class App : Application
     /// <summary>UI-thread dispatcher for safe cross-thread UI access. Set after DI container is built.</summary>
     public static IDispatcher UI { get; private set; } = null!;
     public static string CacheDirectoryPath { get; private set; } = StartupCacheConfig.DefaultCacheDirectory;
+    public static WorkspaceLaunchOptions LaunchOptions { get; private set; } = WorkspaceLaunchOptions.Default;
+    public static WorkspaceStoragePaths StoragePaths { get; private set; } =
+        WorkspaceStoragePaths.FromCacheDirectory(StartupCacheConfig.DefaultCacheDirectory);
+    public static bool IsSandboxMode => LaunchOptions.IsSandboxMode;
+    public static string SandboxName => LaunchOptions.SandboxName;
     private static StartupCacheConfig _startupCacheConfig = new();
+
+    internal static bool TryInitializeLaunchOptions(string[]? args, out string? error)
+    {
+        if (!WorkspaceLaunchOptionsParser.TryParse(args, out var parsed, out error))
+            return false;
+        LaunchOptions = parsed;
+        return true;
+    }
 
     internal static bool TryRunWorkerMode(string[] args)
         => OnnxInferenceWorkerHost.TryRun(args);
@@ -87,22 +100,36 @@ public partial class App : Application
         => FFmpegManager.ShutdownOwnedProcessesAsync(timeout);
 
     internal static ServiceProvider ConfigureServices(string cacheDir)
+        => ConfigureServices(WorkspaceStoragePaths.FromCacheDirectory(cacheDir), isSandboxMode: false);
+
+    internal static ServiceProvider ConfigureServices(WorkspaceStoragePaths storagePaths, bool isSandboxMode = false)
     {
+        ArgumentNullException.ThrowIfNull(storagePaths);
         var services = new ServiceCollection();
+        var cacheDir = storagePaths.CacheDirectory;
 
         CacheDirectoryPath = cacheDir;
+        StoragePaths = storagePaths;
 
         // Register GBK encoding provider for CSV reading
         System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
 
         // Initialize ensemble logger
         Common.Helpers.AppLogger.Init(cacheDir);
+        if (isSandboxMode)
+        {
+            AppLogger.Info(
+                $"Sandbox mode active: name={SandboxName} cache={storagePaths.CacheDirectory} " +
+                $"models={storagePaths.PretrainedModelsDirectory} runtimes={storagePaths.RuntimesDirectory} " +
+                $"customStores={storagePaths.CustomStoresDirectory}");
+        }
 
         var dbPath = System.IO.Path.Combine(cacheDir, "data.db");
         System.IO.Directory.CreateDirectory(cacheDir);
 
-        // Migrate DB from previous cache dir (if user switched dirs) or old boot dir
-        if (!System.IO.File.Exists(dbPath))
+        // Migrate DB from previous cache dir (if user switched dirs) or old boot dir.
+        // Never migrate main library data into an isolated sandbox.
+        if (!isSandboxMode && !System.IO.File.Exists(dbPath))
         {
             MigrateDatabaseIfAvailable(dbPath);
         }
@@ -130,6 +157,7 @@ public partial class App : Application
         }
 
         services.AddSingleton<IDbContextFactory>(dbFactory);
+        services.AddSingleton(storagePaths);
 
         // UI dispatcher abstraction (allows Infrastructure services to marshal to UI thread)
         services.AddSingleton<IDispatcher, Helpers.AvaloniaDispatcher>();
@@ -165,7 +193,10 @@ public partial class App : Application
         services.AddSingleton<IRecognitionLibraryRepository, RecognitionLibraryRepository>();
 
         services.AddSingleton<IHashService, HashService>();
-        services.AddSingleton(new Qwen3VlEmbeddingService(cacheDir));
+        services.AddSingleton(new Qwen3VlEmbeddingService(
+            cacheDir,
+            modelsRootDirectory: storagePaths.PretrainedModelsDirectory,
+            runtimesRootDirectory: storagePaths.RuntimesDirectory));
         services.AddSingleton<ISemanticEmbeddingService>(sp => sp.GetRequiredService<Qwen3VlEmbeddingService>());
         var vectorsRoot = System.IO.Path.Combine(cacheDir, "vectors");
         services.AddSingleton<ISearchScopeResolver, DatabaseSearchScopeResolver>();
@@ -173,17 +204,18 @@ public partial class App : Application
         services.AddSingleton<ILightweightFeatureSidecarStore>(_ => new LightweightFeatureSidecarStore(vectorsRoot, dbFactory));
         services.AddSingleton<IVectorStorageMaintenanceService, VectorStorageMaintenanceService>();
         services.AddSingleton<ISimilarImageService, SimilarImageService>();
-        var modelsRoot = System.IO.Path.Combine(cacheDir, "models");
-        var onnxWorker = new OnnxWorkerClient(modelsRoot);
+        var pretrainedModelsRoot = storagePaths.PretrainedModelsDirectory;
+        var customStoresRoot = storagePaths.CustomStoresDirectory;
+        var onnxWorker = new OnnxWorkerClient(pretrainedModelsRoot);
         services.AddSingleton(onnxWorker);
-        services.AddSingleton(new SscdEmbeddingService(modelsRoot, onnxWorker));
+        services.AddSingleton(new SscdEmbeddingService(pretrainedModelsRoot, onnxWorker));
         services.AddSingleton<SscdIndexWriter>();
         services.AddSingleton<IRegionSearchService>(sp => new RegionSearchService(
             sp.GetRequiredService<IImageEmbeddingRepository>(),
             sp.GetRequiredService<ImageEmbeddingRepository>(),
             sp.GetRequiredService<SscdEmbeddingService>(),
             sp.GetRequiredService<PixaiTagService>(),
-            modelsRoot,
+            pretrainedModelsRoot,
             snapshots: null,
             sidecarStore: sp.GetRequiredService<ISidecarVectorStore>(),
             metaRepository: sp.GetRequiredService<IImageMetaReadRepository>(),
@@ -227,14 +259,14 @@ public partial class App : Application
         services.AddSingleton(chineseLib);
         services.AddSingleton<IChineseTagLibrary>(sp => sp.GetRequiredService<ChineseTagLibrary>());
         var artistStore = new ArtistEmbeddingStore(KaloscopeArtistConstants.EmbeddingDim);
-        LoadArtistStoreBestEffort(artistStore, chineseLib, modelsRoot);
+        LoadArtistStoreBestEffort(artistStore, chineseLib, customStoresRoot);
         services.AddSingleton(artistStore);
         services.AddSingleton<IArtistEmbeddingStore>(sp => sp.GetRequiredService<ArtistEmbeddingStore>());
         var characterStore = new CharacterEmbeddingStore();
-        LoadCharacterStoreBestEffort(characterStore, modelsRoot);
+        LoadCharacterStoreBestEffort(characterStore, customStoresRoot);
         services.AddSingleton(characterStore);
         services.AddSingleton<ICharacterEmbeddingStore>(sp => sp.GetRequiredService<CharacterEmbeddingStore>());
-        services.AddSingleton(new KaloscopeArtistService(modelsRoot, AppContext.BaseDirectory, onnxWorker));
+        services.AddSingleton(new KaloscopeArtistService(pretrainedModelsRoot, AppContext.BaseDirectory, onnxWorker));
         services.AddSingleton<IKaloscopeArtistService>(sp => sp.GetRequiredService<KaloscopeArtistService>());
         services.AddSingleton<IArtistMatchingService, ArtistMatchingService>();
         services.AddSingleton(new PixaiTagService(onnxWorker));
@@ -343,7 +375,7 @@ public partial class App : Application
                     desktopLifetime.Shutdown();
                     return;
                 }
-                Services = ConfigureServices(CacheDirectoryPath);
+                Services = ConfigureServices(StoragePaths, IsSandboxMode);
             }
             catch (Exception ex)
             {
@@ -354,7 +386,8 @@ public partial class App : Application
         }
         else
         {
-            Services = ConfigureServices(CacheDirectoryPath);
+            StoragePaths = LaunchOptions.BuildStoragePaths(CacheDirectoryPath);
+            Services = ConfigureServices(StoragePaths, IsSandboxMode);
         }
 
         ConfigureReadOnlyCacheFallback();
@@ -406,6 +439,11 @@ public partial class App : Application
                 DataContext = vm,
                 ScreenCaptureCoordinator = Services.GetRequiredService<ScreenCaptureCoordinator>()
             };
+            if (IsSandboxMode)
+            {
+                mainWindow.Title = $"图片管理工具 [沙盒: {SandboxName}]";
+                mainWindow.ApplySandboxIndicator(SandboxName, StoragePaths);
+            }
             ApplyStartupWindowSize(mainWindow, startupSettings);
             desktop.MainWindow = mainWindow;
             desktop.MainWindow.Closed += (_, _) => desktop.Shutdown();
@@ -448,16 +486,30 @@ public partial class App : Application
             Path.GetDirectoryName(StartupCacheConfig.ConfigPath) ?? "");
     }
 
-    public static string GetConfiguredCacheDirectory() => _startupCacheConfig.CacheDirectory;
+    public static string GetConfiguredCacheDirectory() =>
+        IsSandboxMode ? CacheDirectoryPath : _startupCacheConfig.CacheDirectory;
 
     public static string RequestCacheDirectoryChange(string path)
     {
+        if (IsSandboxMode)
+            throw new InvalidOperationException("沙盒隔离模式下禁止修改全局缓存目录。");
         _startupCacheConfig.RequestDirectoryChange(path, CacheDirectoryPath);
         return _startupCacheConfig.CacheDirectory;
     }
 
     private static async Task<bool> EnsureStartupCacheDirectoryAsync()
     {
+        if (IsSandboxMode)
+        {
+            var overridePath = LaunchOptions.CacheDirectoryOverride!;
+            if (!StartupCacheConfig.TryPrepareDirectory(overridePath, out var sandboxError))
+                throw new IOException(sandboxError);
+
+            CacheDirectoryPath = StartupCacheConfig.NormalizeDirectory(overridePath);
+            StoragePaths = LaunchOptions.BuildStoragePaths(CacheDirectoryPath);
+            return true;
+        }
+
         _startupCacheConfig = StartupCacheConfig.Load();
         // First launch uses LocalAppData directly. Explicit paths are never replaced
         // with an exe-relative Cache or CacheRecovery directory.
@@ -473,6 +525,7 @@ public partial class App : Application
 
         CacheDirectoryPath = StartupCacheConfig.NormalizeDirectory(_startupCacheConfig.CacheDirectory);
         _startupCacheConfig.CacheDirectory = CacheDirectoryPath;
+        StoragePaths = LaunchOptions.BuildStoragePaths(CacheDirectoryPath);
         if (!File.Exists(StartupCacheConfig.ConfigPath))
         {
             _startupCacheConfig.CachePromptShown = true;
@@ -483,6 +536,9 @@ public partial class App : Application
 
     private static async Task ShowStartupFailureAsync(Exception error)
     {
+        var displayCacheDir = IsSandboxMode
+            ? LaunchOptions.CacheDirectoryOverride ?? CacheDirectoryPath
+            : _startupCacheConfig.CacheDirectory;
         var window = new Window
         {
             Title = "无法打开缓存位置",
@@ -494,7 +550,7 @@ public partial class App : Application
         var panel = new StackPanel { Margin = new Avalonia.Thickness(20), Spacing = 16 };
         panel.Children.Add(new TextBlock
         {
-            Text = $"无法使用指定的缓存位置：{_startupCacheConfig.CacheDirectory}\n"
+            Text = $"无法使用指定的缓存位置：{displayCacheDir}\n"
                 + "原有数据和目录选择已保留。请根据下面的实际错误检查后重新启动。\n\n"
                 + error.GetBaseException().Message,
             TextWrapping = TextWrapping.Wrap
@@ -506,19 +562,35 @@ public partial class App : Application
 
     private static void ConfigureReadOnlyCacheFallback()
     {
-        var previous = _startupCacheConfig.PreviousCacheDirectory;
+        ConfigureReadOnlyCacheFallback(
+            Services,
+            IsSandboxMode,
+            CacheDirectoryPath,
+            _startupCacheConfig.PreviousCacheDirectory);
+    }
+
+    internal static void ConfigureReadOnlyCacheFallback(
+        IServiceProvider services,
+        bool isSandboxMode,
+        string activeCacheDirectory,
+        string? previousCacheDirectory)
+    {
+        if (isSandboxMode)
+            return;
+
+        var previous = previousCacheDirectory;
         if (string.IsNullOrWhiteSpace(previous)
             || string.Equals(previous.TrimEnd('\\', '/'),
-                CacheDirectoryPath.TrimEnd('\\', '/'),
+                activeCacheDirectory.TrimEnd('\\', '/'),
                 StringComparison.OrdinalIgnoreCase)
             || !Directory.Exists(previous))
         {
             return;
         }
 
-        var thumbnails = Services.GetRequiredService<ThumbnailCacheService>();
+        var thumbnails = services.GetRequiredService<ThumbnailCacheService>();
         thumbnails.ReadOnlyFallbackCacheDirectory = previous;
-        var videoFrames = Services.GetRequiredService<VideoOriginalFrameCacheService>();
+        var videoFrames = services.GetRequiredService<VideoOriginalFrameCacheService>();
         videoFrames.ReadOnlyFallbackCacheDirectory = previous;
         AppLogger.Info($"Using read-only legacy cache fallback: {previous}");
     }

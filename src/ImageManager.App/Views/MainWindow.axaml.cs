@@ -154,6 +154,15 @@ public partial class MainWindow : Window
         };
     }
 
+    internal void ApplySandboxIndicator(string sandboxName, WorkspaceStoragePaths paths)
+    {
+        SandboxBadgeText.Text = $"沙盒: {sandboxName}";
+        SandboxBadgeBorder.IsVisible = true;
+        ToolTip.SetTip(
+            WorkspaceTitleBarBorder,
+            $"沙盒隔离模式：{sandboxName}\n缓存目录：{paths.CacheDirectory}\n只读模型：{paths.PretrainedModelsDirectory}");
+    }
+
     protected override async void OnLoaded(RoutedEventArgs e)
     {
         base.OnLoaded(e);

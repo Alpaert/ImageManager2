@@ -48,13 +48,15 @@ public sealed class Qwen3VlEmbeddingService : ISemanticEmbeddingService
         TimeSpan? idleTimeout = null,
         int embeddingDimension = DefaultEmbeddingDimension,
         int minPixels = DefaultMinPixels,
-        int maxPixels = DefaultMaxPixels)
+        int maxPixels = DefaultMaxPixels,
+        string? modelsRootDirectory = null,
+        string? runtimesRootDirectory = null)
     {
         if (string.IsNullOrWhiteSpace(cacheDirectory))
             throw new ArgumentException("Cache directory is required.", nameof(cacheDirectory));
 
-        ModelDirectory = Path.Combine(cacheDirectory, "models", DefaultModelKey);
-        RuntimeDirectory = Path.Combine(cacheDirectory, "runtimes", "qwen3-vl", ".venv");
+        ModelDirectory = ResolveModelDirectory(cacheDirectory, modelsRootDirectory);
+        RuntimeDirectory = ResolveRuntimeDirectory(cacheDirectory, runtimesRootDirectory);
         _pythonExecutablePath = string.IsNullOrWhiteSpace(pythonExecutablePath)
             ? Path.Combine(RuntimeDirectory, "Scripts", "python.exe")
             : pythonExecutablePath;
@@ -65,6 +67,33 @@ public sealed class Qwen3VlEmbeddingService : ISemanticEmbeddingService
         EmbeddingDimension = embeddingDimension;
         _minPixels = minPixels;
         _maxPixels = maxPixels;
+    }
+
+    private static string ResolveModelDirectory(string cacheDirectory, string? modelsRootDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(modelsRootDirectory))
+            return Path.Combine(cacheDirectory, "models", DefaultModelKey);
+
+        var trimmed = Path.TrimEndingDirectorySeparator(modelsRootDirectory.Trim());
+        if (string.Equals(Path.GetFileName(trimmed), DefaultModelKey, StringComparison.OrdinalIgnoreCase))
+            return trimmed;
+
+        return Path.Combine(trimmed, DefaultModelKey);
+    }
+
+    private static string ResolveRuntimeDirectory(string cacheDirectory, string? runtimesRootDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(runtimesRootDirectory))
+            return Path.Combine(cacheDirectory, "runtimes", "qwen3-vl", ".venv");
+
+        var trimmed = Path.TrimEndingDirectorySeparator(runtimesRootDirectory.Trim());
+        if (string.Equals(Path.GetFileName(trimmed), ".venv", StringComparison.OrdinalIgnoreCase) ||
+            File.Exists(Path.Combine(trimmed, "Scripts", "python.exe")))
+        {
+            return trimmed;
+        }
+
+        return Path.Combine(trimmed, "qwen3-vl", ".venv");
     }
 
     public string ModelKey => DefaultModelKey;

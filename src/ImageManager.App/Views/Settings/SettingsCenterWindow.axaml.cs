@@ -101,7 +101,7 @@ public partial class SettingsCenterWindow : Window
 
     private async void BtnBrowseCachePath_Click(object? sender, RoutedEventArgs e)
     {
-        if (Vm is not { } vm)
+        if (Vm is not { } vm || !vm.AiAndStorage.CanEditCachePath)
             return;
 
         var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions

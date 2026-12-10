@@ -21,6 +21,17 @@ sealed class Program
         if (App.TryRunWorkerMode(args))
             return;
 
+        if (!App.TryInitializeLaunchOptions(args, out var launchArgError))
+        {
+            MessageBox(
+                IntPtr.Zero,
+                $"启动参数无效：{launchArgError}\n程序未启动，原有主库配置与数据未受影响。",
+                "ImageManager",
+                0x00000010);
+            Environment.ExitCode = 2;
+            return;
+        }
+
         using var singleInstanceMutex = new Mutex(
             initiallyOwned: true,
             SingleInstanceMutexName,

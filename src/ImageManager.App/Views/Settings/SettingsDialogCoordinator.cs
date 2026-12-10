@@ -494,7 +494,7 @@ internal sealed class SettingsDialogCoordinator
                     s.KaloscopeAutoReleaseSessionOnIdle = aiStorageVm.KaloscopeAutoReleaseSessionOnIdle;
                     await vm.SaveSettingsAsync();
 
-                    if (pathChanged)
+                    if (pathChanged && !App.IsSandboxMode)
                     {
                         App.RequestCacheDirectoryChange(selectedCachePath);
                         await ShowInfoDialogAsync(
@@ -515,7 +515,11 @@ internal sealed class SettingsDialogCoordinator
             vm.AppSettings.KaloscopeBuiltInProbThreshold,
             vm.AppSettings.KaloscopeBatchSize,
             vm.AppSettings.KaloscopeGpuMemLimitMb,
-            vm.AppSettings.KaloscopeAutoReleaseSessionOnIdle);
+            vm.AppSettings.KaloscopeAutoReleaseSessionOnIdle,
+            isCachePathReadOnly: App.IsSandboxMode,
+            cachePathModeHint: App.IsSandboxMode
+                ? $"当前处于沙盒隔离模式（{App.SandboxName}），缓存目录由启动参数锁定，无法在此修改全局配置。\n只读共享模型目录：{App.StoragePaths.PretrainedModelsDirectory}"
+                : null);
 
         var shortcutVm = new ShortcutSettingViewModel(
             vm.AppSettings.ShortcutBindings ?? new Dictionary<string, string>(),

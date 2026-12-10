@@ -32,6 +32,7 @@ public class AutoTagOrchestrator : IAutoTagOrchestrator, IDisposable
     private readonly IImageEmbeddingRepository _embeddingRepo;
     private readonly IMessenger _messenger;
     private readonly IKaloscopeArtistService? _kaloscopeService;
+    private readonly WorkspaceStoragePaths? _storagePaths;
     private const string EmbeddingModelKey = "pixai";
     private const string EmbeddingModelVersion = "v0.9";
     private TagMode _currentMode = TagMode.Ensemble;
@@ -63,7 +64,8 @@ public class AutoTagOrchestrator : IAutoTagOrchestrator, IDisposable
         PixaiTagService pixaiService,
         IImageEmbeddingRepository embeddingRepo,
         IMessenger messenger,
-        IKaloscopeArtistService? kaloscopeService = null)
+        IKaloscopeArtistService? kaloscopeService = null,
+        WorkspaceStoragePaths? storagePaths = null)
     {
         _pipeline = pipeline;
         _metaRepo = metaRepo;
@@ -81,6 +83,7 @@ public class AutoTagOrchestrator : IAutoTagOrchestrator, IDisposable
         _embeddingRepo = embeddingRepo;
         _messenger = messenger;
         _kaloscopeService = kaloscopeService;
+        _storagePaths = storagePaths;
 
         // Wire pipeline progress → messenger
         _pipeline.ProgressChanged += p =>
@@ -133,7 +136,7 @@ public class AutoTagOrchestrator : IAutoTagOrchestrator, IDisposable
     }
 
     public string ModelPath =>
-        Path.Combine(_thumbCache.CacheDirectory, "models");
+        _storagePaths?.PretrainedModelsDirectory ?? Path.Combine(_thumbCache.CacheDirectory, "models");
 
     public bool IsModelLoaded => _tagService.IsModelLoaded;
 

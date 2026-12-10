@@ -298,7 +298,7 @@
                 Background="{DynamicResource WorkspaceSidebarBrush}">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Top" Margin="12,0,12,5">
-                    <Border Height="68" Padding="7,8,0,0" Background="Transparent"
+                    <Border x:Name="WorkspaceTitleBarBorder" Height="68" Padding="7,8,0,0" Background="Transparent"
                             chrome:WindowDecorationProperties.ElementRole="TitleBar">
                         <StackPanel Orientation="Horizontal" Spacing="9" IsHitTestVisible="False">
                             <Border Width="26" Height="26" CornerRadius="6" Margin="0,0,0,4"
@@ -307,8 +307,15 @@
                                            Foreground="{DynamicResource WorkspaceButtonFgBrush}"
                                            HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
-                            <TextBlock Text="ImageManager2" FontSize="15" FontWeight="SemiBold"
-                                       Margin="0,0,0,4" VerticalAlignment="Center"/>
+                            <StackPanel VerticalAlignment="Center" Spacing="2" Margin="0,0,0,4">
+                                <TextBlock Text="ImageManager2" FontSize="15" FontWeight="SemiBold"/>
+                                <Border x:Name="SandboxBadgeBorder" IsVisible="False" HorizontalAlignment="Left"
+                                        Padding="6,1" CornerRadius="4"
+                                        Background="#33F59E0B" BorderBrush="#CCF59E0B" BorderThickness="1">
+                                    <TextBlock x:Name="SandboxBadgeText" FontSize="10" FontWeight="SemiBold"
+                                               Foreground="#FFF59E0B" TextTrimming="CharacterEllipsis" MaxWidth="136"/>
+                                </Border>
+                            </StackPanel>
                         </StackPanel>
                     </Border>
                     <Border Height="34" Padding="10,0" CornerRadius="6"
