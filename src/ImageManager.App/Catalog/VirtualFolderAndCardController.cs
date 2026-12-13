@@ -70,7 +70,12 @@ internal sealed class VirtualFolderAndCardController
             }
             ct.ThrowIfCancellationRequested();
             _syncingVirtualTreeSelection = true;
-            try { _lstVirtualFolders.SelectedItem = node; }
+            try
+            {
+                _lstVirtualFolders.SelectedItem = node;
+                if (node != null)
+                    _lstVirtualFolders.ScrollIntoView(node);
+            }
             finally { _syncingVirtualTreeSelection = false; }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }

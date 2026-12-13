@@ -246,9 +246,11 @@ public sealed class ArtistMatchingService : IArtistMatchingService
                             int? top1ClassId = candidate.HasValidPrediction ? candidate.CachedTop1ClassId : null;
                             float? top1Prob = candidate.HasValidPrediction ? candidate.CachedTop1Prob : null;
 
-                            var (tagName, tagSource) = ResolveTag(cachedStyle, top1ClassId, top1Prob, request);
-                            (tagName, tagSource) = ApplyArtistSuppression(
-                                suppressedArtists, candidate.ImageMetaId, tagName, tagSource);
+                            HashSet<string>? suppressedSet = null;
+                            suppressedArtists?.TryGetValue(candidate.ImageMetaId, out suppressedSet);
+
+                            var (tagName, tagSource) = ResolveTag(
+                                cachedStyle, top1ClassId, top1Prob, request, suppressedSet);
 
                             cachedHitCount++;
                             if (tagSource == KaloscopeArtistConstants.SelfTrainedTagSource)
@@ -372,13 +374,15 @@ public sealed class ArtistMatchingService : IArtistMatchingService
                                         candidate.LastWriteTicks,
                                         candidate.SourceRevision));
 
+                                    HashSet<string>? suppressedSet = null;
+                                    suppressedArtists?.TryGetValue(candidate.ImageMetaId, out suppressedSet);
+
                                     var (tagName, tagSource) = ResolveTag(
                                         infer.StyleEmbedding256,
                                         infer.Top1ClassId,
                                         infer.Top1Prob,
-                                        request);
-                                    (tagName, tagSource) = ApplyArtistSuppression(
-                                        suppressedArtists, candidate.ImageMetaId, tagName, tagSource);
+                                        request,
+                                        suppressedSet);
 
                                     if (tagSource == KaloscopeArtistConstants.SelfTrainedTagSource)
                                         matchedSelfTrainedCount++;
@@ -490,29 +494,12 @@ public sealed class ArtistMatchingService : IArtistMatchingService
             string.Equals(current[0].TagSource, targetSource, StringComparison.Ordinal);
     }
 
-    private static (string? TagName, string? TagSource) ApplyArtistSuppression(
-        IReadOnlyDictionary<long, HashSet<string>>? suppressedArtists,
-        long imageMetaId,
-        string? tagName,
-        string? tagSource)
-    {
-        if (string.IsNullOrWhiteSpace(tagName) ||
-            suppressedArtists == null ||
-            !suppressedArtists.TryGetValue(imageMetaId, out var suppressedSet))
-        {
-            return (tagName, tagSource);
-        }
-
-        return suppressedSet.Contains(tagName.Trim())
-            ? (null, null)
-            : (tagName, tagSource);
-    }
-
     private (string? TagName, string? TagSource) ResolveTag(
         float[]? styleEmbedding,
         int? top1ClassId,
         float? top1Prob,
-        ArtistMatchRequest request)
+        ArtistMatchRequest request,
+        IReadOnlySet<string>? suppressedTagNames)
     {
         return KaloscopeArtistResolver.Resolve(
             styleEmbedding is { Length: KaloscopeArtistConstants.EmbeddingDim }
@@ -526,7 +513,8 @@ public sealed class ArtistMatchingService : IArtistMatchingService
             request.SimilarityThreshold,
             request.MarginThreshold,
             request.EnableBuiltInFallback,
-            request.BuiltInProbThreshold);
+            request.BuiltInProbThreshold,
+            suppressedTagNames);
     }
 
     private static bool MatchesDiskFileState(string filePath, long expectedSize, long expectedLastWriteTicks)

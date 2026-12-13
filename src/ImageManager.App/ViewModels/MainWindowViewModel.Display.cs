@@ -476,32 +476,4 @@ partial void OnCornerRadiusDipChanged(double value)
         NotifyFolderSectionSearchStateChanged();
         NotifyWorkspaceLocationChanged();
     }
-
-    partial void OnFolderSearchTextChanged(string value)
-    {
-        FolderSearchSuggestions.Clear();
-        var keyword = value?.Trim();
-        if (string.IsNullOrEmpty(keyword))
-        {
-            IsFolderSearchPopupOpen = false;
-            return;
-        }
-        foreach (var root in FolderTree)
-            CollectLoadedNodes(root, FolderSearchSuggestions, keyword);
-        IsFolderSearchPopupOpen = FolderSearchSuggestions.Count > 0;
-    }
-
-    private static void CollectLoadedNodes(FolderTreeNode node,
-        ObservableCollection<FolderTreeNode> results, string keyword)
-    {
-        if (node.DisplayName.Contains(keyword, StringComparison.OrdinalIgnoreCase))
-            results.Add(node);
-        foreach (var child in node.Children)
-        {
-            if (child.DisplayName != "...") // skip placeholder
-                CollectLoadedNodes(child, results, keyword);
-        }
-    }
-
-
 }

@@ -1,0 +1,297 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:ImageManager.App.Controls"
+             xmlns:recog="using:ImageManager.App.Recognition"
+             xmlns:conv="using:ImageManager.App.Converters"
+             x:Class="ImageManager.App.Recognition.EntryCalibrationPanel"
+             x:DataType="recog:EntryCalibrationAndNegativesViewModel">
+
+    <UserControl.Resources>
+        <conv:ByteArrayToBitmapConverter x:Key="BytesToBitmap"/>
+    </UserControl.Resources>
+
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="12" Margin="0,2,2,8">
+
+            <!-- Status / Guidance Banner -->
+            <Border IsVisible="{Binding StatusBannerText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                    Padding="10,7" CornerRadius="6"
+                    Background="{DynamicResource SelectedBgBrush}"
+                    BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1">
+                <TextBlock Text="{Binding StatusBannerText}" FontSize="12" TextWrapping="Wrap"/>
+            </Border>
+
+            <!-- 1. Per-Entry Independent Threshold & Auto Calibration -->
+            <Border Padding="12" CornerRadius="7"
+                    Background="{DynamicResource ChildWindowSurfaceBrush}"
+                    BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
+                <StackPanel Spacing="8">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="① 条目独立阈值校准（零过抑制风险）" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                            <TextBlock Text="{Binding LooSummaryText}" FontSize="12"
+                                       Foreground="{DynamicResource MutedFgBrush}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <TextBlock Grid.Column="1" Text="{Binding GlobalThresholdHintText}" FontSize="12"
+                                   Foreground="{DynamicResource MutedFgBrush}" VerticalAlignment="Top"/>
+                    </Grid>
+
+                    <Border IsVisible="{Binding SuggestedReasonText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                            Padding="9,6" CornerRadius="5"
+                            BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <TextBlock Text="{Binding SuggestedReasonText}" FontSize="12"
+                                       Foreground="{DynamicResource SecondaryFgBrush}" TextWrapping="Wrap"
+                                       VerticalAlignment="Center"/>
+                            <Button Grid.Column="1" Content="{Binding ApplySuggestedButtonText}"
+                                    IsVisible="{Binding HasSuggestedThreshold}"
+                                    IsEnabled="{Binding !IsBusy}"
+                                    FontSize="12" Padding="9,3" Classes="accent"
+                                    Command="{Binding ApplySuggestedThresholdCommand}"/>
+                        </Grid>
+                    </Border>
+
+                    <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+                        <CheckBox Grid.Column="0" Content="为此条目单独设置阈值"
+                                  IsChecked="{Binding UseCustomThreshold, Mode=TwoWay}"
+                                  IsEnabled="{Binding !IsBusy}" FontSize="12" VerticalAlignment="Center"/>
+                        <Slider Grid.Column="1" Minimum="0.10" Maximum="0.95"
+                                TickFrequency="0.01" IsSnapToTickEnabled="True"
+                                Value="{Binding CustomThresholdValue, Mode=TwoWay}"
+                                IsEnabled="{Binding UseCustomThreshold}" VerticalAlignment="Center"/>
+                        <TextBlock Grid.Column="2" Text="{Binding CustomThresholdValue, StringFormat='{}{0:0.00}'}"
+                                   FontSize="12" FontWeight="SemiBold" Width="38" VerticalAlignment="Center"/>
+                        <Button Grid.Column="3" Content="恢复全局" FontSize="12" Padding="8,3"
+                                IsEnabled="{Binding UseCustomThreshold}"
+                                Command="{Binding ResetToGlobalThresholdCommand}"/>
+                    </Grid>
+
+                    <TextBlock Text="{Binding EffectiveThresholdText}" FontSize="12"
+                               Foreground="{DynamicResource MutedFgBrush}"/>
+                </StackPanel>
+            </Border>
+
+            <!-- 2. Three-Lock Guarded Negative Cache -->
+            <Border Padding="12" CornerRadius="7"
+                    Background="{DynamicResource ChildWindowSurfaceBrush}"
+                    BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
+                <StackPanel Spacing="8">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="② 三把锁护栏负缓存（仅拦截灰区明显撞脸错图）" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                            <TextBlock Text="默认关闭；建议先点击下方「全库影响预览」确认 0 误杀后再启用"
+                                       FontSize="12" Foreground="{DynamicResource MutedFgBrush}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <CheckBox Grid.Column="1" Content="启用护栏负缓存"
+                                  IsChecked="{Binding NegativeCacheEnabled, Mode=TwoWay}"
+                                  IsEnabled="{Binding !IsBusy}" FontSize="12" VerticalAlignment="Top"/>
+                    </Grid>
+
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                        <TextBlock Grid.Column="0" Text="安全余量 δ（越大越保守，推荐 0.03）" FontSize="12"
+                                   Foreground="{DynamicResource SecondaryFgBrush}" VerticalAlignment="Center"/>
+                        <Slider Grid.Column="1" Minimum="0.00" Maximum="0.10"
+                                TickFrequency="0.01" IsSnapToTickEnabled="True"
+                                Value="{Binding NegativeMarginDelta, Mode=TwoWay}"
+                                IsEnabled="{Binding NegativeCacheEnabled}" VerticalAlignment="Center"/>
+                        <TextBlock Grid.Column="2" Text="{Binding NegativeMarginDelta, StringFormat='{}{0:0.00}'}"
+                                   FontSize="12" FontWeight="SemiBold" Width="38" VerticalAlignment="Center"/>
+                    </Grid>
+
+                    <StackPanel Spacing="3">
+                        <TextBlock Text="{Binding Lock1SummaryText}" FontSize="12" Foreground="{DynamicResource MutedFgBrush}" TextWrapping="Wrap"/>
+                        <TextBlock Text="{Binding Lock2SummaryText}" FontSize="12" Foreground="{DynamicResource MutedFgBrush}" TextWrapping="Wrap"/>
+                        <TextBlock Text="{Binding Lock3SummaryText}" FontSize="12" Foreground="{DynamicResource MutedFgBrush}" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- 3. Full-Library Dry-Run Impact Preview & Apply -->
+            <Border Padding="12" CornerRadius="7"
+                    Background="{DynamicResource ChildWindowSurfaceBrush}"
+                    BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
+                <StackPanel Spacing="9">
+                    <StackPanel x:Name="DryRunHeaderTextPanel" Spacing="2">
+                        <TextBlock Text="③ 全库影响预览与生效（纯 CPU 试算，先看缩略图再拍板）" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                        <TextBlock Text="撤销清单按正相似度从高到低排序，最容易误杀的高分图排在最前面"
+                                   FontSize="12" Foreground="{DynamicResource MutedFgBrush}" TextWrapping="Wrap"/>
+                    </StackPanel>
+
+                    <WrapPanel x:Name="DryRunActionButtonsPanel" Orientation="Horizontal" Margin="0,0,0,-4">
+                        <Button Content="全库影响预览" FontSize="12" Padding="10,5" Margin="0,0,8,4"
+                                IsVisible="{Binding !IsPreviewing}"
+                                IsEnabled="{Binding CanRunDryRun}"
+                                Command="{Binding RunDryRunPreviewCommand}"/>
+                        <Button Content="停止预览" FontSize="12" Padding="10,5" Margin="0,0,8,4"
+                                IsVisible="{Binding IsPreviewing}"
+                                Command="{Binding CancelDryRunCommand}"/>
+                        <Button Content="仅保存配置" FontSize="12" Padding="10,5" Margin="0,0,8,4"
+                                IsEnabled="{Binding CanApply}"
+                                Command="{Binding SaveConfigOnlyCommand}"/>
+                        <Button Content="保存并刷新当前条目标签" Classes="accent" FontSize="12" Padding="10,5" Margin="0,0,0,4"
+                                IsEnabled="{Binding CanApply}"
+                                Command="{Binding SaveAndSyncTagsCommand}"/>
+                    </WrapPanel>
+
+                    <ProgressBar IsIndeterminate="True" Height="4" IsVisible="{Binding IsBusy}"/>
+
+                    <StackPanel IsVisible="{Binding HasDryRunReport}" Spacing="8">
+                        <Border Padding="10,7" CornerRadius="5"
+                                Background="#142563EB" BorderBrush="#442563EB" BorderThickness="1">
+                            <StackPanel Spacing="2">
+                                <TextBlock Text="{Binding DryRunSummaryHeadline}" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                <TextBlock Text="{Binding DryRunSubHeadline}" FontSize="12" Foreground="{DynamicResource MutedFgBrush}" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Button Content="{Binding RevokeTabText}" FontSize="12" Padding="9,3"
+                                    Click="SwitchBucketRevoke_Click"/>
+                            <Button Content="{Binding AddTabText}" FontSize="12" Padding="9,3"
+                                    Click="SwitchBucketAdd_Click"/>
+                        </StackPanel>
+
+                        <TextBlock IsVisible="{Binding IsDryRunBucketEmpty}" Text="{Binding DryRunEmptyText}"
+                                   FontSize="12" Foreground="{DynamicResource MutedFgBrush}"/>
+
+                        <ItemsControl ItemsSource="{Binding VisibleDryRunItems}" IsVisible="{Binding !IsDryRunBucketEmpty}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <controls:ResponsiveCardGridPanel MinItemWidth="162" ItemSpacing="8"
+                                                                      ImageAspectRatio="1.32" ImageHorizontalInset="14"/>
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="recog:DryRunAffectedItemViewModel">
+                                    <Border Padding="6" CornerRadius="6"
+                                            BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
+                                        <StackPanel Spacing="4">
+                                            <Grid Height="{Binding $self.(controls:ResponsiveCardGridPanel.ImageHeight)}">
+                                                <Border CornerRadius="4" Background="{DynamicResource ChildWindowSurfaceBrush}" ClipToBounds="True"
+                                                        Cursor="Hand" ToolTip.Tip="双击查看大图"
+                                                        DoubleTapped="DryRunPreview_DoubleTapped">
+                                                    <Image Source="{Binding ThumbnailData, Converter={StaticResource BytesToBitmap}}"
+                                                           Stretch="UniformToFill"/>
+                                                </Border>
+                                                <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="4"
+                                                        Padding="5,1" CornerRadius="4" Background="#CC1E1E24"
+                                                        IsHitTestVisible="False">
+                                                    <TextBlock Text="{Binding BadgeText}" FontSize="11" Foreground="White"/>
+                                                </Border>
+                                            </Grid>
+                                            <TextBlock Text="{Binding DetailText}" FontSize="11"
+                                                       Foreground="{DynamicResource SecondaryFgBrush}" TextWrapping="Wrap"/>
+                                            <TextBlock Text="{Binding FileName}" FontSize="11"
+                                                       Foreground="{DynamicResource MutedFgBrush}"
+                                                       TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding FilePath}"/>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- 4. Visual Negative Sample Review ("错题本") -->
+            <Border Padding="12" CornerRadius="7"
+                    DataContext="{Binding SuppressedVm}"
+                    Background="{DynamicResource ChildWindowSurfaceBrush}"
+                    BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
+                <StackPanel Spacing="9" x:DataType="recog:EntrySuppressedSamplesViewModel">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <WrapPanel x:Name="SuppressedHeaderLeftPanel" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,-4">
+                            <TextBlock Text="{Binding SuppressedCountText}" FontSize="13" FontWeight="SemiBold"
+                                       TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,10,4"/>
+                            <ComboBox x:Name="CmbSuppressedFilter" SelectedIndex="{Binding SuppressedFilterIndex, Mode=TwoWay}"
+                                      FontSize="12" Width="148" Margin="0,0,0,4">
+                                <ComboBoxItem Content="全部抑制样本"/>
+                                <ComboBoxItem Content="参与负缓存"/>
+                                <ComboBoxItem Content="仅单图拉黑"/>
+                                <ComboBoxItem Content="疑似正图(已跳过)"/>
+                            </ComboBox>
+                        </WrapPanel>
+                        <StackPanel x:Name="SuppressedHeaderActionsPanel" Grid.Column="1" Orientation="Horizontal" Spacing="6"
+                                    VerticalAlignment="Top" IsVisible="{Binding HasSuppressedSamples}">
+                            <Button Content="全选当前" FontSize="12" Padding="8,3" Command="{Binding SelectAllVisibleSuppressedCommand}"/>
+                            <Button Content="取消选择" FontSize="12" Padding="8,3" Command="{Binding ClearSuppressedSelectionCommand}"/>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Batch Actions Bar for Selected Negative Samples -->
+                    <WrapPanel Orientation="Horizontal" IsVisible="{Binding HasSuppressedSamples}">
+                        <Button Content="移出负缓存（保留单图拉黑）" FontSize="12" Padding="8,4" Margin="0,0,6,4"
+                                IsEnabled="{Binding HasSelectedSuppressed}"
+                                Command="{Binding ExcludeSelectedFromCacheCommand}"/>
+                        <Button Content="重新纳入负缓存" FontSize="12" Padding="8,4" Margin="0,0,6,4"
+                                IsEnabled="{Binding HasSelectedSuppressed}"
+                                Command="{Binding IncludeSelectedInCacheCommand}"/>
+                        <Button Content="完全解除抑制" FontSize="12" Padding="8,4" Margin="0,0,6,4"
+                                IsEnabled="{Binding HasSelectedSuppressed}"
+                                Command="{Binding UnsuppressSelectedCommand}"/>
+                        <Button Content="一键转建为新条目 / 并入条目…" Classes="accent" FontSize="12" Padding="9,4" Margin="0,0,6,4"
+                                IsEnabled="{Binding HasSelectedSuppressed}"
+                                Command="{Binding PromoteSelectedToEntryCommand}"/>
+                    </WrapPanel>
+
+                    <TextBlock IsVisible="{Binding !HasSuppressedSamples}"
+                               Text="该条目暂无历史抑制记录。平时在主界面删除该条目的误判标签后，会自动收集到这里供审查与校准。"
+                               FontSize="12" Foreground="{DynamicResource MutedFgBrush}" TextWrapping="Wrap"/>
+
+                    <ItemsControl ItemsSource="{Binding FilteredSuppressedItems}" IsVisible="{Binding HasSuppressedSamples}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <controls:ResponsiveCardGridPanel MinItemWidth="172" ItemSpacing="8"
+                                                                  ImageAspectRatio="1.38" ImageHorizontalInset="14"/>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="recog:SuppressedSampleCardViewModel">
+                                <Border Padding="6" CornerRadius="6"
+                                        BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
+                                    <StackPanel Spacing="4">
+                                        <Grid Height="{Binding $self.(controls:ResponsiveCardGridPanel.ImageHeight)}">
+                                            <Border CornerRadius="4" Background="{DynamicResource ChildWindowSurfaceBrush}" ClipToBounds="True"
+                                                    Cursor="Hand" ToolTip.Tip="双击查看大图"
+                                                    DoubleTapped="SuppressedPreview_DoubleTapped">
+                                                <Image Source="{Binding ThumbnailData, Converter={StaticResource BytesToBitmap}}"
+                                                       Stretch="UniformToFill"/>
+                                            </Border>
+                                            <CheckBox HorizontalAlignment="Left" VerticalAlignment="Top" Margin="4"
+                                                      IsChecked="{Binding IsSelected, Mode=TwoWay}"/>
+                                            <Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="4"
+                                                    Padding="5,1" CornerRadius="4" Background="#CC1E1E24"
+                                                    IsHitTestVisible="False">
+                                                <TextBlock Text="{Binding StatusBadgeText}" FontSize="11" Foreground="White"/>
+                                            </Border>
+                                        </Grid>
+
+                                        <TextBlock Text="{Binding SimilarityText}" FontSize="11"
+                                                   Foreground="{DynamicResource SecondaryFgBrush}" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding FileName}" FontSize="11"
+                                                   Foreground="{DynamicResource MutedFgBrush}"
+                                                   TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding FilePath}"/>
+
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                            <Button Grid.Column="0" Content="{Binding ToggleExcludeButtonText}"
+                                                    FontSize="11" Padding="5,2" HorizontalAlignment="Stretch"
+                                                    Click="ToggleSingleExclude_Click"/>
+                                            <Button Grid.Column="1" Content="解除" FontSize="11" Padding="6,2"
+                                                    ToolTip.Tip="完全解除单图抑制"
+                                                    Click="UnsuppressSingle_Click"/>
+                                        </Grid>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <Button HorizontalAlignment="Center"
+                            Content="{Binding LoadMoreSuppressedText}"
+                            IsVisible="{Binding HasMoreSuppressed}"
+                            Command="{Binding LoadMoreSuppressedCommand}"/>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

@@ -638,6 +638,9 @@ public class AutoTagPipelineService : IDisposable
 
             var tagBatch = writes.Select(k =>
             {
+                HashSet<string>? suppressedSet = null;
+                suppressedMap?.TryGetValue(k.ImageMetaId, out suppressedSet);
+
                 var (tagName, tagSource) = KaloscopeArtistResolver.Resolve(
                     k.Inference.StyleEmbedding256,
                     k.Inference.Top1ClassId,
@@ -648,15 +651,8 @@ public class AutoTagPipelineService : IDisposable
                     _kaloscopeOptions.ArtistSimilarityThreshold,
                     _kaloscopeOptions.ArtistMarginThreshold,
                     _kaloscopeOptions.EnableBuiltInFallback,
-                    _kaloscopeOptions.BuiltInProbThreshold);
-                if (!string.IsNullOrWhiteSpace(tagName) &&
-                    suppressedMap != null &&
-                    suppressedMap.TryGetValue(k.ImageMetaId, out var suppressedSet) &&
-                    suppressedSet.Contains(tagName.Trim()))
-                {
-                    tagName = null;
-                    tagSource = null;
-                }
+                    _kaloscopeOptions.BuiltInProbThreshold,
+                    suppressedSet);
                 return new KaloscopeTagReplacement(k.ImageMetaId, k.SourceRevision, tagName, tagSource);
             }).ToArray();
             await _embeddingRepo.ReplaceKaloscopeArtistTagsAsync(tagBatch, ct);

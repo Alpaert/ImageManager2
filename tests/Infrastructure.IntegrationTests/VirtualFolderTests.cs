@@ -61,6 +61,43 @@ public sealed class VirtualFolderTests : IDisposable
     }
 
     [Fact]
+    public async Task SearchByKeywordMatchesDeepSubstringsPathsAndLiteralWildcards()
+    {
+        var root = await _folders.CreateAsync(null, "人物");
+        var game = await _folders.CreateAsync(root.Id, "游戏");
+        var endfield = await _folders.CreateAsync(game.Id, "终末地");
+        var perlica = await _folders.CreateAsync(endfield.Id, "佩丽卡");
+        var si = await _folders.CreateAsync(endfield.Id, "祀");
+        var literal = await _folders.CreateAsync(game.Id, "100%_限定");
+
+        // Substring match inside deeply nested leaf (not prefix)
+        var subHits = await _folders.SearchByKeywordAsync("丽卡");
+        Assert.Single(subHits);
+        Assert.Equal(perlica.Id, subHits[0].Id);
+        Assert.Equal("人物 / 游戏 / 终末地 / 佩丽卡", subHits[0].FullPath);
+
+        // Parent name match ranks exact parent first, followed by descendant collections
+        var pathHits = await _folders.SearchByKeywordAsync("终末地");
+        Assert.Equal(3, pathHits.Count);
+        Assert.Equal(endfield.Id, pathHits[0].Id);
+        Assert.Contains(pathHits, m => m.Id == perlica.Id);
+        Assert.Contains(pathHits, m => m.Id == si.Id);
+
+        // Multi-token path disambiguation
+        var multiHits = await _folders.SearchByKeywordAsync("终末地 佩丽卡");
+        Assert.Single(multiHits);
+        Assert.Equal(perlica.Id, multiHits[0].Id);
+
+        // Literal wildcard chars do not behave like SQL LIKE
+        Assert.Equal(literal.Id, Assert.Single(await _folders.SearchByKeywordAsync("100%_")).Id);
+        Assert.Empty(await _folders.SearchByKeywordAsync("100_"));
+
+        // Max results limit is respected
+        var limited = await _folders.SearchByKeywordAsync("游戏", maxResults: 2);
+        Assert.Equal(2, limited.Count);
+    }
+
+    [Fact]
     public async Task MembershipIsAtomicIdempotentAndPreservesPersonalMetadata()
     {
         var root = await _folders.CreateAsync(null, "root");
@@ -187,7 +224,7 @@ public sealed class VirtualFolderTests : IDisposable
         await c.ExecuteAsync("DROP TABLE VirtualFolderMember; DROP TABLE VirtualFolder; PRAGMA user_version=2;");
         DatabaseInitializer.Initialize(c);
         DatabaseInitializer.Initialize(c);
-        Assert.Equal(7, await c.ExecuteScalarAsync<int>("PRAGMA user_version"));
+        Assert.Equal(8, await c.ExecuteScalarAsync<int>("PRAGMA user_version"));
         Assert.Equal(5, (await _media.GetByPathAsync(path))!.PersonalRating);
         Assert.Empty(await _folders.GetChildrenAsync(null));
     }

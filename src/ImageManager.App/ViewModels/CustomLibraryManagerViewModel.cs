@@ -3,83 +3,13 @@ using System.IO;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ImageManager.App.Converters;
+using ImageManager.App.Recognition;
 using ImageManager.Common.Helpers;
 using ImageManager.Core.Models;
+using ImageManager.Core.Recognition;
 using ImageManager.Core.Services;
 
 namespace ImageManager.App.ViewModels;
-
-public sealed record DeleteEntryConfirmRequest(string EntryName, bool IsBuilt, int MatchedTagCount);
-
-public sealed record DeleteEntryConfirmDecision(bool Confirmed, bool ClearAutoTags);
-
-public sealed record EntryListItemViewModel(
-    long Id,
-    LibraryBuildTarget Target,
-    string Name,
-    bool IsBuilt,
-    int BuiltSampleCount,
-    int FolderCount,
-    int FolderImageCount,
-    int DirectLinkCount,
-    int CollectionCount,
-    int CollectionImageCount,
-    int DedupSampleCount,
-    RecognitionEntrySyncState SyncState,
-    int MatchedTagCount)
-{
-    public bool IsPending => SyncState == RecognitionEntrySyncState.Pending;
-    public bool IsChanged => SyncState == RecognitionEntrySyncState.Changed;
-    public bool IsSynced => SyncState == RecognitionEntrySyncState.Synced;
-    public bool IsEmpty => SyncState == RecognitionEntrySyncState.Empty;
-    public bool NeedsBuild => SyncState is RecognitionEntrySyncState.Pending or RecognitionEntrySyncState.Changed;
-    public bool HasFolders => FolderCount > 0;
-    public bool HasDirectLinks => DirectLinkCount > 0;
-    public bool HasCollections => CollectionCount > 0;
-    public bool HasNoSources => FolderCount == 0 && DirectLinkCount == 0 && CollectionCount == 0;
-
-    public string StatusLabel => SyncState switch
-    {
-        RecognitionEntrySyncState.Pending => "待建库",
-        RecognitionEntrySyncState.Changed => "有变动",
-        RecognitionEntrySyncState.Synced => "已同步",
-        _ => "无样本"
-    };
-
-    public string FolderBadgeText => $"文件夹 {FolderImageCount}";
-    public string DirectLinkBadgeText => $"直链 {DirectLinkCount}";
-    public string CollectionBadgeText => $"合集 {CollectionImageCount}";
-
-    public string SubMetaText => IsBuilt
-        ? (DedupSampleCount == 0 && BuiltSampleCount > 0 && HasNoSources
-            ? $"已入库 {BuiltSampleCount} 张 · 命中 {MatchedTagCount} 张"
-            : $"去重 {DedupSampleCount} 张 · 命中 {MatchedTagCount} 张")
-        : $"去重 {DedupSampleCount} 张 · 尚未建库";
-}
-
-public sealed partial class SamplePreviewItemViewModel : ObservableObject
-{
-    public string FilePath { get; }
-    public string FileName { get; }
-    public long? ImageMetaId { get; }
-    public RecognitionSampleSourceKind SourceKind { get; }
-    public string SourceLabel { get; }
-
-    public bool IsDirectLink => SourceKind == RecognitionSampleSourceKind.DirectLink && ImageMetaId.HasValue;
-    public bool IsFolderSource => SourceKind == RecognitionSampleSourceKind.Folder;
-    public bool IsCollectionSource => SourceKind == RecognitionSampleSourceKind.Collection;
-
-    [ObservableProperty] private byte[]? _thumbnailData;
-
-    public SamplePreviewItemViewModel(RecognitionResolvedSample sample)
-    {
-        FilePath = sample.FilePath;
-        FileName = Path.GetFileName(sample.FilePath);
-        ImageMetaId = sample.ImageMetaId;
-        SourceKind = sample.SourceKind;
-        SourceLabel = sample.SourceLabel;
-    }
-}
 
 public sealed partial class CustomLibraryManagerViewModel : ViewModelBase, IDisposable
 {
@@ -99,9 +29,14 @@ public sealed partial class CustomLibraryManagerViewModel : ViewModelBase, IDisp
     private readonly Func<string, Task>? _onJumpToTagSearchAsync;
     private readonly Func<Task>? _onTagsMutatedAsync;
     private readonly IArtistTagSuppressionRepository? _artistTagSuppressionRepo;
+    private readonly ICharacterTagSuppressionRepository? _characterTagSuppressionRepo;
+    private readonly IRecognitionFeedbackRepository? _feedbackRepo;
+    private readonly IVirtualFolderRepository? _virtualFolderRepo;
 
     private List<RecognitionEntrySummary> _artistSummaries = [];
     private List<RecognitionEntrySummary> _characterSummaries = [];
+    private Dictionary<long, RecognitionEntryFeedbackSummary> _artistFeedbackSummaries = [];
+    private Dictionary<long, RecognitionEntryFeedbackSummary> _characterFeedbackSummaries = [];
     private RecognitionEntryDetail? _currentDetail;
     private CancellationTokenSource? _workCts;
     private CancellationTokenSource? _thumbCts;
@@ -149,8 +84,19 @@ public sealed partial class CustomLibraryManagerViewModel : ViewModelBase, IDisp
         nameof(SelectedIsSynced),
         nameof(SelectedIsEmpty),
         nameof(SelectedHeaderMetaText),
-        nameof(SelectedIsBuilt))]
+        nameof(SelectedIsBuilt),
+        nameof(CalibrationSubTabText))]
     private EntryListItemViewModel? _selectedEntry;
+
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(IsSamplePreviewTab), nameof(IsCalibrationTab))]
+    private int _rightSubTabIndex; // 0=正样本预览, 1=阈值校准与负样本
+
+    public EntryCalibrationAndNegativesViewModel CalibrationVm { get; }
+    public bool IsSamplePreviewTab => RightSubTabIndex == 0;
+    public bool IsCalibrationTab => RightSubTabIndex == 1;
+    public string CalibrationSubTabText => SelectedEntry is { SuppressedCount: > 0 } e
+        ? $"校准与负样本 (抑制 {e.SuppressedCount})"
+        : "校准与负样本";
 
     [ObservableProperty] private bool _isRenamingSelected;
     [ObservableProperty] private string _renameDraftText = string.Empty;
@@ -158,8 +104,6 @@ public sealed partial class CustomLibraryManagerViewModel : ViewModelBase, IDisp
     [ObservableProperty] private string _previewCountText = "混合样本预览（共 0 张）";
     [ObservableProperty] private bool _hasMoreSamples;
     [ObservableProperty] private string _loadMoreSamplesText = "加载更多";
-    [ObservableProperty] private bool _isCollectionPickerOpen;
-    [ObservableProperty] private RecognitionVirtualFolderOption? _selectedCollectionOption;
 
     [ObservableProperty, NotifyPropertyChangedFor(
         nameof(IsBusy),
@@ -199,12 +143,16 @@ public sealed partial class CustomLibraryManagerViewModel : ViewModelBase, IDisp
     public ObservableCollection<EntryListItemViewModel> FilteredEntries { get; } = new();
     public ObservableCollection<RecognitionFolderBinding> BoundFolders { get; } = new();
     public ObservableCollection<RecognitionCollectionBinding> BoundCollections { get; } = new();
-    public ObservableCollection<RecognitionVirtualFolderOption> AvailableCollections { get; } = new();
     public ObservableCollection<SamplePreviewItemViewModel> SamplePreviewItems { get; } = new();
+    public IVirtualFolderRepository? VirtualFolderRepository => _virtualFolderRepo;
+    public AppSettings AppSettings => _appSettings;
+    public Task SavePreviewSettingsAsync() => _saveSettingsAsync?.Invoke() ?? Task.CompletedTask;
+    public IReadOnlyList<string> GetFilteredSamplePaths() => GetFilteredSamples().Select(s => s.FilePath).ToList();
 
     // Window/Dialog delegates
     public Func<bool, Task<string?>>? OnPickFolderAsync { get; set; }
     public Func<Task<(string FolderPath, bool IncludeSubdirs)?>>? OnPickSingleFolderWithSubdirsAsync { get; set; }
+    public Func<PickCollectionRequest, Task>? OnPickCollectionAsync { get; set; }
     public Func<DeleteEntryConfirmRequest, Task<DeleteEntryConfirmDecision?>>? OnConfirmDeleteEntryAsync { get; set; }
     public Func<string, string, Task<bool>>? OnConfirmRenameTagsAsync { get; set; }
     public Func<string, Task>? OnShowErrorAsync { get; set; }
@@ -351,7 +299,12 @@ public sealed partial class CustomLibraryManagerViewModel : ViewModelBase, IDisp
         Func<string, Task>? onJumpToTagSearchAsync = null,
         Func<Task>? onTagsMutatedAsync = null,
         IArtistTagSuppressionRepository? artistTagSuppressionRepo = null,
-        LibraryBuildTarget initialTab = LibraryBuildTarget.Artist)
+        LibraryBuildTarget initialTab = LibraryBuildTarget.Artist,
+        ICharacterTagSuppressionRepository? characterTagSuppressionRepo = null,
+        IRecognitionFeedbackRepository? feedbackRepo = null,
+        IRecognitionCalibrationService? calibrationService = null,
+        IRecognitionDryRunService? dryRunService = null,
+        IVirtualFolderRepository? virtualFolderRepo = null)
     {
         _recognitionRepo = recognitionLibraryRepo;
         _libraryBuilderService = libraryBuilderService;
@@ -367,6 +320,9 @@ public sealed partial class CustomLibraryManagerViewModel : ViewModelBase, IDisp
         _onJumpToTagSearchAsync = onJumpToTagSearchAsync;
         _onTagsMutatedAsync = onTagsMutatedAsync;
         _artistTagSuppressionRepo = artistTagSuppressionRepo;
+        _characterTagSuppressionRepo = characterTagSuppressionRepo;
+        _feedbackRepo = feedbackRepo;
+        _virtualFolderRepo = virtualFolderRepo;
         _activeTab = initialTab;
 
         _suppressParamSave = true;
@@ -378,6 +334,24 @@ public sealed partial class CustomLibraryManagerViewModel : ViewModelBase, IDisp
         _characterMatchThreshold = _appSettings.CharacterMatchThreshold;
         _characterMaxMatchesPerImage = _appSettings.CharacterMaxMatchesPerImage;
         _suppressParamSave = false;
+
+        CalibrationVm = new EntryCalibrationAndNegativesViewModel(
+            feedbackRepo: feedbackRepo,
+            calibrationService: calibrationService,
+            dryRunService: dryRunService,
+            libraryRepo: recognitionLibraryRepo,
+            thumbCache: thumbCache,
+            getGlobalThreshold: target => target == LibraryBuildTarget.Artist
+                ? ArtistSimilarityThreshold
+                : CharacterMatchThreshold,
+            getArtistMarginThreshold: () => ArtistMarginThreshold,
+            getArtistEnableBuiltInFallback: () => ArtistEnableBuiltInFallback,
+            getArtistBuiltInProbThreshold: () => ArtistBuiltInProbThreshold,
+            getCharacterMaxMatches: () => CharacterMaxMatchesPerImage,
+            onReloadLibraryAsync: id => ReloadAllDataAsync(id),
+            onTagsMutatedAsync: onTagsMutatedAsync,
+            setParentStatus: msg => StatusText = msg,
+            reportErrorAsync: ReportErrorAsync);
     }
 
     public async Task InitializeAsync(CancellationToken ct = default)
@@ -447,12 +421,11 @@ public sealed partial class CustomLibraryManagerViewModel : ViewModelBase, IDisp
 
         _artistSummaries = (await _recognitionRepo.GetEntrySummariesAsync(LibraryBuildTarget.Artist, ct)).ToList();
         _characterSummaries = (await _recognitionRepo.GetEntrySummariesAsync(LibraryBuildTarget.Character, ct)).ToList();
-
-        var cols = await _recognitionRepo.GetAvailableCollectionsAsync(ct);
-        AvailableCollections.Clear();
-        foreach (var col in cols)
-            AvailableCollections.Add(col);
-        SelectedCollectionOption = AvailableCollections.FirstOrDefault();
+        if (_feedbackRepo != null)
+        {
+            _artistFeedbackSummaries = await _feedbackRepo.GetEntryFeedbackSummariesAsync(LibraryBuildTarget.Artist, ct);
+            _characterFeedbackSummaries = await _feedbackRepo.GetEntryFeedbackSummariesAsync(LibraryBuildTarget.Character, ct);
+        }
 
         if (_embeddingRepo != null)
         {
@@ -519,26 +492,34 @@ public sealed partial class CustomLibraryManagerViewModel : ViewModelBase, IDisp
             ?? FilteredEntries.FirstOrDefault();
     }
 
-    private static EntryListItemViewModel ToListItemVm(RecognitionEntrySummary s) => new(
-        s.Id,
-        s.Target,
-        s.Name,
-        s.IsBuilt,
-        s.BuiltSampleCount,
-        s.FolderCount,
-        s.FolderImageCount,
-        s.DirectLinkCount,
-        s.CollectionCount,
-        s.CollectionImageCount,
-        s.DedupSampleCount,
-        s.SyncState,
-        s.MatchedTagCount);
+    private EntryListItemViewModel ToListItemVm(RecognitionEntrySummary s)
+    {
+        var map = s.Target == LibraryBuildTarget.Artist ? _artistFeedbackSummaries : _characterFeedbackSummaries;
+        map.TryGetValue(s.Id, out var fb);
+        return new EntryListItemViewModel(
+            s.Id,
+            s.Target,
+            s.Name,
+            s.IsBuilt,
+            s.BuiltSampleCount,
+            s.FolderCount,
+            s.FolderImageCount,
+            s.DirectLinkCount,
+            s.CollectionCount,
+            s.CollectionImageCount,
+            s.DedupSampleCount,
+            s.SyncState,
+            s.MatchedTagCount,
+            fb?.CustomThreshold,
+            fb?.NegativeCacheEnabled ?? false,
+            fb?.SuppressedCount ?? 0,
+            fb?.CachedNegativeCount ?? 0);
+    }
 
     partial void OnActiveTabChanged(LibraryBuildTarget value)
     {
         IsCreatingEntry = false;
         IsRenamingSelected = false;
-        IsCollectionPickerOpen = false;
         ShowPostBuildBanner = false;
         SampleFilterIndex = 0;
         _previewDisplayLimit = PreviewPageSize;
@@ -552,7 +533,6 @@ public sealed partial class CustomLibraryManagerViewModel : ViewModelBase, IDisp
     partial void OnSelectedEntryChanged(EntryListItemViewModel? value)
     {
         IsRenamingSelected = false;
-        IsCollectionPickerOpen = false;
         _previewDisplayLimit = PreviewPageSize;
         OnPropertyChanged(nameof(SingleBuildButtonText));
         _ = LoadSelectedDetailAsync();
@@ -602,6 +582,7 @@ public sealed partial class CustomLibraryManagerViewModel : ViewModelBase, IDisp
             OnPropertyChanged(nameof(HasBoundFolders));
             OnPropertyChanged(nameof(HasBoundCollections));
             RebuildSamplePreview();
+            await CalibrationVm.LoadForEntryAsync(null, ActiveSummaries, ct);
             return;
         }
 
@@ -626,6 +607,7 @@ public sealed partial class CustomLibraryManagerViewModel : ViewModelBase, IDisp
             OnPropertyChanged(nameof(HasBoundFolders));
             OnPropertyChanged(nameof(HasBoundCollections));
             RebuildSamplePreview();
+            await CalibrationVm.LoadForEntryAsync(SelectedEntry, ActiveSummaries, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -647,13 +629,7 @@ public sealed partial class CustomLibraryManagerViewModel : ViewModelBase, IDisp
         }
 
         var allSamples = _currentDetail.ResolvedSamples;
-        var filtered = SampleFilterIndex switch
-        {
-            1 => allSamples.Where(s => s.SourceKind == RecognitionSampleSourceKind.Folder).ToList(),
-            2 => allSamples.Where(s => s.SourceKind == RecognitionSampleSourceKind.DirectLink).ToList(),
-            3 => allSamples.Where(s => s.SourceKind == RecognitionSampleSourceKind.Collection).ToList(),
-            _ => allSamples.ToList()
-        };
+        var filtered = GetFilteredSamples();
 
         int shownCount = Math.Min(_previewDisplayLimit, filtered.Count);
         int remaining = Math.Max(0, filtered.Count - shownCount);
@@ -677,6 +653,21 @@ public sealed partial class CustomLibraryManagerViewModel : ViewModelBase, IDisp
             _thumbCts = cts;
             _ = LoadPreviewThumbnailsAsync(itemsToLoad, cts.Token);
         }
+    }
+
+    private List<RecognitionResolvedSample> GetFilteredSamples()
+    {
+        if (_currentDetail == null)
+            return [];
+
+        var allSamples = _currentDetail.ResolvedSamples;
+        return SampleFilterIndex switch
+        {
+            1 => allSamples.Where(s => s.SourceKind == RecognitionSampleSourceKind.Folder).ToList(),
+            2 => allSamples.Where(s => s.SourceKind == RecognitionSampleSourceKind.DirectLink).ToList(),
+            3 => allSamples.Where(s => s.SourceKind == RecognitionSampleSourceKind.Collection).ToList(),
+            _ => allSamples.ToList()
+        };
     }
 
     private async Task LoadPreviewThumbnailsAsync(List<SamplePreviewItemViewModel> items, CancellationToken ct)
@@ -731,6 +722,9 @@ public sealed partial class CustomLibraryManagerViewModel : ViewModelBase, IDisp
             return;
         ActiveTab = target;
     }
+
+    [RelayCommand]
+    private void SwitchRightSubTab(int index) => RightSubTabIndex = index == 1 ? 1 : 0;
 
     [RelayCommand]
     private void ToggleParamsDrawer() => IsParamsExpanded = !IsParamsExpanded;
@@ -881,6 +875,12 @@ public sealed partial class CustomLibraryManagerViewModel : ViewModelBase, IDisp
                 !string.Equals(oldName, newName, StringComparison.Ordinal))
             {
                 await _artistTagSuppressionRepo.RenameTagAsync(oldName, newName);
+            }
+            else if (ActiveTab == LibraryBuildTarget.Character &&
+                     _characterTagSuppressionRepo != null &&
+                     !string.Equals(oldName, newName, StringComparison.Ordinal))
+            {
+                await _characterTagSuppressionRepo.RenameTagAsync(oldName, newName);
             }
 
             IsRenamingSelected = false;
@@ -1033,30 +1033,29 @@ public sealed partial class CustomLibraryManagerViewModel : ViewModelBase, IDisp
     }
 
     [RelayCommand]
-    private void ToggleCollectionPicker()
+    private async Task BindCollectionAsync()
     {
-        if (IsBusy || SelectedEntry == null)
+        if (IsBusy || SelectedEntry == null || OnPickCollectionAsync == null)
             return;
-        IsCollectionPickerOpen = !IsCollectionPickerOpen;
+
+        var boundIds = BoundCollections.Select(c => c.VirtualFolderId).ToHashSet();
+        await OnPickCollectionAsync(new PickCollectionRequest(SelectedEntry.Name, boundIds));
     }
 
-    [RelayCommand]
-    private async Task BindSelectedCollectionAsync()
+    public async Task BindCollectionByIdAsync(
+        long virtualFolderId,
+        string? displayPath = null,
+        bool includeSubdirs = true,
+        CancellationToken ct = default)
     {
-        if (IsBusy || _recognitionRepo == null || SelectedEntry == null || SelectedCollectionOption == null)
+        if (IsBusy || _recognitionRepo == null || SelectedEntry == null || virtualFolderId <= 0)
             return;
 
-        try
-        {
-            await _recognitionRepo.BindCollectionAsync(SelectedEntry.Id, SelectedCollectionOption.VirtualFolderId, includeSubdirs: true);
-            IsCollectionPickerOpen = false;
-            await ReloadAllDataAsync(SelectedEntry.Id);
-            StatusText = $"已动态关联合集「{SelectedCollectionOption.FullPath}」（点击底部「开始建库」生效）";
-        }
-        catch (Exception ex)
-        {
-            await ReportErrorAsync($"关联合集失败: {ex.Message}");
-        }
+        var entryId = SelectedEntry.Id;
+        await _recognitionRepo.BindCollectionAsync(entryId, virtualFolderId, includeSubdirs, ct);
+        await ReloadAllDataAsync(entryId, ct);
+        var label = displayPath ?? BoundCollections.FirstOrDefault(c => c.VirtualFolderId == virtualFolderId)?.CollectionPath ?? $"#{virtualFolderId}";
+        StatusText = $"已动态关联合集「{label}」（点击底部「开始建库」生效）";
     }
 
     [RelayCommand]
@@ -1355,6 +1354,7 @@ public sealed partial class CustomLibraryManagerViewModel : ViewModelBase, IDisp
         if (_disposed)
             return;
         _disposed = true;
+        CalibrationVm.Dispose();
         CancelThumbnailLoads();
         try { _workCts?.Cancel(); } catch { }
         try { _workCts?.Dispose(); } catch { }

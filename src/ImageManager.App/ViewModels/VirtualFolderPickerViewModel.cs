@@ -1,16 +1,29 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ImageManager.Common.Helpers;
+using ImageManager.Core.Catalog;
 using ImageManager.Core.Models;
 using ImageManager.Core.Services;
 
 namespace ImageManager.App.ViewModels;
+
+public sealed record VirtualFolderPickerOptions(
+    string WindowTitle = "添加到合集",
+    string? HeaderText = null,
+    string ConfirmButtonText = "添加",
+    string SearchPlaceholder = "搜索合集名称或路径…",
+    bool AutoSelectLocatedMatch = false,
+    IReadOnlySet<long>? DisabledFolderIds = null,
+    string DisabledFolderHint = "已关联",
+    bool AllowCreateRoot = true);
 
 public sealed partial class VirtualFolderPickerViewModel : ObservableObject, IDisposable
 {
     private readonly IVirtualFolderRepository _repository;
     private readonly int _selectionCount;
     private readonly Func<long, CancellationToken, Task> _addAsync;
+    private readonly VirtualFolderPickerOptions _options;
+    private readonly IReadOnlySet<long> _disabledFolderIds;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly FlattenedTreeSource<VirtualFolderTreeNode> _flattenedRoots;
     private CancellationTokenSource? _request;
@@ -23,10 +36,21 @@ public sealed partial class VirtualFolderPickerViewModel : ObservableObject, IDi
         IVirtualFolderRepository repository,
         int selectionCount,
         Func<long, CancellationToken, Task> addAsync)
+        : this(repository, selectionCount, addAsync, new VirtualFolderPickerOptions())
+    {
+    }
+
+    public VirtualFolderPickerViewModel(
+        IVirtualFolderRepository repository,
+        int selectionCount,
+        Func<long, CancellationToken, Task> addAsync,
+        VirtualFolderPickerOptions options)
     {
         _repository = repository;
         _selectionCount = selectionCount;
         _addAsync = addAsync;
+        _options = options ?? new VirtualFolderPickerOptions();
+        _disabledFolderIds = _options.DisabledFolderIds ?? new HashSet<long>();
         _flattenedRoots = new FlattenedTreeSource<VirtualFolderTreeNode>(
             node => node.Children,
             node => node.IsExpanded,
@@ -40,16 +64,25 @@ public sealed partial class VirtualFolderPickerViewModel : ObservableObject, IDi
     public ObservableCollection<VirtualFolderTreeNode> Roots { get; } =
         new BatchObservableCollection<VirtualFolderTreeNode>();
     public BatchObservableCollection<VirtualFolderTreeNode> FlattenedRoots => _flattenedRoots.VisibleNodes;
-    public string SelectionText => $"将 {_selectionCount} 项媒体添加到";
+    public string WindowTitle => _options.WindowTitle;
+    public string SelectionText => _options.HeaderText ?? $"将 {_selectionCount} 项媒体添加到";
+    public string ConfirmButtonText => _options.ConfirmButtonText;
+    public string SearchPlaceholder => _options.SearchPlaceholder;
+    public bool AllowCreateRoot => _options.AllowCreateRoot;
     public bool HasNoFolders => !IsLoadingFolders && Roots.Count == 0;
     public bool HasMatches => _matches.Count > 0 && !IsSubmitting;
     public string MatchText => string.IsNullOrWhiteSpace(Prefix) ? string.Empty : _matches.Count == 0
         ? "没有匹配的合集" : $"{_matchIndex + 1} / {_matches.Count} 个匹配 · {_matches[_matchIndex].FullPath}";
-    public bool CanAdd => SelectedTarget is { Id: > 0 } && !IsSubmitting;
-    public string TargetPath => SelectedTarget is { Id: > 0 } target ? target.FullPath : "请选择目标合集";
+    public bool IsSelectedTargetDisabled => SelectedTarget is { Id: > 0 } target && _disabledFolderIds.Contains(target.Id);
+    public bool CanAdd => SelectedTarget is { Id: > 0 } && !IsSelectedTargetDisabled && !IsSubmitting;
+    public string TargetPath => SelectedTarget is { Id: > 0 } target
+        ? IsSelectedTargetDisabled
+            ? $"{target.FullPath}（{_options.DisabledFolderHint}）"
+            : target.FullPath
+        : "请选择目标合集";
 
     [ObservableProperty] private string? _prefix;
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanAdd), nameof(TargetPath))]
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanAdd), nameof(TargetPath), nameof(IsSelectedTargetDisabled))]
     private VirtualFolderTreeNode? _selectedTarget;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(CanAdd), nameof(HasMatches))]
     private bool _isSubmitting;
@@ -102,7 +135,7 @@ public sealed partial class VirtualFolderPickerViewModel : ObservableObject, IDi
         if (string.IsNullOrEmpty(prefix)) return;
         try
         {
-            var matches = await _repository.FindByPrefixAsync(prefix, ct);
+            var matches = await _repository.SearchByKeywordAsync(prefix, SidebarSearchMatcher.DefaultMaxResults, ct);
             ct.ThrowIfCancellationRequested();
             _matches = matches;
             UpdateMatchState();
@@ -150,6 +183,8 @@ public sealed partial class VirtualFolderPickerViewModel : ObservableObject, IDi
         }
         _highlight = node;
         node.IsSearchHighlight = true;
+        if (_options.AutoSelectLocatedMatch)
+            SelectedTarget = node;
         MatchLocated?.Invoke(node, ct);
     }
 

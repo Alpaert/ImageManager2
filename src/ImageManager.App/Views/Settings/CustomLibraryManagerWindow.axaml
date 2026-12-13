@@ -1,12 +1,14 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:ImageManager.App.ViewModels"
+        xmlns:controls="using:ImageManager.App.Controls"
+        xmlns:recog="using:ImageManager.App.Recognition"
         xmlns:coreModels="using:ImageManager.Core.Models"
         xmlns:conv="using:ImageManager.App.Converters"
         x:Class="ImageManager.App.Views.Settings.CustomLibraryManagerWindow"
         x:DataType="vm:CustomLibraryManagerViewModel"
         Title="自定义识别库管理"
-        Width="1060" Height="740"
+        Width="1220" Height="820"
         MinWidth="880" MinHeight="620"
         WindowStartupLocation="CenterOwner">
 
@@ -53,26 +55,26 @@
     <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
 
         <!-- 1. Top Header & Dual Tabs -->
-        <Border Grid.Row="0" Padding="18,14"
+        <Border Grid.Row="0" Padding="16,10"
                 Background="{DynamicResource ChildWindowSurfaceBrush}"
                 BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="0,0,0,1">
-            <StackPanel Spacing="10">
+            <StackPanel Spacing="8">
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
                     <StackPanel Spacing="3">
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <TextBlock Text="自定义识别库管理" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                            <Border Padding="7,2" CornerRadius="4"
+                        <WrapPanel Orientation="Horizontal">
+                            <TextBlock Text="自定义识别库管理" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <Border Padding="7,2" CornerRadius="4" VerticalAlignment="Center"
                                     Background="{DynamicResource SelectedBgBrush}"
                                     BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
                                 <TextBlock Text="{Binding MenuOriginText}" FontSize="12"
                                            Foreground="{DynamicResource SecondaryFgBrush}"/>
                             </Border>
-                        </StackPanel>
+                        </WrapPanel>
                         <TextBlock Text="样本增删仅记录引用，不触发计算；整理完成后点击底部「开始建库」执行特征更新"
-                                   FontSize="12" Foreground="{DynamicResource MutedFgBrush}"/>
+                                   FontSize="12" Foreground="{DynamicResource MutedFgBrush}" TextWrapping="Wrap"/>
                     </StackPanel>
 
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Top">
                         <Border Padding="8,4" CornerRadius="5"
                                 Background="#1C16A34A" BorderBrush="#4D16A34A" BorderThickness="1">
                             <TextBlock Text="{Binding ModelReadyText}" FontSize="12" FontWeight="SemiBold"/>
@@ -109,39 +111,39 @@
         </Border>
 
         <!-- 2. Collapsible Parameter Drawer -->
-        <Border Grid.Row="1" IsVisible="{Binding IsParamsExpanded}" Padding="18,12"
+        <Border Grid.Row="1" IsVisible="{Binding IsParamsExpanded}" Padding="16,10"
                 Background="{DynamicResource ChildWindowSurfaceBrush}"
                 BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="0,0,0,1">
-            <StackPanel Spacing="10">
-                <Grid ColumnDefinitions="*,Auto">
-                    <TextBlock Text="当前识别参数（即时保存并应用于识别与建后重匹配）" FontSize="12" FontWeight="SemiBold"/>
-                    <Button Grid.Column="1" Content="收起" FontSize="12" Padding="8,3"
+            <StackPanel Spacing="8">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBlock Text="当前识别参数（即时保存并应用于识别与建后重匹配）" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                    <Button Grid.Column="1" Content="收起" FontSize="12" Padding="8,3" VerticalAlignment="Top"
                             Command="{Binding ToggleParamsDrawerCommand}"/>
                 </Grid>
 
                 <!-- Artist Params -->
-                <Grid IsVisible="{Binding IsArtistTab}" ColumnDefinitions="*,*,*,*" ColumnSpacing="12">
-                    <Border Grid.Column="0" Padding="10" CornerRadius="6" BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
+                <Grid IsVisible="{Binding IsArtistTab}" ColumnDefinitions="*,*,*,*" ColumnSpacing="10">
+                    <Border Grid.Column="0" Padding="9" CornerRadius="6" BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
                         <StackPanel Spacing="4">
-                            <TextBlock Text="{Binding ArtistSimilarityThreshold, StringFormat='自训练相似度阈值: {0:0.00}'}" FontSize="12"/>
+                            <TextBlock Text="{Binding ArtistSimilarityThreshold, StringFormat='自训练相似度阈值: {0:0.00}'}" FontSize="12" TextWrapping="Wrap"/>
                             <Slider Minimum="0.30" Maximum="0.90" TickFrequency="0.02" IsSnapToTickEnabled="True"
                                     Value="{Binding ArtistSimilarityThreshold}"/>
                         </StackPanel>
                     </Border>
-                    <Border Grid.Column="1" Padding="10" CornerRadius="6" BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
+                    <Border Grid.Column="1" Padding="9" CornerRadius="6" BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
                         <StackPanel Spacing="4">
-                            <TextBlock Text="{Binding ArtistMarginThreshold, StringFormat='Margin (Top1-Top2): {0:0.00}'}" FontSize="12"/>
+                            <TextBlock Text="{Binding ArtistMarginThreshold, StringFormat='Margin (Top1-Top2): {0:0.00}'}" FontSize="12" TextWrapping="Wrap"/>
                             <Slider Minimum="0.00" Maximum="0.25" TickFrequency="0.01" IsSnapToTickEnabled="True"
                                     Value="{Binding ArtistMarginThreshold}"/>
                         </StackPanel>
                     </Border>
-                    <Border Grid.Column="2" Padding="10" CornerRadius="6" BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
+                    <Border Grid.Column="2" Padding="9" CornerRadius="6" BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
                         <CheckBox Content="启用内置 44k 兜底" IsChecked="{Binding ArtistEnableBuiltInFallback}"
                                   FontSize="12" VerticalAlignment="Center"/>
                     </Border>
-                    <Border Grid.Column="3" Padding="10" CornerRadius="6" BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
+                    <Border Grid.Column="3" Padding="9" CornerRadius="6" BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
                         <StackPanel Spacing="4">
-                            <TextBlock Text="{Binding ArtistBuiltInProbThreshold, StringFormat='内置 44k 概率阈值: {0:0.00}'}" FontSize="12"/>
+                            <TextBlock Text="{Binding ArtistBuiltInProbThreshold, StringFormat='内置 44k 概率阈值: {0:0.00}'}" FontSize="12" TextWrapping="Wrap"/>
                             <Slider Minimum="0.10" Maximum="0.95" TickFrequency="0.05" IsSnapToTickEnabled="True"
                                     Value="{Binding ArtistBuiltInProbThreshold}"
                                     IsEnabled="{Binding ArtistEnableBuiltInFallback}"/>
@@ -150,21 +152,21 @@
                 </Grid>
 
                 <!-- Character Params -->
-                <Grid IsVisible="{Binding IsCharacterTab}" ColumnDefinitions="*,*,*" ColumnSpacing="12">
-                    <Border Grid.Column="0" Padding="10" CornerRadius="6" BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
+                <Grid IsVisible="{Binding IsCharacterTab}" ColumnDefinitions="*,*,*" ColumnSpacing="10">
+                    <Border Grid.Column="0" Padding="9" CornerRadius="6" BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
                         <CheckBox Content="启用自定义角色识别" IsChecked="{Binding CharacterRecognitionEnabled}"
                                   FontSize="12" VerticalAlignment="Center"/>
                     </Border>
-                    <Border Grid.Column="1" Padding="10" CornerRadius="6" BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
+                    <Border Grid.Column="1" Padding="9" CornerRadius="6" BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
                         <StackPanel Spacing="4">
-                            <TextBlock Text="{Binding CharacterMatchThreshold, StringFormat='角色匹配阈值: {0:0.00}'}" FontSize="12"/>
+                            <TextBlock Text="{Binding CharacterMatchThreshold, StringFormat='角色匹配阈值: {0:0.00}'}" FontSize="12" TextWrapping="Wrap"/>
                             <Slider Minimum="0.10" Maximum="0.90" TickFrequency="0.05" IsSnapToTickEnabled="True"
                                     Value="{Binding CharacterMatchThreshold}"/>
                         </StackPanel>
                     </Border>
-                    <Border Grid.Column="2" Padding="10" CornerRadius="6" BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
+                    <Border Grid.Column="2" Padding="9" CornerRadius="6" BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
                         <StackPanel Spacing="4">
-                            <TextBlock Text="{Binding CharacterMaxMatchesPerImage, StringFormat='每图最多写入角色数: {0}'}" FontSize="12"/>
+                            <TextBlock Text="{Binding CharacterMaxMatchesPerImage, StringFormat='每图最多写入角色数: {0}'}" FontSize="12" TextWrapping="Wrap"/>
                             <Slider Minimum="1" Maximum="5" TickFrequency="1" IsSnapToTickEnabled="True"
                                     Value="{Binding CharacterMaxMatchesPerImage}"/>
                         </StackPanel>
@@ -174,15 +176,15 @@
         </Border>
 
         <!-- 3. Compact 3-Card Summary Strip + Legacy Warning -->
-        <StackPanel Grid.Row="2" Margin="18,12,18,0" Spacing="8">
+        <StackPanel Grid.Row="2" Margin="16,10,16,0" Spacing="8">
             <Border IsVisible="{Binding HasLegacyArtistMismatchWarning}"
-                    Padding="10,8" CornerRadius="6"
+                    Padding="10,7" CornerRadius="6"
                     Background="#26D97706" BorderBrush="#FFD97706" BorderThickness="1">
                 <TextBlock Text="{Binding LegacyArtistMismatchWarning}" FontSize="12" TextWrapping="Wrap"/>
             </Border>
 
-            <Grid ColumnDefinitions="*,*,*" ColumnSpacing="12">
-                <Border Grid.Column="0" Padding="12,9" CornerRadius="8"
+            <Grid ColumnDefinitions="*,*,*" ColumnSpacing="10">
+                <Border Grid.Column="0" Padding="11,7" CornerRadius="8"
                         BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
                     <StackPanel Spacing="2">
                         <TextBlock Text="已建库 / 总条目" FontSize="12" Foreground="{DynamicResource MutedFgBrush}"/>
@@ -190,17 +192,17 @@
                     </StackPanel>
                 </Border>
 
-                <Border Grid.Column="1" Padding="12,9" CornerRadius="8"
+                <Border Grid.Column="1" Padding="11,7" CornerRadius="8"
                         BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
                     <StackPanel Spacing="2">
                         <TextBlock Text="图库当前命中" FontSize="12" Foreground="{DynamicResource MutedFgBrush}"/>
-                        <TextBlock Text="{Binding SummaryHitText}" FontSize="15" FontWeight="SemiBold"/>
+                        <TextBlock Text="{Binding SummaryHitText}" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                     </StackPanel>
                 </Border>
 
-                <Border Grid.Column="2" Padding="12,9" CornerRadius="8"
+                <Border Grid.Column="2" Padding="11,7" CornerRadius="8"
                         BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
-                    <Grid ColumnDefinitions="*,Auto">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                         <StackPanel Spacing="2">
                             <TextBlock Text="当前匹配规则" FontSize="12" Foreground="{DynamicResource MutedFgBrush}"/>
                             <TextBlock Text="{Binding SummaryRulePrimaryText}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
@@ -213,23 +215,23 @@
             </Grid>
         </StackPanel>
 
-        <!-- 4. Main Split Workspace (Left 320px List + Right Hybrid Workbench) -->
-        <Grid Grid.Row="3" Margin="18,12" ColumnDefinitions="320,*" ColumnSpacing="14">
+        <!-- 4. Main Split Workspace (Left 300px List + Right Hybrid Workbench) -->
+        <Grid Grid.Row="3" Margin="16,10" ColumnDefinitions="300,*" ColumnSpacing="12">
 
             <!-- Left Column: Entry List -->
             <Border Grid.Column="0" CornerRadius="8"
                     BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1"
                     Background="{DynamicResource ChildWindowSurfaceBrush}">
                 <Grid RowDefinitions="Auto,*">
-                    <Border Grid.Row="0" Padding="12"
+                    <Border Grid.Row="0" Padding="10"
                             BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="0,0,0,1">
                         <StackPanel Spacing="8">
                             <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
                                 <TextBlock Text="{Binding ActiveListHeading}" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                <Button Grid.Column="1" Content="+ 新建" FontSize="12" Padding="8,4"
+                                <Button Grid.Column="1" Content="+ 新建" FontSize="12" Padding="7,4"
                                         IsEnabled="{Binding !IsBusy}"
                                         Command="{Binding ShowCreateEntryBoxCommand}"/>
-                                <Button Grid.Column="2" Content="从目录导入…" FontSize="12" Padding="8,4"
+                                <Button Grid.Column="2" Content="从目录导入…" FontSize="12" Padding="7,4"
                                         IsEnabled="{Binding !IsBusy}">
                                     <Button.Flyout>
                                         <MenuFlyout>
@@ -260,7 +262,7 @@
                                 <TextBox Grid.Column="0" Text="{Binding LeftSearchText, Mode=TwoWay}"
                                          PlaceholderText="搜索名称…" FontSize="12"/>
                                 <ComboBox Grid.Column="1" SelectedIndex="{Binding LeftFilterIndex, Mode=TwoWay}"
-                                          FontSize="12" Width="118">
+                                          FontSize="12" Width="110">
                                     <ComboBoxItem Content="全部"/>
                                     <ComboBoxItem Content="待建库 / 变动"/>
                                     <ComboBoxItem Content="已同步"/>
@@ -291,21 +293,33 @@
                                             </Border>
                                         </Grid>
 
-                                        <WrapPanel Orientation="Horizontal">
-                                            <Border IsVisible="{Binding HasFolders}" Padding="5,1" Margin="0,0,4,0" CornerRadius="4"
+                                        <WrapPanel Orientation="Horizontal" Margin="0,0,0,-4">
+                                            <Border IsVisible="{Binding HasFolders}" Padding="5,1" Margin="0,0,4,4" CornerRadius="4"
                                                     BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
                                                 <TextBlock Text="{Binding FolderBadgeText}" FontSize="12" Foreground="{DynamicResource MutedFgBrush}"/>
                                             </Border>
-                                            <Border IsVisible="{Binding HasDirectLinks}" Padding="5,1" Margin="0,0,4,0" CornerRadius="4"
+                                            <Border IsVisible="{Binding HasDirectLinks}" Padding="5,1" Margin="0,0,4,4" CornerRadius="4"
                                                     Background="{DynamicResource SelectedBgBrush}"
                                                     BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1">
                                                 <TextBlock Text="{Binding DirectLinkBadgeText}" FontSize="12"/>
                                             </Border>
-                                            <Border IsVisible="{Binding HasCollections}" Padding="5,1" Margin="0,0,4,0" CornerRadius="4"
+                                            <Border IsVisible="{Binding HasCollections}" Padding="5,1" Margin="0,0,4,4" CornerRadius="4"
                                                     BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
                                                 <TextBlock Text="{Binding CollectionBadgeText}" FontSize="12" Foreground="{DynamicResource MutedFgBrush}"/>
                                             </Border>
-                                            <TextBlock IsVisible="{Binding HasNoSources}" Text="暂无样本源" FontSize="12"
+                                            <Border IsVisible="{Binding HasCustomThreshold}" Padding="5,1" Margin="0,0,4,4" CornerRadius="4"
+                                                    Background="#202563EB" BorderBrush="#552563EB" BorderThickness="1">
+                                                <TextBlock Text="{Binding CustomThresholdBadgeText}" FontSize="12"/>
+                                            </Border>
+                                            <Border IsVisible="{Binding NegativeCacheEnabled}" Padding="5,1" Margin="0,0,4,4" CornerRadius="4"
+                                                    Background="#2016A34A" BorderBrush="#5516A34A" BorderThickness="1">
+                                                <TextBlock Text="{Binding NegativeCacheBadgeText}" FontSize="12"/>
+                                            </Border>
+                                            <Border IsVisible="{Binding HasSuppressedSamples}" Padding="5,1" Margin="0,0,4,4" CornerRadius="4"
+                                                    Background="#20D97706" BorderBrush="#55D97706" BorderThickness="1">
+                                                <TextBlock Text="{Binding SuppressedBadgeText}" FontSize="12"/>
+                                            </Border>
+                                            <TextBlock IsVisible="{Binding HasNoSources}" Text="暂无样本源" FontSize="12" Margin="0,0,0,4"
                                                        Foreground="{DynamicResource MutedFgBrush}"/>
                                         </WrapPanel>
 
@@ -335,43 +349,44 @@
                     <Grid IsVisible="{Binding HasSelectedEntry}" RowDefinitions="Auto,Auto,*">
 
                         <!-- Selected Entry Header -->
-                        <Border Grid.Row="0" Padding="14,12"
+                        <Border Grid.Row="0" Padding="14,10"
                                 BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="0,0,0,1">
                             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
                                 <StackPanel Spacing="4">
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <WrapPanel x:Name="EntryTitleWrapPanel" Orientation="Horizontal" Margin="0,0,0,-4">
                                         <!-- Display Title + Rename button -->
-                                        <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding !IsRenamingSelected}">
-                                            <TextBlock Text="{Binding SelectedEntry.Name}" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                            <Button Content="改名" FontSize="12" Padding="7,2"
-                                                    IsEnabled="{Binding !IsBusy}"
-                                                    Click="BeginRename_Click"/>
-                                        </StackPanel>
+                                        <TextBlock Text="{Binding SelectedEntry.Name}" FontSize="16" FontWeight="SemiBold"
+                                                   TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,6,4"
+                                                   IsVisible="{Binding !IsRenamingSelected}"/>
+                                        <Button Content="改名" FontSize="12" Padding="7,2" VerticalAlignment="Center" Margin="0,0,8,4"
+                                                IsVisible="{Binding !IsRenamingSelected}"
+                                                IsEnabled="{Binding !IsBusy}"
+                                                Click="BeginRename_Click"/>
 
                                         <!-- Inline Rename Editor -->
-                                        <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding IsRenamingSelected}">
+                                        <WrapPanel Orientation="Horizontal" Margin="0,0,8,4" IsVisible="{Binding IsRenamingSelected}">
                                             <TextBox x:Name="TxtRenameSelected" Text="{Binding RenameDraftText, Mode=TwoWay}"
-                                                     Width="210" FontSize="12" KeyDown="TxtRenameSelected_KeyDown"/>
-                                            <Button Content="保存" Classes="accent" FontSize="12" Padding="8,3"
+                                                     Width="180" FontSize="12" Margin="0,0,6,0" KeyDown="TxtRenameSelected_KeyDown"/>
+                                            <Button Content="保存" Classes="accent" FontSize="12" Padding="8,3" Margin="0,0,6,0"
                                                     Command="{Binding ConfirmRenameSelectedCommand}"/>
                                             <Button Content="取消" FontSize="12" Padding="8,3"
                                                     Command="{Binding CancelRenameSelectedCommand}"/>
-                                        </StackPanel>
+                                        </WrapPanel>
 
-                                        <Border Classes="status-badge" VerticalAlignment="Center"
+                                        <Border Classes="status-badge" VerticalAlignment="Center" Margin="0,0,0,4"
                                                 Classes.synced="{Binding SelectedIsSynced}"
                                                 Classes.pending="{Binding SelectedIsPending}"
                                                 Classes.changed="{Binding SelectedIsChanged}"
                                                 Classes.empty="{Binding SelectedIsEmpty}">
                                             <TextBlock Text="{Binding SelectedStatusDetailText}" FontSize="12"/>
                                         </Border>
-                                    </StackPanel>
+                                    </WrapPanel>
 
                                     <TextBlock Text="{Binding SelectedHeaderMetaText}" FontSize="12"
-                                               Foreground="{DynamicResource MutedFgBrush}"/>
+                                               Foreground="{DynamicResource MutedFgBrush}" TextWrapping="Wrap"/>
                                 </StackPanel>
 
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <StackPanel x:Name="EntryHeaderActionsPanel" Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Top">
                                     <Button Content="查看命中图" FontSize="12" Padding="9,4"
                                             IsEnabled="{Binding SelectedIsBuilt}"
                                             Command="{Binding ViewMatchedImagesCommand}"/>
@@ -386,19 +401,22 @@
                         </Border>
 
                         <!-- Sources Row: Local Folder Bindings + Dynamic Collection Bindings -->
-                        <Grid Grid.Row="1" Margin="14,10" ColumnDefinitions="*,*" ColumnSpacing="12">
+                        <Grid Grid.Row="1" Margin="14,8" ColumnDefinitions="*,*" ColumnSpacing="10">
 
                             <!-- Local Folders -->
-                            <Border Grid.Column="0" Padding="10" CornerRadius="6"
+                            <Border Grid.Column="0" Padding="10,8" CornerRadius="6"
                                     Background="{DynamicResource ChildWindowSurfaceBrush}"
                                     BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
-                                <StackPanel Spacing="8">
+                                <StackPanel Spacing="6">
                                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                        <StackPanel>
+                                        <StackPanel Spacing="2">
                                             <TextBlock Text="本地参考文件夹" FontSize="13" FontWeight="SemiBold"/>
-                                            <TextBlock Text="保留原建库习惯，可与直链/合集混合" FontSize="12" Foreground="{DynamicResource MutedFgBrush}"/>
+                                            <TextBlock x:Name="TxtLocalFolderSubtitle"
+                                                       Text="保留原建库习惯，可与直链/合集混合" FontSize="12"
+                                                       Foreground="{DynamicResource MutedFgBrush}" TextWrapping="Wrap"/>
                                         </StackPanel>
-                                        <Button Grid.Column="1" Content="+ 绑定文件夹…" FontSize="12" Padding="8,4"
+                                        <Button x:Name="BtnBindFolder" Grid.Column="1" Content="+ 绑定文件夹…" FontSize="12" Padding="8,4"
+                                                VerticalAlignment="Top"
                                                 IsEnabled="{Binding !IsBusy}"
                                                 Command="{Binding BindFolderToSelectedCommand}"/>
                                     </Grid>
@@ -429,39 +447,22 @@
                             </Border>
 
                             <!-- Dynamic Collections (Mode C) -->
-                            <Border Grid.Column="1" Padding="10" CornerRadius="6"
+                            <Border Grid.Column="1" Padding="10,8" CornerRadius="6"
                                     Background="{DynamicResource ChildWindowSurfaceBrush}"
                                     BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
-                                <StackPanel Spacing="8">
+                                <StackPanel Spacing="6">
                                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                        <StackPanel>
+                                        <StackPanel Spacing="2">
                                             <TextBlock Text="动态关联的合集" FontSize="13" FontWeight="SemiBold"/>
-                                            <TextBlock Text="绑定已有合集，成员变化时自动标为有变动" FontSize="12" Foreground="{DynamicResource MutedFgBrush}"/>
+                                            <TextBlock x:Name="TxtCollectionSubtitle"
+                                                       Text="绑定已有合集，成员变化时自动标为有变动" FontSize="12"
+                                                       Foreground="{DynamicResource MutedFgBrush}" TextWrapping="Wrap"/>
                                         </StackPanel>
-                                        <Button Grid.Column="1" Content="+ 关联合集…" FontSize="12" Padding="8,4"
+                                        <Button x:Name="BtnBindCollection" Grid.Column="1" Content="+ 关联合集…" FontSize="12" Padding="8,4"
+                                                VerticalAlignment="Top"
                                                 IsEnabled="{Binding !IsBusy}"
-                                                Command="{Binding ToggleCollectionPickerCommand}"/>
+                                                Command="{Binding BindCollectionCommand}"/>
                                     </Grid>
-
-                                    <!-- Collection Picker Inline Panel -->
-                                    <Border IsVisible="{Binding IsCollectionPickerOpen}" Padding="8" CornerRadius="5"
-                                            BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1">
-                                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
-                                            <ComboBox Grid.Column="0" ItemsSource="{Binding AvailableCollections}"
-                                                      SelectedItem="{Binding SelectedCollectionOption, Mode=TwoWay}"
-                                                      FontSize="12" HorizontalAlignment="Stretch">
-                                                <ComboBox.ItemTemplate>
-                                                    <DataTemplate x:DataType="coreModels:RecognitionVirtualFolderOption">
-                                                        <TextBlock Text="{Binding FullPath}" FontSize="12"/>
-                                                    </DataTemplate>
-                                                </ComboBox.ItemTemplate>
-                                            </ComboBox>
-                                            <Button Grid.Column="1" Content="绑定" Classes="accent" FontSize="12" Padding="8,3"
-                                                    Command="{Binding BindSelectedCollectionCommand}"/>
-                                            <Button Grid.Column="2" Content="取消" FontSize="12" Padding="7,3"
-                                                    Command="{Binding ToggleCollectionPickerCommand}"/>
-                                        </Grid>
-                                    </Border>
 
                                     <TextBlock IsVisible="{Binding !HasBoundCollections}"
                                                Text="尚未关联合集 — 可绑到已有 VirtualFolder 合集（零额外空间）"
@@ -493,62 +494,84 @@
                             </Border>
                         </Grid>
 
-                        <!-- Clean Mixed Sample Thumbnail Preview Grid (NO vector/GPU labels) -->
-                        <Grid Grid.Row="2" Margin="14,0,14,12" RowDefinitions="Auto,*,Auto" RowSpacing="8">
-                            <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                                    <TextBlock Text="{Binding PreviewCountText}" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                    <ComboBox SelectedIndex="{Binding SampleFilterIndex, Mode=TwoWay}" FontSize="12" Width="130">
-                                        <ComboBoxItem Content="全部来源"/>
-                                        <ComboBoxItem Content="本地文件夹"/>
-                                        <ComboBoxItem Content="图库直链"/>
-                                        <ComboBoxItem Content="来自合集"/>
-                                    </ComboBox>
-                                </StackPanel>
-                                <TextBlock Grid.Column="1" Text="在主界面选中图片右键「链接到画师/角色建库样本…」即可随时追加"
-                                           FontSize="12" Foreground="{DynamicResource MutedFgBrush}" VerticalAlignment="Center"/>
+                        <!-- Right Workbench Sub-Tab Area: Positive Samples Preview vs Calibration & Negatives -->
+                        <Grid Grid.Row="2" Margin="14,0,14,10" RowDefinitions="Auto,*" RowSpacing="6">
+                            <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="6">
+                                <Button Classes="mgr-tab" Classes.tab-active="{Binding IsSamplePreviewTab}"
+                                        Content="正样本预览" Click="RightSubTabSamples_Click"/>
+                                <Button Classes="mgr-tab" Classes.tab-active="{Binding IsCalibrationTab}"
+                                        Content="{Binding CalibrationSubTabText}" Click="RightSubTabCalibration_Click"/>
+                            </StackPanel>
+
+                            <!-- Sub-Tab 0: Mixed Sample Thumbnail Preview Grid -->
+                            <Grid Grid.Row="1" IsVisible="{Binding IsSamplePreviewTab}" RowDefinitions="Auto,*,Auto" RowSpacing="6">
+                                <WrapPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,-4">
+                                    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,12,4" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding PreviewCountText}" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        <ComboBox x:Name="CmbSampleFilter" SelectedIndex="{Binding SampleFilterIndex, Mode=TwoWay}" FontSize="12" Width="126">
+                                            <ComboBoxItem Content="全部来源"/>
+                                            <ComboBoxItem Content="本地文件夹"/>
+                                            <ComboBoxItem Content="图库直链"/>
+                                            <ComboBoxItem Content="来自合集"/>
+                                        </ComboBox>
+                                    </StackPanel>
+                                    <TextBlock x:Name="TxtSamplePreviewTip"
+                                               Text="在主界面选中图片右键「链接到画师/角色建库样本…」即可随时追加"
+                                               FontSize="12" Foreground="{DynamicResource MutedFgBrush}"
+                                               TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,0,4"/>
+                                </WrapPanel>
+
+                                <ScrollViewer x:Name="SamplePreviewScrollViewer" Grid.Row="1"
+                                              HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                                    <ItemsControl ItemsSource="{Binding SamplePreviewItems}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <controls:ResponsiveCardGridPanel MinItemWidth="148" ItemSpacing="8"
+                                                                                  ImageAspectRatio="1.22" ImageHorizontalInset="14"/>
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="vm:SamplePreviewItemViewModel">
+                                                <Border Padding="6" CornerRadius="6"
+                                                        BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
+                                                    <StackPanel Spacing="4">
+                                                        <Grid Height="{Binding $self.(controls:ResponsiveCardGridPanel.ImageHeight)}">
+                                                            <Border CornerRadius="4" Background="{DynamicResource ChildWindowSurfaceBrush}" ClipToBounds="True"
+                                                                    Cursor="Hand" ToolTip.Tip="双击查看大图"
+                                                                    DoubleTapped="SamplePreview_DoubleTapped">
+                                                                <Image Source="{Binding ThumbnailData, Converter={StaticResource BytesToBitmap}}"
+                                                                       Stretch="UniformToFill"/>
+                                                            </Border>
+                                                            <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="4"
+                                                                    Padding="5,1" CornerRadius="4" Background="#CC1E1E24"
+                                                                    IsHitTestVisible="False">
+                                                                <TextBlock Text="{Binding SourceLabel}" FontSize="12" Foreground="White"/>
+                                                            </Border>
+                                                            <Button HorizontalAlignment="Right" VerticalAlignment="Top" Margin="4"
+                                                                    Content="×" Width="22" Height="22" Padding="0" FontSize="12"
+                                                                    IsVisible="{Binding IsDirectLink}"
+                                                                    ToolTip.Tip="取消链接（绝不删除硬盘原图）"
+                                                                    Click="UnlinkDirectSample_Click"/>
+                                                        </Grid>
+                                                        <TextBlock Text="{Binding FileName}" FontSize="12"
+                                                                   TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding FilePath}"/>
+                                                    </StackPanel>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+
+                                <Button Grid.Row="2" HorizontalAlignment="Center"
+                                        Content="{Binding LoadMoreSamplesText}"
+                                        IsVisible="{Binding HasMoreSamples}"
+                                        Command="{Binding LoadMoreSamplesCommand}"/>
                             </Grid>
 
-                            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-                                <ItemsControl ItemsSource="{Binding SamplePreviewItems}">
-                                    <ItemsControl.ItemsPanel>
-                                        <ItemsPanelTemplate>
-                                            <WrapPanel Orientation="Horizontal"/>
-                                        </ItemsPanelTemplate>
-                                    </ItemsControl.ItemsPanel>
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate x:DataType="vm:SamplePreviewItemViewModel">
-                                            <Border Width="148" Margin="0,0,8,8" Padding="6" CornerRadius="6"
-                                                    BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="1">
-                                                <StackPanel Spacing="4">
-                                                    <Grid Height="110">
-                                                        <Border CornerRadius="4" Background="{DynamicResource ChildWindowSurfaceBrush}" ClipToBounds="True">
-                                                            <Image Source="{Binding ThumbnailData, Converter={StaticResource BytesToBitmap}}"
-                                                                   Stretch="UniformToFill"/>
-                                                        </Border>
-                                                        <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="4"
-                                                                Padding="5,1" CornerRadius="4" Background="#CC1E1E24">
-                                                            <TextBlock Text="{Binding SourceLabel}" FontSize="12" Foreground="White"/>
-                                                        </Border>
-                                                        <Button HorizontalAlignment="Right" VerticalAlignment="Top" Margin="4"
-                                                                Content="×" Width="22" Height="22" Padding="0" FontSize="12"
-                                                                IsVisible="{Binding IsDirectLink}"
-                                                                ToolTip.Tip="取消链接（绝不删除硬盘原图）"
-                                                                Click="UnlinkDirectSample_Click"/>
-                                                    </Grid>
-                                                    <TextBlock Text="{Binding FileName}" FontSize="12"
-                                                               TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding FilePath}"/>
-                                                </StackPanel>
-                                            </Border>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                            </ScrollViewer>
-
-                            <Button Grid.Row="2" HorizontalAlignment="Center"
-                                    Content="{Binding LoadMoreSamplesText}"
-                                    IsVisible="{Binding HasMoreSamples}"
-                                    Command="{Binding LoadMoreSamplesCommand}"/>
+                            <!-- Sub-Tab 1: Per-Entry Threshold Calibration, Guarded Negative Cache, Dry-Run & Visual Negative Review -->
+                            <Border Grid.Row="1" IsVisible="{Binding IsCalibrationTab}">
+                                <recog:EntryCalibrationPanel x:Name="CalibrationPanel" DataContext="{Binding CalibrationVm}"/>
+                            </Border>
                         </Grid>
                     </Grid>
                 </Grid>
@@ -556,10 +579,10 @@
         </Grid>
 
         <!-- 5. Bottom Explicit Build Footer & Post-Build Rematch Banner -->
-        <Border Grid.Row="4" Padding="18,12"
+        <Border Grid.Row="4" Padding="16,9"
                 Background="{DynamicResource ChildWindowSurfaceBrush}"
                 BorderBrush="{DynamicResource CtrlBorderBrush}" BorderThickness="0,1,0,0">
-            <StackPanel Spacing="10">
+            <StackPanel Spacing="8">
 
                 <!-- Post-Build Rematch Closing Loop Banner -->
                 <Border IsVisible="{Binding ShowPostBuildBanner}" Padding="12,9" CornerRadius="6"

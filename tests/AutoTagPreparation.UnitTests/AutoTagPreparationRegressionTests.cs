@@ -29,7 +29,7 @@ public sealed class AutoTagPreparationRegressionTests
         using var versionCommand = conn.CreateCommand();
         versionCommand.CommandText = "PRAGMA user_version;";
         var schemaVersion = Convert.ToInt32(await versionCommand.ExecuteScalarAsync());
-        Assert.Equal(7, schemaVersion);
+        Assert.Equal(8, schemaVersion);
 
         await ExecuteAsync(conn, "INSERT INTO ImageMeta (FilePath, AutoTagStatus) VALUES ('C:/Index/Photo.PNG', 1);");
         using var plan = conn.CreateCommand();

@@ -117,6 +117,52 @@ public sealed class CharacterTagSuppressionRepository : ICharacterTagSuppression
         return result;
     }
 
+    public Task RenameTagAsync(string oldName, string newName, CancellationToken ct = default)
+    {
+        var trimmedOld = oldName?.Trim();
+        var trimmedNew = newName?.Trim();
+        if (string.IsNullOrWhiteSpace(trimmedOld) ||
+            string.IsNullOrWhiteSpace(trimmedNew) ||
+            string.Equals(trimmedOld, trimmedNew, StringComparison.Ordinal))
+            return Task.CompletedTask;
+
+        return Task.Run(async () =>
+        {
+            using var writer = await MetadataWriteCoordinator.EnterAsync(_dbFactory, ct).ConfigureAwait(false);
+            using var conn = _dbFactory.CreateConnection();
+            using var txn = conn.BeginTransaction(deferred: false);
+
+            if (string.Equals(trimmedOld, trimmedNew, StringComparison.OrdinalIgnoreCase))
+            {
+                await conn.ExecuteAsync(new CommandDefinition("""
+                    UPDATE SuppressedCharacterTag
+                    SET TagName = @NewName
+                    WHERE TagName = @OldName COLLATE NOCASE
+                    """,
+                    new { OldName = trimmedOld, NewName = trimmedNew },
+                    txn,
+                    cancellationToken: ct)).ConfigureAwait(false);
+            }
+            else
+            {
+                await conn.ExecuteAsync(new CommandDefinition("""
+                    INSERT OR IGNORE INTO SuppressedCharacterTag (ImageMetaId, TagName, CreatedAt, ExcludeFromNegativeCache)
+                    SELECT ImageMetaId, @NewName, CreatedAt, ExcludeFromNegativeCache
+                    FROM SuppressedCharacterTag
+                    WHERE TagName = @OldName COLLATE NOCASE;
+
+                    DELETE FROM SuppressedCharacterTag
+                    WHERE TagName = @OldName COLLATE NOCASE;
+                    """,
+                    new { OldName = trimmedOld, NewName = trimmedNew },
+                    txn,
+                    cancellationToken: ct)).ConfigureAwait(false);
+            }
+
+            txn.Commit();
+        }, ct);
+    }
+
     private static IEnumerable<(long ImageMetaId, string TagName)> Normalize(
         IEnumerable<(long ImageMetaId, string TagName)> rows)
     {

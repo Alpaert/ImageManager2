@@ -12,6 +12,7 @@ using Xunit;
 
 namespace ContinuousDisplay.UnitTests;
 
+[Collection("AppStaticState")]
 public sealed class SandboxAppIntegrationTests : IDisposable
 {
     private readonly string _root = Path.Combine(

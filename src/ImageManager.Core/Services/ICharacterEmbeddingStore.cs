@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using ImageManager.Core.Models;
+using ImageManager.Core.Recognition;
 
 namespace ImageManager.Core.Services;
 
@@ -9,6 +10,7 @@ public interface ICharacterEmbeddingStore
     IReadOnlyDictionary<string, float[]> Characters { get; }
     CharacterStoreSnapshot CurrentSnapshot { get; }
     void SwapSnapshot(CharacterStoreSnapshot newSnapshot);
+    void UpdateEntryProfiles(IReadOnlyDictionary<string, RecognitionEntryRuntimeProfile> entryProfiles) { }
     int GetImageCount(string characterName);
     void Clear();
     void Remove(string characterName);

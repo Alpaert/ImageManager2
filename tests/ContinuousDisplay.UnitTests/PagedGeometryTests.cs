@@ -48,4 +48,52 @@ public sealed class PagedGeometryTests
         Assert.Equal(firstRowHeight * 0.75, finalCard.Width, precision: 10);
         Assert.Equal(firstRowHeight + 180d * 400 / 135, geometry.ExtentHeight, precision: 10);
     }
+
+    [Fact]
+    public void RegularGrid_BothPagedAndContinuous_FillFullWidthScaleHeightProportionallyAndKeepPartialLastRowLeftAligned()
+    {
+        // Width = 1660, BaseWidth = 160 -> minCellWidth = 170 -> 9 columns, cellWidth = 1660 / 9
+        var items = Enumerable.Repeat(new ImageDisplayItemSize(800, 600), 12).ToArray(); // 9 + 3 partial last row
+        var continuous = ImageDisplayGeometryIndex.Build(
+            items, new ImageDisplayGeometryOptions(ImageDisplayLayoutMode.None, 1660, 160, 1));
+        var paged = ImageDisplayGeometryIndex.BuildPaged(
+            items, new ImageDisplayGeometryOptions(ImageDisplayLayoutMode.None, 1660, 160, 1), 160, keepPadding: false);
+
+        var expectedCell = 1660d / 9d;
+        Assert.True(continuous.TryGetItemRect(0, out var c0));
+        Assert.True(continuous.TryGetItemRect(8, out var c8));
+        Assert.True(continuous.TryGetItemRect(9, out var c9));
+        Assert.True(continuous.TryGetItemRect(11, out var c11));
+
+        Assert.Equal(expectedCell, c0.Width, 6);
+        Assert.Equal(expectedCell, c0.Height, 6); // 1:1 square scales proportionally with width
+        Assert.Equal(1660d, c8.Right, 6);        // Full row reaches exact right edge with zero blank strip
+        Assert.Equal(0d, c9.X, 6);               // Partial last row starts at left edge
+        Assert.Equal(expectedCell, c11.Width, 6); // Partial last row keeps single-column width, never stretched
+        Assert.Equal(expectedCell * 3, c11.Right, 6);
+
+        Assert.True(paged.TryGetItemRect(0, out var p0));
+        Assert.True(paged.TryGetItemRect(8, out var p8));
+        Assert.True(paged.TryGetItemRect(11, out var p11));
+        Assert.Equal(c0.Width, p0.Width, 6);
+        Assert.Equal(c0.Height, p0.Height, 6);
+        Assert.Equal(1660d, p8.Right, 6);
+        Assert.Equal(expectedCell, p11.Width, 6);
+
+        // Non-square 4:3 aspect ratio scales image height proportionally with filled image width (cellWidth - 10)
+        const double aspect43 = 4d / 3d;
+        var paged43 = ImageDisplayGeometryIndex.BuildPaged(
+            items, new ImageDisplayGeometryOptions(ImageDisplayLayoutMode.None, 900, 160, aspect43),
+            160d / aspect43, keepPadding: false);
+        var continuous43 = ImageDisplayGeometryIndex.Build(
+            items, new ImageDisplayGeometryOptions(ImageDisplayLayoutMode.None, 900, 160, aspect43));
+
+        // Width = 900 -> 5 cols -> cellWidth = 180, imageWidth = 170, imageHeight = 170 / (4/3) = 127.5, cellHeight = 137.5
+        Assert.True(paged43.TryGetItemRect(0, out var p43));
+        Assert.True(continuous43.TryGetItemRect(0, out var c43));
+        Assert.Equal(180d, p43.Width, 6);
+        Assert.Equal(137.5, p43.Height, 6);
+        Assert.Equal(180d, c43.Width, 6);
+        Assert.Equal(137.5, c43.Height, 6);
+    }
 }

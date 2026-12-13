@@ -4,7 +4,9 @@ using System.IO;
 using System.Linq;
 using ImageManager.Common.Helpers;
 using ImageManager.Core.Models;
+using ImageManager.Core.Recognition;
 using ImageManager.Core.Services;
+using ImageManager.Infrastructure.Recognition;
 using ImageManager.Infrastructure.Services.Inference;
 
 namespace ImageManager.Infrastructure.Services;
@@ -37,7 +39,26 @@ public class CharacterEmbeddingStore : ICharacterEmbeddingStore
     public void SwapSnapshot(CharacterStoreSnapshot newSnapshot)
     {
         _snapshot = newSnapshot ?? throw new ArgumentNullException(nameof(newSnapshot));
-        AppLogger.Info($"角色嵌入库快照已原子替换: version={newSnapshot.VersionId} count={newSnapshot.Characters.Count}");
+        AppLogger.Info($"角色嵌入库快照已原子替换: version={newSnapshot.VersionId} count={newSnapshot.Characters.Count} profiles={newSnapshot.EntryProfiles.Count}");
+    }
+
+    /// <summary>仅热更新条目校准/负缓存配置，不重算任何正样本向量</summary>
+    public void UpdateEntryProfiles(IReadOnlyDictionary<string, RecognitionEntryRuntimeProfile> entryProfiles)
+    {
+        lock (_writeLock)
+        {
+            var snap = _snapshot;
+            var copiedProfiles = entryProfiles == null
+                ? new Dictionary<string, RecognitionEntryRuntimeProfile>(StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, RecognitionEntryRuntimeProfile>(entryProfiles, StringComparer.OrdinalIgnoreCase);
+
+            _snapshot = new CharacterStoreSnapshot(
+                snap.VersionId,
+                snap.Characters,
+                snap.ImageCounts,
+                snap.EmbeddingDim,
+                copiedProfiles);
+        }
     }
 
     public int GetImageCount(string characterName)
@@ -62,13 +83,16 @@ public class CharacterEmbeddingStore : ICharacterEmbeddingStore
             var snap = _snapshot;
             var newChars = new Dictionary<string, float[]>(snap.Characters, StringComparer.OrdinalIgnoreCase);
             var newCounts = new Dictionary<string, int>(snap.ImageCounts, StringComparer.OrdinalIgnoreCase);
+            var newProfiles = new Dictionary<string, RecognitionEntryRuntimeProfile>(snap.EntryProfiles, StringComparer.OrdinalIgnoreCase);
             newChars.Remove(characterName);
             newCounts.Remove(characterName);
+            newProfiles.Remove(characterName);
             _snapshot = new CharacterStoreSnapshot(
                 Guid.NewGuid().ToString("N"),
                 newChars,
                 newCounts,
-                _embeddingDim);
+                _embeddingDim,
+                newProfiles);
         }
     }
 
@@ -93,15 +117,17 @@ public class CharacterEmbeddingStore : ICharacterEmbeddingStore
             newChars[characterName] = normalized;
             newCounts[characterName] = imageCount;
 
+            var newProfiles = new Dictionary<string, RecognitionEntryRuntimeProfile>(snap.EntryProfiles, StringComparer.OrdinalIgnoreCase);
             _snapshot = new CharacterStoreSnapshot(
                 Guid.NewGuid().ToString("N"),
                 newChars,
                 newCounts,
-                _embeddingDim);
+                _embeddingDim,
+                newProfiles);
         }
     }
 
-    /// <summary>余弦相似度搜索。查询全程持有独立快照引用，不受并发替换影响。</summary>
+    /// <summary>余弦相似度搜索（支持每条目独立阈值与三把锁护栏负缓存）。查询全程持有独立快照引用，不受并发替换影响。</summary>
     public IReadOnlyList<(string CharacterName, double Similarity)> SearchTop(
         float[] queryEmbedding,
         double minSimilarity = 0.35,
@@ -109,14 +135,36 @@ public class CharacterEmbeddingStore : ICharacterEmbeddingStore
     {
         var snap = _snapshot;
         var chars = snap.Characters;
-        if (chars.Count == 0 || maxResults <= 0)
+        if (queryEmbedding == null || chars.Count == 0 || maxResults <= 0 || queryEmbedding.Length != snap.EmbeddingDim)
             return Array.Empty<(string CharacterName, double Similarity)>();
 
         var normalized = new float[queryEmbedding.Length];
         Array.Copy(queryEmbedding, normalized, queryEmbedding.Length);
         EmbeddingMath.Normalize(normalized);
 
-        return EmbeddingMath.FindTopK(chars, normalized, minSimilarity, maxResults);
+        if (snap.EntryProfiles.Count == 0)
+            return EmbeddingMath.FindTopK(chars, normalized, minSimilarity, maxResults);
+
+        var accepted = new List<(string CharacterName, double Similarity)>();
+        foreach (var (name, emb) in chars)
+        {
+            if (emb == null || emb.Length != snap.EmbeddingDim)
+                continue;
+
+            double sim = EmbeddingMath.Dot(normalized, emb);
+            snap.EntryProfiles.TryGetValue(name, out var profile);
+            var eval = RecognitionFeedbackEvaluator.EvaluateCandidate(normalized, sim, minSimilarity, profile);
+            if (eval.IsAccepted)
+                accepted.Add((name, sim));
+        }
+
+        if (accepted.Count == 0)
+            return Array.Empty<(string CharacterName, double Similarity)>();
+
+        accepted.Sort((a, b) => b.Similarity.CompareTo(a.Similarity));
+        if (accepted.Count > maxResults)
+            accepted.RemoveRange(maxResults, accepted.Count - maxResults);
+        return accepted;
     }
 
     public void Save(string path)
@@ -147,7 +195,13 @@ public class CharacterEmbeddingStore : ICharacterEmbeddingStore
                 bw.Write(copy[i]);
         }
 
-        AppLogger.Info($"Character embedding store snapshot saved: {path} version={snapshot.VersionId} characters={snapshot.Characters.Count}");
+        var companionPath = RecognitionFeedbackSnapshotSerializer.GetCompanionFilePath(path, isArtist: false);
+        if (snapshot.EntryProfiles.Count > 0 || File.Exists(companionPath))
+        {
+            RecognitionFeedbackSnapshotSerializer.SaveAtomic(companionPath, snapshot.EmbeddingDim, snapshot.EntryProfiles);
+        }
+
+        AppLogger.Info($"Character embedding store snapshot saved: {path} version={snapshot.VersionId} characters={snapshot.Characters.Count} profiles={snapshot.EntryProfiles.Count}");
     }
 
     public void Load(string path)
@@ -199,7 +253,10 @@ public class CharacterEmbeddingStore : ICharacterEmbeddingStore
             counts[name] = imgCount;
         }
 
-        return new CharacterStoreSnapshot(versionId ?? Path.GetFileName(path), chars, counts, dim);
+        var companionPath = RecognitionFeedbackSnapshotSerializer.GetCompanionFilePath(path, isArtist: false);
+        var entryProfiles = RecognitionFeedbackSnapshotSerializer.TryLoad(companionPath, dim);
+
+        return new CharacterStoreSnapshot(versionId ?? Path.GetFileName(path), chars, counts, dim, entryProfiles);
     }
 
     public void LoadVersioned(string storeDir)

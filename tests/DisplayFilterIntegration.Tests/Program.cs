@@ -392,8 +392,8 @@ var paritySizes = new[]
 };
 var parityGrid = ImageDisplayGeometryIndex.Build(paritySizes,
     new ImageDisplayGeometryOptions(ImageDisplayLayoutMode.None, 900, 160, 1));
-Require(parityGrid.TryGetItemRect(0, out var gridRect) && gridRect.Width == 170 && gridRect.Height == 170,
-    "continuous grid cells must match paged width plus the template's 5px margins without phantom text height");
+Require(parityGrid.TryGetItemRect(0, out var gridRect) && gridRect.Width == 180 && gridRect.Height == 180,
+    "continuous grid cells must fill available row width (5 cols * 180 = 900) and scale height proportionally");
 var parityVertical = ImageDisplayGeometryIndex.Build(paritySizes,
     new ImageDisplayGeometryOptions(ImageDisplayLayoutMode.Vertical, 900, 160, 1));
 Require(parityVertical.TryGetItemRect(0, out var verticalRect) && verticalRect.Width == 180 && verticalRect.Height == 143.25,

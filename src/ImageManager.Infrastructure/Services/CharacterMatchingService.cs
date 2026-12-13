@@ -9,6 +9,7 @@ using ImageManager.Common.Constants;
 using ImageManager.Common.Helpers;
 using ImageManager.Core.Models;
 using ImageManager.Core.Services;
+using ImageManager.Infrastructure.Recognition;
 
 namespace ImageManager.Infrastructure.Services;
 
@@ -22,15 +23,18 @@ public class CharacterMatchingService : ICharacterMatchingService
     private readonly IImageMetaRepository _metaRepo;
     private readonly IImageEmbeddingRepository _embeddingRepo;
     private readonly CharacterEmbeddingStore _characterStore;
+    private readonly CharacterEmbeddingTagSyncRepository? _tagSyncRepo;
 
     public CharacterMatchingService(
         IImageMetaRepository metaRepo,
         IImageEmbeddingRepository embeddingRepo,
-        CharacterEmbeddingStore characterStore)
+        CharacterEmbeddingStore characterStore,
+        CharacterEmbeddingTagSyncRepository? tagSyncRepo = null)
     {
         _metaRepo = metaRepo ?? throw new ArgumentNullException(nameof(metaRepo));
         _embeddingRepo = embeddingRepo ?? throw new ArgumentNullException(nameof(embeddingRepo));
         _characterStore = characterStore ?? throw new ArgumentNullException(nameof(characterStore));
+        _tagSyncRepo = tagSyncRepo;
     }
 
     public Task<CharacterMatchResult> MatchCharactersAsync(
@@ -142,12 +146,13 @@ public class CharacterMatchingService : ICharacterMatchingService
                     Cancelled: false);
             }
 
-            // 5. 分批比对与写入
+            // 5. 分批比对与写入（同步清理已失效的 CharacterEmbedding 自动标签，保留手动标签）
             int batchSize = request.BatchSize > 0 ? request.BatchSize : 1000;
             int matchedCount = 0;
             int writtenTags = 0;
             int processedCount = 0;
-            var pending = new List<(long ImageMetaId, string TagName, long SourceRevision)>();
+            var pendingLegacy = new List<(long ImageMetaId, string TagName, long SourceRevision)>();
+            var pendingReplacements = new List<CharacterImageTagReplacement>();
             long lastReportTicks = 0;
 
             progress?.Report(new CharacterMatchProgress(
@@ -178,22 +183,44 @@ public class CharacterMatchingService : ICharacterMatchingService
                     var item = embeddings[i];
                     var matches = _characterStore.SearchTop(item.Embedding, request.MatchThreshold, request.MaxMatchesPerImage);
                     if (matches.Count > 0)
-                    {
                         matchedCount++;
+
+                    if (_tagSyncRepo != null)
+                    {
+                        var matchedNames = matches.Count > 0
+                            ? matches.Select(m => m.CharacterName).ToArray()
+                            : Array.Empty<string>();
+                        pendingReplacements.Add(new CharacterImageTagReplacement(
+                            item.ImageMetaId,
+                            item.SourceRevision,
+                            matchedNames));
+                    }
+                    else if (matches.Count > 0)
+                    {
                         foreach (var match in matches)
-                        {
-                            pending.Add((item.ImageMetaId, match.CharacterName, item.SourceRevision));
-                        }
+                            pendingLegacy.Add((item.ImageMetaId, match.CharacterName, item.SourceRevision));
                     }
 
                     processedCount++;
 
                     // 批满时提交数据库写入
-                    if (pending.Count >= batchSize)
+                    int pendingCount = _tagSyncRepo != null ? pendingReplacements.Count : pendingLegacy.Count;
+                    if (pendingCount >= batchSize)
                     {
-                        var written = await _embeddingRepo.AddCharacterEmbeddingTagsAsync(pending, "CharacterEmbedding");
-                        writtenTags += written;
-                        pending.Clear();
+                        if (_tagSyncRepo != null)
+                        {
+                            var (written, _) = await _tagSyncRepo
+                                .ReplaceCharacterEmbeddingTagsBatchAsync(pendingReplacements, cancellationToken)
+                                .ConfigureAwait(false);
+                            writtenTags += written;
+                            pendingReplacements.Clear();
+                        }
+                        else
+                        {
+                            var written = await _embeddingRepo.AddCharacterEmbeddingTagsAsync(pendingLegacy, "CharacterEmbedding");
+                            writtenTags += written;
+                            pendingLegacy.Clear();
+                        }
 
                         lastReportTicks = Stopwatch.GetTimestamp();
                         progress?.Report(new CharacterMatchProgress(
@@ -202,7 +229,7 @@ public class CharacterMatchingService : ICharacterMatchingService
                             MatchedCount: matchedCount,
                             MissingVectorCount: missing,
                             WrittenTagsCount: writtenTags,
-                            Stage: $"已写入角色标签批次 ({writtenTags}个)"));
+                            Stage: $"已刷新角色标签批次 ({processedCount}/{withEmbeddings})"));
                     }
                     else
                     {
@@ -222,7 +249,8 @@ public class CharacterMatchingService : ICharacterMatchingService
                 }
 
                 // 提交剩余待写入标签
-                if (pending.Count > 0)
+                if ((_tagSyncRepo != null && pendingReplacements.Count > 0) ||
+                    (_tagSyncRepo == null && pendingLegacy.Count > 0))
                 {
                     if (cancellationToken.IsCancellationRequested)
                     {
@@ -236,9 +264,20 @@ public class CharacterMatchingService : ICharacterMatchingService
                             Cancelled: true);
                     }
 
-                    var written = await _embeddingRepo.AddCharacterEmbeddingTagsAsync(pending, "CharacterEmbedding");
-                    writtenTags += written;
-                    pending.Clear();
+                    if (_tagSyncRepo != null)
+                    {
+                        var (written, _) = await _tagSyncRepo
+                            .ReplaceCharacterEmbeddingTagsBatchAsync(pendingReplacements, cancellationToken)
+                            .ConfigureAwait(false);
+                        writtenTags += written;
+                        pendingReplacements.Clear();
+                    }
+                    else
+                    {
+                        var written = await _embeddingRepo.AddCharacterEmbeddingTagsAsync(pendingLegacy, "CharacterEmbedding");
+                        writtenTags += written;
+                        pendingLegacy.Clear();
+                    }
                 }
 
                 progress?.Report(new CharacterMatchProgress(

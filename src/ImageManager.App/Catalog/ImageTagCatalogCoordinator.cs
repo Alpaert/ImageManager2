@@ -202,6 +202,7 @@ public sealed class ImageTagCatalogCoordinator
             var result = await _tagRepo.RenameTagAsync(oldName, newName);
             if (result == RenameResult.Conflict) return RenameResult.Conflict;
             await _recognitionSync.RenameArtistSuppressionAsync(oldName, newName);
+            await _recognitionSync.RenameCharacterSuppressionAsync(oldName, newName);
 
             lock (_tagCacheLock)
             {
@@ -225,6 +226,7 @@ public sealed class ImageTagCatalogCoordinator
         {
             await _tagRepo.MergeTagsAsync(oldName, newName);
             await _recognitionSync.RenameArtistSuppressionAsync(oldName, newName);
+            await _recognitionSync.RenameCharacterSuppressionAsync(oldName, newName);
 
             lock (_tagCacheLock)
             {

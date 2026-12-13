@@ -39,7 +39,7 @@ public sealed class DatabaseInitializerMigrationTests : IDisposable
 
         // Assert: latest schema version.
         var version = conn.ExecuteScalar<int>("PRAGMA user_version;");
-        Assert.Equal(7, version);
+        Assert.Equal(8, version);
 
         // Tables created
         var tables = conn.Query<string>("SELECT name FROM sqlite_master WHERE type='table'").ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -115,7 +115,7 @@ public sealed class DatabaseInitializerMigrationTests : IDisposable
 
         // Assert: Version updated to 7
         var version = conn.ExecuteScalar<int>("PRAGMA user_version;");
-        Assert.Equal(7, version);
+        Assert.Equal(8, version);
 
         // Columns added to ImageMeta
         var columns = conn.Query<string>("SELECT name FROM pragma_table_info('ImageMeta')").ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -255,7 +255,7 @@ public sealed class DatabaseInitializerMigrationTests : IDisposable
 
         // Assert: Now version is 7 and system rating was backfilled
         var versionAfterRecovery = conn2.ExecuteScalar<int>("PRAGMA user_version;");
-        Assert.Equal(7, versionAfterRecovery);
+        Assert.Equal(8, versionAfterRecovery);
 
         var recoveredRow = conn2.QuerySingle("SELECT FilePath, SystemRating FROM ImageMeta WHERE Id = 1");
         Assert.Equal(@"C:\legacy\fail_test.png", (string)recoveredRow.FilePath);
@@ -408,7 +408,7 @@ public sealed class DatabaseInitializerMigrationTests : IDisposable
 
         DatabaseInitializer.Initialize(conn);
 
-        Assert.Equal(7, conn.ExecuteScalar<int>("PRAGMA user_version;"));
+        Assert.Equal(8, conn.ExecuteScalar<int>("PRAGMA user_version;"));
 
         var tables = conn.Query<string>("SELECT name FROM sqlite_master WHERE type='table'")
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -479,7 +479,7 @@ public sealed class DatabaseInitializerMigrationTests : IDisposable
 
         DatabaseInitializer.Initialize(conn);
 
-        Assert.Equal(7, conn.ExecuteScalar<int>("PRAGMA user_version;"));
+        Assert.Equal(8, conn.ExecuteScalar<int>("PRAGMA user_version;"));
 
         var tables = conn.Query<string>("SELECT name FROM sqlite_master WHERE type='table'")
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -518,7 +518,7 @@ public sealed class DatabaseInitializerMigrationTests : IDisposable
 
         DatabaseInitializer.Initialize(conn);
 
-        Assert.Equal(7, conn.ExecuteScalar<int>("PRAGMA user_version;"));
+        Assert.Equal(8, conn.ExecuteScalar<int>("PRAGMA user_version;"));
         var indexes = conn.Query<string>("SELECT name FROM sqlite_master WHERE type='index'")
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         Assert.DoesNotContain("idx_imagetag_tag", indexes);
@@ -544,7 +544,7 @@ public sealed class DatabaseInitializerMigrationTests : IDisposable
 
         DatabaseInitializer.Initialize(conn);
 
-        Assert.Equal(7, conn.ExecuteScalar<int>("PRAGMA user_version;"));
+        Assert.Equal(8, conn.ExecuteScalar<int>("PRAGMA user_version;"));
         var tables = conn.Query<string>("SELECT name FROM sqlite_master WHERE type='table'")
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         Assert.Contains("DuplicateIgnoredPair", tables);

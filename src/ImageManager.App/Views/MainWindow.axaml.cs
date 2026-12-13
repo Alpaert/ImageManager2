@@ -38,6 +38,7 @@ public partial class MainWindow : Window
     private readonly GallerySelectionAndDragController _selectionController;
     private readonly MainWindowKeyboardAndTreeNavController _keyboardAndTreeNavController;
     private readonly SearchBarInteractionController _searchBarController;
+    private readonly SidebarSearchInputController _sidebarSearchInput;
     private readonly ThumbnailAppearanceResourceSync _appearanceSync;
 
     // 下列私有字段与内部格式供控制协调器共享及原生集成测试通过反射读取/设置。
@@ -126,6 +127,10 @@ public partial class MainWindow : Window
             this, RootGrid, TagSearchBoxBorderA, TagPillScrollViewerA, TxtTagSearchA,
             TagSearchSuggestionsPopupA, TagSearchSuggestionsBorderA, TxtCoTagFilterA,
             BtnWorkspaceSuggestionsA, ThumbnailScrollViewer, () => Vm, HandleImageSearchDropAsync);
+        _sidebarSearchInput = new SidebarSearchInputController(
+            this, TxtFolderSearch, FolderSearchPopupContent,
+            BtnVirtualFolderSearchToggle, TxtVirtualFolderSearch, VirtualFolderSearchPopupContent,
+            () => (DataContext as MainWindowViewModel)?.SidebarSearch);
 
         InitializeRegionSearch();
         DetailsPaneView.ActionRequested += OnDetailAction;
@@ -135,6 +140,7 @@ public partial class MainWindow : Window
         _scrollController.Attach();
         _viewportController.AttachLayoutListeners();
         _searchBarController.Attach();
+        _sidebarSearchInput.Attach();
         LstFolders.AddHandler(InputElement.PointerPressedEvent,
             (_, e) =>
             {
@@ -262,18 +268,6 @@ public partial class MainWindow : Window
         Vm.ClearSearchHighlight();
         if (e.AddedItems.Count > 0 && e.AddedItems[0] is ViewModels.FolderTreeNode folder)
             await _settingsDialogs.OpenFolderOrRelocateAsync(folder);
-    }
-
-    private void TxtFolderSearch_GotFocus(object? sender, RoutedEventArgs e)
-    {
-        if (!string.IsNullOrWhiteSpace(Vm.FolderSearchText))
-            Vm.IsFolderSearchPopupOpen = Vm.FolderSearchSuggestions.Count > 0;
-    }
-
-    private void FolderSuggestion_Click(object? sender, RoutedEventArgs e)
-    {
-        if (sender is Button btn && btn.DataContext is ViewModels.FolderTreeNode folder)
-            Vm.SelectFolderSuggestionCommand.Execute(folder);
     }
 
     private async void LstVirtualFolders_SelectionChanged(object? sender, SelectionChangedEventArgs e)

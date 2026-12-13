@@ -37,10 +37,6 @@ public partial class MainWindowViewModel
     public Task RefreshFolderTreeAsync() =>
         FolderSidebar.Sidebar.RefreshFolderTreeAsync();
 
-    [RelayCommand]
-    private Task SelectFolderSuggestion(FolderTreeNode folder) =>
-        FolderSidebar.Sidebar.SelectFolderSuggestionAsync(folder);
-
     internal bool _isProgrammaticFolderSelection;
 
     public Task UpdateFolderAliasAsync(string folderPath, string? alias) =>

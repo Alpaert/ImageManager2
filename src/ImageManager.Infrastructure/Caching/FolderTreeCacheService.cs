@@ -138,6 +138,31 @@ public sealed class FolderTreeCacheService : IFolderTreeCacheService, IDisposabl
     }
 
     /// <inheritdoc />
+    public async Task<IReadOnlyDictionary<string, IReadOnlyList<CachedFolderChild>>> GetAllEntriesAsync(
+        CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ct.ThrowIfCancellationRequested();
+
+        await _stateGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            await EnsureLoadedAsync(ct).ConfigureAwait(false);
+
+            var snapshot = new Dictionary<string, IReadOnlyList<CachedFolderChild>>(_entries.Count, StringComparer.OrdinalIgnoreCase);
+            foreach (var (key, children) in _entries)
+                snapshot[key] = CreateImmutableCopy(children);
+
+            return snapshot;
+        }
+        finally
+        {
+            _stateGate.Release();
+        }
+    }
+
+    /// <inheritdoc />
     public async Task FlushAsync(CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);

@@ -1,8 +1,13 @@
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
-using ImageManager.Common.Helpers;
+using Avalonia.VisualTree;
+using ImageManager.App.Search;
 using ImageManager.App.ViewModels;
+using ImageManager.Common.Helpers;
 
 namespace ImageManager.App.Views;
 
@@ -82,6 +87,28 @@ public partial class VirtualFolderPickerWindow : Window
     private async void Add_Click(object? sender, RoutedEventArgs e)
     {
         if (Model is { } model && await model.TryAddAsync() && !_closed)
+            Close(true);
+    }
+
+    private async void FolderPrefix_KeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || SearchBarInteractionController.IsImeComposing(FolderPrefix))
+            return;
+
+        if (Model is { CanAdd: true } model)
+        {
+            e.Handled = true;
+            if (await model.TryAddAsync() && !_closed)
+                Close(true);
+        }
+    }
+
+    private async void FolderTree_DoubleTapped(object? sender, TappedEventArgs e)
+    {
+        if ((e.Source as Visual)?.FindAncestorOfType<ToggleButton>(includeSelf: true) != null)
+            return;
+
+        if (Model is { CanAdd: true } model && await model.TryAddAsync() && !_closed)
             Close(true);
     }
 

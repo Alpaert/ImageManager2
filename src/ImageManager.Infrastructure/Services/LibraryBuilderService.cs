@@ -8,7 +8,9 @@ using System.Threading.Tasks;
 using ImageManager.Common.Constants;
 using ImageManager.Common.Helpers;
 using ImageManager.Core.Models;
+using ImageManager.Core.Recognition;
 using ImageManager.Core.Services;
+using ImageManager.Infrastructure.Recognition;
 using ImageManager.Infrastructure.Services.Inference;
 
 namespace ImageManager.Infrastructure.Services;
@@ -35,6 +37,7 @@ public class LibraryBuilderService : ILibraryBuilderService
     private readonly IRecognitionLibraryRepository? _recognitionLibraryRepo;
     private readonly IImageEmbeddingRepository? _embeddingRepo;
     private readonly WorkspaceStoragePaths? _storagePaths;
+    private readonly IRecognitionCalibrationService? _calibrationService;
 
     public LibraryBuilderService(
         IImageEmbeddingExtractor embeddingExtractor,
@@ -45,7 +48,8 @@ public class LibraryBuilderService : ILibraryBuilderService
         IKaloscopeArtistService? kaloscopeArtistService = null,
         IRecognitionLibraryRepository? recognitionLibraryRepo = null,
         IImageEmbeddingRepository? embeddingRepo = null,
-        WorkspaceStoragePaths? storagePaths = null)
+        WorkspaceStoragePaths? storagePaths = null,
+        IRecognitionCalibrationService? calibrationService = null)
     {
         _embeddingExtractor = embeddingExtractor ?? throw new ArgumentNullException(nameof(embeddingExtractor));
         _artistStore = artistStore ?? throw new ArgumentNullException(nameof(artistStore));
@@ -56,6 +60,7 @@ public class LibraryBuilderService : ILibraryBuilderService
         _recognitionLibraryRepo = recognitionLibraryRepo;
         _embeddingRepo = embeddingRepo;
         _storagePaths = storagePaths;
+        _calibrationService = calibrationService;
     }
 
     public Task<LibraryBuildResult> BuildLibraryAsync(
@@ -1224,16 +1229,24 @@ public class LibraryBuilderService : ILibraryBuilderService
 
         try
         {
+            IReadOnlyDictionary<string, RecognitionEntryRuntimeProfile> entryProfiles = isArtist
+                ? _artistStore.CurrentSnapshot.EntryProfiles
+                : _characterStore.CurrentSnapshot.EntryProfiles;
+            if (_calibrationService != null)
+                entryProfiles = _calibrationService.RebuildFeedbackSnapshotAsync(
+                    isArtist ? LibraryBuildTarget.Artist : LibraryBuildTarget.Character,
+                    tempVectors, targetDim, isArtist ? 0.62 : 0.35, versionDir, modelsDir).GetAwaiter().GetResult();
+
             if (isArtist)
             {
-                var snapToSave = new ArtistStoreSnapshot(versionId, tempVectors, tempCounts, targetDim);
+                var snapToSave = new ArtistStoreSnapshot(versionId, tempVectors, tempCounts, targetDim, entryProfiles);
                 ArtistEmbeddingStore.SaveSnapshotToFile(snapToSave, targetFile);
                 var lines = tempArtistNames.Select(kv => $"{kv.Key}={kv.Value}");
                 File.WriteAllLines(targetNamesFile!, lines);
             }
             else
             {
-                var snapToSave = new CharacterStoreSnapshot(versionId, tempVectors, tempCounts, targetDim);
+                var snapToSave = new CharacterStoreSnapshot(versionId, tempVectors, tempCounts, targetDim, entryProfiles);
                 CharacterEmbeddingStore.SaveSnapshotToFile(snapToSave, targetFile);
             }
 

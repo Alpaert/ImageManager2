@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Dapper;
 using ImageManager.Common.Constants;
+using ImageManager.Core.Catalog;
 using ImageManager.Core.Models;
 using ImageManager.Core.Services;
 using ImageManager.Infrastructure.Data.Helpers;
@@ -135,6 +136,54 @@ public sealed class VirtualFolderRepository(IDbContextFactory factory) : IVirtua
                     result.Add(new(folder.Id, folder.Name, path));
             }
             return result;
+        }, cancellationToken);
+
+    public Task<IReadOnlyList<VirtualFolderMatch>> SearchByKeywordAsync(
+        string keyword, int maxResults = 50, CancellationToken cancellationToken = default)
+        => Read<IReadOnlyList<VirtualFolderMatch>>(async (c, tx, ct) =>
+        {
+            var trimmed = keyword?.Trim() ?? string.Empty;
+            var tokens = SidebarSearchMatcher.SplitTokens(trimmed);
+            if (tokens.Length == 0 || maxResults <= 0)
+                return Array.Empty<VirtualFolderMatch>();
+
+            var all = (await c.QueryAsync<VirtualFolderInfo>(Cmd("SELECT * FROM VirtualFolder", null, tx, ct))).ToArray();
+            var paths = new Dictionary<long, FolderPath>(all.Length);
+            var fullPathText = new Dictionary<long, string>(all.Length);
+            var ranked = new List<(VirtualFolderMatch Match, int Rank, int Depth, string FullPath)>();
+
+            // Literal substring & ancestor-path matching avoids SQL LIKE wildcard semantics.
+            foreach (var folder in OrderTree(all))
+            {
+                ct.ThrowIfCancellationRequested();
+                var parentPath = folder.ParentId is { } parent ? paths.GetValueOrDefault(parent) : null;
+                var path = new FolderPath(folder, parentPath);
+                paths[folder.Id] = path;
+
+                var fullText = folder.ParentId is { } parentId && fullPathText.TryGetValue(parentId, out var parentText)
+                    ? $"{parentText} / {folder.Name}"
+                    : folder.Name;
+                fullPathText[folder.Id] = fullText;
+
+                var rank = SidebarSearchMatcher.EvaluateRank(
+                    folder.Name,
+                    alias: null,
+                    fullText,
+                    trimmed,
+                    tokens,
+                    allowSingleTokenPathMatch: true);
+                if (rank >= 0)
+                    ranked.Add((new VirtualFolderMatch(folder.Id, folder.Name, path), rank, path.Count - 1, fullText));
+            }
+
+            return ranked
+                .OrderBy(item => item.Rank)
+                .ThenBy(item => item.Depth)
+                .ThenBy(item => item.Match.Name, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(item => item.FullPath, StringComparer.OrdinalIgnoreCase)
+                .Take(maxResults)
+                .Select(item => item.Match)
+                .ToArray();
         }, cancellationToken);
 
     // Prefix search may match every node of a deep tree. Share ancestor chains instead

@@ -256,16 +256,21 @@ public sealed class ImageDisplayGeometryIndex
         }
         else if (options.Mode == ImageDisplayLayoutMode.None)
         {
-            var cellWidth = baseWidth + ImageDisplayGeometryOptions.ItemGap;
-            var imageHeight = IsUsable(gridThumbnailHeight) ? gridThumbnailHeight : baseWidth;
+            var (columns, cellWidth, imageWidth) = ComputeGridColumnMetrics(width, baseWidth);
+            var scaledImageHeight = ComputeScaledGridImageHeight(
+                imageWidth, baseWidth, gridThumbnailHeight, options.GridAspectRatio);
             // The inner thumbnail margin contributes 3 DIP on each side.
             // Match the height the thumbnail template reports to the paged grid.
             var cellHeight = measuredGridCellHeight is > 0 and < double.PositiveInfinity
                 ? measuredGridCellHeight.Value
-                : Math.Max(80, imageHeight) + (keepPadding ? 6 : 0) + ImageDisplayGeometryOptions.ItemGap;
-            var columns = Math.Max(1, (int)(width / cellWidth));
+                : Math.Max(80, scaledImageHeight) + (keepPadding ? 6 : 0) + ImageDisplayGeometryOptions.ItemGap;
             for (var index = 0; index < items.Count; index++)
-                rectangles[index] = new ImageDisplayItemRect(index % columns * cellWidth, index / columns * cellHeight, cellWidth, cellHeight);
+            {
+                var column = index % columns;
+                var x = column * cellWidth;
+                var slotWidth = column == columns - 1 ? Math.Max(1, width - x) : cellWidth;
+                rectangles[index] = new ImageDisplayItemRect(x, index / columns * cellHeight, slotWidth, cellHeight);
+            }
             height = Math.Ceiling((double)items.Count / columns) * cellHeight;
         }
 
@@ -378,21 +383,62 @@ public sealed class ImageDisplayGeometryIndex
         return options with { ContainerWidth = width, ThumbnailBaseWidth = baseWidth, GridAspectRatio = gridAspect };
     }
 
+    /// <summary>
+    /// Computes responsive equal-column metrics for regular grid (<see cref="ImageDisplayLayoutMode.None"/>)
+    /// so full rows span the entire container width without leaving a right-edge blank strip.
+    /// </summary>
+    public static (int Columns, double CellWidth, double ImageWidth) ComputeGridColumnMetrics(
+        double containerWidth,
+        double thumbnailBaseWidth)
+    {
+        var width = IsUsable(containerWidth)
+            ? Math.Clamp(containerWidth, 1, MaxContainerWidth)
+            : ImageDisplayGeometryOptions.DefaultContainerWidth;
+        var baseWidth = IsUsable(thumbnailBaseWidth)
+            ? Math.Clamp(thumbnailBaseWidth, 1, MaxBaseWidth)
+            : ImageDisplayGeometryOptions.DefaultThumbnailBaseWidth;
+        var minCellWidth = baseWidth + ImageDisplayGeometryOptions.ItemGap;
+        var columns = Math.Max(1, (int)Math.Floor(width / minCellWidth));
+        var cellWidth = Math.Max(1, width / columns);
+        var imageWidth = Math.Max(1, cellWidth - ImageDisplayGeometryOptions.ItemGap);
+        return (columns, cellWidth, imageWidth);
+    }
+
+    /// <summary>
+    /// Scales regular-grid thumbnail image height proportionally with the responsive filled column width
+    /// so configured aspect ratios (e.g. 1:1, 4:3, 3:4) are preserved cleanly.
+    /// </summary>
+    public static double ComputeScaledGridImageHeight(
+        double imageWidth,
+        double thumbnailBaseWidth,
+        double gridThumbnailHeight,
+        double gridAspectRatio)
+    {
+        var baseWidth = IsUsable(thumbnailBaseWidth)
+            ? Math.Clamp(thumbnailBaseWidth, 1, MaxBaseWidth)
+            : ImageDisplayGeometryOptions.DefaultThumbnailBaseWidth;
+        var aspect = IsUsable(gridAspectRatio)
+            ? Math.Clamp(gridAspectRatio, MinAspectRatio, MaxAspectRatio)
+            : ImageDisplayGeometryOptions.DefaultAspectRatio;
+        return IsUsable(gridThumbnailHeight)
+            ? gridThumbnailHeight * (imageWidth / baseWidth)
+            : imageWidth / aspect;
+    }
+
     private static ImageDisplayItemRect[] BuildGrid(int count, ImageDisplayGeometryOptions options, out double extentHeight)
     {
-        // SmartWaterfallPanel's grid uses the item width plus the template's
-        // 5px margin on each side. The text is overlaid, so it does not add
-        // another 42px to the cell height.
-        var cellWidth = options.ThumbnailBaseWidth + ImageDisplayGeometryOptions.ItemGap;
-        var columns = Math.Max(1, (int)Math.Floor(options.ContainerWidth / cellWidth));
-        var cellHeight = options.ThumbnailBaseWidth / options.GridAspectRatio
-            + ImageDisplayGeometryOptions.ItemGap;
+        // Fill full rows across ContainerWidth (matching Vertical waterfall), while scaling
+        // image height proportionally to preserve the user's configured GridAspectRatio.
+        var (columns, cellWidth, imageWidth) = ComputeGridColumnMetrics(options.ContainerWidth, options.ThumbnailBaseWidth);
+        var cellHeight = imageWidth / options.GridAspectRatio + ImageDisplayGeometryOptions.ItemGap;
         var result = new ImageDisplayItemRect[count];
         for (var index = 0; index < count; index++)
         {
             var row = index / columns;
             var column = index % columns;
-            result[index] = new ImageDisplayItemRect(column * cellWidth, row * cellHeight, cellWidth, cellHeight);
+            var x = column * cellWidth;
+            var slotWidth = column == columns - 1 ? Math.Max(1, options.ContainerWidth - x) : cellWidth;
+            result[index] = new ImageDisplayItemRect(x, row * cellHeight, slotWidth, cellHeight);
         }
 
         extentHeight = ((count + columns - 1) / columns) * cellHeight;

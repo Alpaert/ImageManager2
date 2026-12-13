@@ -22,12 +22,14 @@ public partial class FolderSidebarViewModel : ViewModelBase
     private readonly FlattenedTreeSource<FolderTreeNode> _flattenedFolderTreeSource;
     private readonly FlattenedTreeSource<VirtualFolderTreeNode> _flattenedVirtualFolderTreeSource;
     private readonly FolderTreeIndex _folderTreeIndex;
+    private readonly IPhysicalFolderSearchService? _physicalFolderSearch;
 
     private FolderCardCountCoordinator? _cardCounts;
     private FolderTreeSyncCoordinator? _treeSync;
     private FolderSidebarCoordinator? _sidebar;
     private FolderCoverCoordinator? _covers;
     private FolderNavigationHistoryCoordinator? _history;
+    private Func<long, Task> _navigateToVirtualFolderAsync = _ => Task.CompletedTask;
     private HostCallbacks _host = HostCallbacks.Default;
     private bool _addingToVirtualFolder;
     private int _virtualTreeVersion;
@@ -81,7 +83,8 @@ public partial class FolderSidebarViewModel : ViewModelBase
         IVirtualFolderRepository? virtualFolderRepository = null,
         IFolderTreeCacheService? folderTreeCacheService = null,
         IFolderDetailsService? folderDetailsService = null,
-        IMediaRelinkService? mediaRelinkService = null)
+        IMediaRelinkService? mediaRelinkService = null,
+        IPhysicalFolderSearchService? physicalFolderSearchService = null)
     {
         _folderRepo = folderRepo!;
         _metaRepo = metaRepo!;
@@ -91,6 +94,7 @@ public partial class FolderSidebarViewModel : ViewModelBase
         FolderTreeCache = folderTreeCacheService;
         FolderDetailsService = folderDetailsService;
         MediaRelinkService = mediaRelinkService;
+        _physicalFolderSearch = physicalFolderSearchService;
 
         _flattenedFolderTreeSource = new FlattenedTreeSource<FolderTreeNode>(
             node => node.Children,
@@ -107,6 +111,13 @@ public partial class FolderSidebarViewModel : ViewModelBase
             EnsureVirtualNodeChildrenSafe);
         _folderTreeIndex = new FolderTreeIndex(FolderTreeCache, _flattenedFolderTreeSource);
         _flattenedVirtualFolderTreeSource.SetRoots(VirtualFolderTree);
+        Search = new SidebarSearchViewModel(
+            _physicalFolderSearch,
+            VirtualFolderRepository,
+            _dispatcher,
+            GetPhysicalSearchRoots,
+            path => _sidebar != null ? _sidebar.SelectFolderSuggestionByPathAsync(path) : Task.CompletedTask,
+            id => _navigateToVirtualFolderAsync(id));
     }
 
     public IFolderRepository FolderRepository => _folderRepo;
@@ -119,6 +130,7 @@ public partial class FolderSidebarViewModel : ViewModelBase
         new BatchObservableCollection<VirtualFolderTreeNode>();
     public BatchObservableCollection<FolderTreeNode> FlattenedFolderTree => _flattenedFolderTreeSource.VisibleNodes;
     public BatchObservableCollection<VirtualFolderTreeNode> FlattenedVirtualFolderTree => _flattenedVirtualFolderTreeSource.VisibleNodes;
+    public SidebarSearchViewModel Search { get; }
 
     internal FolderTreeIndex TreeIndex => _folderTreeIndex;
     internal FolderCardCountCoordinator CardCounts => _cardCounts!;
@@ -136,8 +148,7 @@ public partial class FolderSidebarViewModel : ViewModelBase
         Action<string> setCurrentFolder,
         Func<BrowseLocation?> getCurrentLocation,
         Action<BrowseLocation> setCurrentLocation,
-        Action<string> setFolderSearchText,
-        Action<bool> setIsFolderSearchPopupOpen,
+        Func<long, Task> navigateToVirtualFolderAsync,
         Action<bool> setIsProgrammaticFolderSelection,
         Action<string> setStatusText,
         Action beginFolderViewRequest,
@@ -185,16 +196,17 @@ public partial class FolderSidebarViewModel : ViewModelBase
             refreshFolderItemsAsync, refreshVirtualLocationAsync,
             navigateAfterVirtualFolderDeletionAsync, setStatusText, invalidatePageCache, invalidateFileSortSnapshot);
         _getMediaIdByPath = getMediaIdByPath;
+        _navigateToVirtualFolderAsync = navigateToVirtualFolderAsync;
 
         _cardCounts = new FolderCardCountCoordinator(
             _dispatcher, () => VirtualFolderRepository, getFolderItemsRequestVersion, getEffectiveViewportRange);
         _treeSync = new FolderTreeSyncCoordinator(
-            FolderTreeCache, _folderTreeIndex, getFolderTree, _folderTreeIndex.FindByPath,
+            FolderTreeCache, _physicalFolderSearch, _folderTreeIndex, getFolderTree, _folderTreeIndex.FindByPath,
             refreshFolderItemsAsync, () => _sidebar!.RefreshFolderTreeAsync());
         _sidebar = new FolderSidebarCoordinator(
-            _folderRepo, _metaRepo, _thumbCache, FolderTreeCache, _folderTreeIndex, _dispatcher,
+            _folderRepo, _metaRepo, _thumbCache, FolderTreeCache, _physicalFolderSearch, _folderTreeIndex, _dispatcher,
             getFolderTree, setFolderTree, getSelectedFolderNode, setSelectedFolderNode,
-            getCurrentFolder, setCurrentFolder, setFolderSearchText, setIsFolderSearchPopupOpen,
+            getCurrentFolder, setCurrentFolder,
             setIsProgrammaticFolderSelection, setStatusText, beginFolderViewRequest,
             beginFolderWorkScope, stopWatchingCurrentFolder, clearDisplayedImages, publishAllFiles,
             loadFolderAsync, saveSettingsAsync, clearSearchHighlight, notifyWorkspaceTitleChanged,
@@ -213,6 +225,20 @@ public partial class FolderSidebarViewModel : ViewModelBase
     private Func<string, long?> _getMediaIdByPath = _ => null;
 
     public Task FlushTreeCacheAsync() => FolderTreeCache?.FlushAsync() ?? Task.CompletedTask;
+
+    public void CancelSearchTasks() => Search.CancelPendingSearches();
+
+    private IReadOnlyList<PhysicalFolderSearchRoot> GetPhysicalSearchRoots()
+    {
+        var tree = _host.GetFolderTree();
+        if (tree == null || tree.Count == 0)
+            return Array.Empty<PhysicalFolderSearchRoot>();
+
+        return tree
+            .Where(n => !string.IsNullOrWhiteSpace(n.Path))
+            .Select(n => new PhysicalFolderSearchRoot(n.Path, n.DisplayName, n.Alias))
+            .ToArray();
+    }
 
     private async void EnsureVirtualNodeChildrenSafe(VirtualFolderTreeNode node)
     {

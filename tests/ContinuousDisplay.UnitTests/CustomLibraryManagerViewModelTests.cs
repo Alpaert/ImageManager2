@@ -270,8 +270,18 @@ public sealed class CustomLibraryManagerViewModelTests
         vm.NewEntryName = "TestArtist";
         await vm.ConfirmCreateEntryCommand.ExecuteAsync(null);
         await vm.BindFolderPathToSelectedAsync(@"C:\fake\artist", includeSubdirs: false);
-        vm.SelectedCollectionOption = vm.AvailableCollections.First();
-        await vm.BindSelectedCollectionCommand.ExecuteAsync(null);
+        var firstCol = repo.Collections.First();
+        PickCollectionRequest? capturedPick = null;
+        vm.OnPickCollectionAsync = async req =>
+        {
+            capturedPick = req;
+            await vm.BindCollectionByIdAsync(firstCol.VirtualFolderId, firstCol.FullPath);
+        };
+        await vm.BindCollectionCommand.ExecuteAsync(null);
+        Assert.NotNull(capturedPick);
+        Assert.Equal("TestArtist", capturedPick!.EntryName);
+        Assert.Empty(capturedPick.AlreadyBoundIds);
+        Assert.Contains(vm.BoundCollections, c => c.VirtualFolderId == firstCol.VirtualFolderId);
 
         await repo.AddDirectImageLinksAsync(vm.SelectedEntry!.Id, [new MediaReference(999, @"C:\fake\img1.jpg")]);
         await vm.InitializeAsync();
@@ -337,6 +347,8 @@ public sealed class CustomLibraryManagerViewModelTests
 
         Assert.Equal(60, vm.SamplePreviewItems.Count);
         Assert.True(vm.HasMoreSamples);
+        // Full-library preview navigation (Option 2A) returns all 135 filtered samples even before LoadMore
+        Assert.Equal(135, vm.GetFilteredSamplePaths().Count);
 
         vm.LoadMoreSamplesCommand.Execute(null);
         Assert.Equal(120, vm.SamplePreviewItems.Count);
@@ -348,10 +360,12 @@ public sealed class CustomLibraryManagerViewModelTests
 
         vm.SampleFilterIndex = 2; // DirectLink
         Assert.Equal(20, vm.SamplePreviewItems.Count);
+        Assert.Equal(20, vm.GetFilteredSamplePaths().Count);
         Assert.All(vm.SamplePreviewItems, s => Assert.True(s.IsDirectLink));
 
         vm.SampleFilterIndex = 3; // Collection
         Assert.Equal(15, vm.SamplePreviewItems.Count);
+        Assert.Equal(15, vm.GetFilteredSamplePaths().Count);
         Assert.All(vm.SamplePreviewItems, s => Assert.True(s.IsCollectionSource));
     }
 

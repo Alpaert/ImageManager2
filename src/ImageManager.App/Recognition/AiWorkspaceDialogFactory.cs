@@ -4,6 +4,7 @@ using ImageManager.Common.Helpers;
 using ImageManager.Core.Catalog;
 using ImageManager.Core.Catalog.Duplicates;
 using ImageManager.Core.Models;
+using ImageManager.Core.Recognition;
 using ImageManager.Core.Search;
 using ImageManager.Core.Services;
 
@@ -29,6 +30,10 @@ public sealed class AiWorkspaceDialogFactory
     private readonly IDuplicateIgnoreRepository? _duplicateIgnoreRepository;
     private readonly IFolderRepository? _folderRepository;
     private readonly IVirtualFolderRepository? _virtualFolderRepository;
+    private readonly ICharacterTagSuppressionRepository? _characterTagSuppressionRepo;
+    private readonly IRecognitionFeedbackRepository? _recognitionFeedbackRepo;
+    private readonly IRecognitionCalibrationService? _recognitionCalibrationService;
+    private readonly IRecognitionDryRunService? _recognitionDryRunService;
     private int _releasingKaloscope;
 
     public AiWorkspaceDialogFactory(
@@ -50,7 +55,10 @@ public sealed class AiWorkspaceDialogFactory
         IDuplicateWorkbenchService? duplicateWorkbenchService = null,
         IDuplicateIgnoreRepository? duplicateIgnoreRepository = null,
         IFolderRepository? folderRepository = null,
-        IVirtualFolderRepository? virtualFolderRepository = null)
+        IVirtualFolderRepository? virtualFolderRepository = null,
+        IRecognitionFeedbackRepository? recognitionFeedbackRepo = null,
+        IRecognitionCalibrationService? recognitionCalibrationService = null,
+        IRecognitionDryRunService? recognitionDryRunService = null)
     {
         _artistStore = artistStore;
         _characterStore = characterStore;
@@ -68,6 +76,10 @@ public sealed class AiWorkspaceDialogFactory
         _duplicateIgnoreRepository = duplicateIgnoreRepository;
         _folderRepository = folderRepository;
         _virtualFolderRepository = virtualFolderRepository;
+        _characterTagSuppressionRepo = characterTagSuppressionRepo;
+        _recognitionFeedbackRepo = recognitionFeedbackRepo;
+        _recognitionCalibrationService = recognitionCalibrationService;
+        _recognitionDryRunService = recognitionDryRunService;
         ArtistTagSuppressionRepository = artistTagSuppressionRepo;
         RecognitionTagSync = new RecognitionTagSyncService(
             characterTagSuppressionRepo,
@@ -193,5 +205,10 @@ public sealed class AiWorkspaceDialogFactory
         onJumpToTagSearchAsync: onJumpToTagSearchAsync,
         onTagsMutatedAsync: onTagsMutatedAsync,
         artistTagSuppressionRepo: ArtistTagSuppressionRepository,
-        initialTab: initialTab);
+        initialTab: initialTab,
+        characterTagSuppressionRepo: _characterTagSuppressionRepo,
+        feedbackRepo: _recognitionFeedbackRepo,
+        calibrationService: _recognitionCalibrationService,
+        dryRunService: _recognitionDryRunService,
+        virtualFolderRepo: _virtualFolderRepository);
 }

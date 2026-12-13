@@ -8,6 +8,7 @@ using ImageManager.App.Services;
 using ImageManager.Core.Catalog;
 using ImageManager.Core.Catalog.Duplicates;
 using ImageManager.Core.Models;
+using ImageManager.Core.Recognition;
 using ImageManager.Core.Search;
 using ImageManager.Core.Services;
 using ImageManager.Infrastructure.Catalog;
@@ -20,6 +21,7 @@ using Xunit;
 
 namespace ContinuousDisplay.UnitTests;
 
+[Collection("AppStaticState")]
 public sealed class ArchitectureBoundaryTests
 {
     [Fact]
@@ -226,6 +228,10 @@ public sealed class ArchitectureBoundaryTests
             Assert.NotNull(provider.GetRequiredService<IHashService>());
             Assert.NotNull(provider.GetRequiredService<IDuplicateWorkbenchService>());
             Assert.NotNull(provider.GetRequiredService<IDuplicateIgnoreRepository>());
+            Assert.NotNull(provider.GetRequiredService<IRecognitionFeedbackRepository>());
+            Assert.NotNull(provider.GetRequiredService<IRecognitionCalibrationService>());
+            Assert.NotNull(provider.GetRequiredService<IRecognitionDryRunService>());
+            Assert.NotNull(provider.GetRequiredService<IPhysicalFolderSearchService>());
 
             // Verify MainWindowViewModel resolves cleanly with all its dependencies
             var mainVm = provider.GetRequiredService<ImageManager.App.ViewModels.MainWindowViewModel>();
@@ -395,6 +401,7 @@ public sealed class ArchitectureBoundaryTests
         Assert.Same(coreAssembly, typeof(MediaMoveResultFormatter).Assembly);
         Assert.Same(coreAssembly, typeof(SortOrderPresentation).Assembly);
         Assert.Same(coreAssembly, typeof(SimilaritySearchFormatter).Assembly);
+        Assert.Same(coreAssembly, typeof(SidebarSearchMatcher).Assembly);
     }
 
     private static string FindSrcDirectory()

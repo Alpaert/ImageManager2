@@ -15,5 +15,10 @@ public interface IFolderTreeCacheService
     Task InvalidateAsync(
         string path, bool includeDescendants = false, CancellationToken ct = default);
 
+    Task<IReadOnlyDictionary<string, IReadOnlyList<CachedFolderChild>>> GetAllEntriesAsync(
+        CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<CachedFolderChild>>>(
+            new Dictionary<string, IReadOnlyList<CachedFolderChild>>(StringComparer.OrdinalIgnoreCase));
+
     Task FlushAsync(CancellationToken ct = default);
 }

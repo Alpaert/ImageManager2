@@ -3,6 +3,7 @@
         xmlns:chrome="using:Avalonia.Controls.Chrome"
         xmlns:vm="using:ImageManager.App.ViewModels"
         xmlns:appmodels="using:ImageManager.App.Models"
+        xmlns:corecatalog="using:ImageManager.Core.Catalog"
         xmlns:models="using:ImageManager.Core.Models"
         xmlns:search="using:ImageManager.App.Search"
         xmlns:controls="using:ImageManager.App.Controls"
@@ -91,7 +92,7 @@
 						<Grid MinHeight="80" Background="{Binding #GalleryThumbnail.ActivePlaceholderBrush}">
 							<!-- Main image — exposes ActivePlaceholderBrush only until decoded -->
 							<controls:AsyncThumbnailImage x:Name="GalleryThumbnail" Width="{Binding $self.(controls:SmartWaterfallPanel.ItemWidth)}"
-									Height="{DynamicResource ThumbGridHeight}"
+									Height="{Binding $self.(controls:SmartWaterfallPanel.ItemHeight)}"
 									ThumbnailData="{Binding ThumbnailData}"
 									PlaceholderBrush="{Binding PlaceholderColor, Converter={StaticResource HexToBrush}}"
 									ShowPlaceholder="{Binding !HasNoPreview}"
@@ -344,38 +345,44 @@
                         </StackPanel>
                         <Panel>
                             <TextBox x:Name="TxtFolderSearch" PlaceholderText="搜索文件夹..."
-                                     Text="{Binding FolderSearchText}"
-                                     GotFocus="TxtFolderSearch_GotFocus"
+                                     Text="{Binding SidebarSearch.FolderSearchText}"
                                      Classes="toolbar-compact"/>
-                            <Popup IsOpen="{Binding IsFolderSearchPopupOpen}"
+                            <Popup IsOpen="{Binding SidebarSearch.IsFolderSearchPopupOpen}"
                                    ShouldUseOverlayLayer="True"
                                    Placement="Bottom"
                                    VerticalOffset="4">
-                                <Border BorderThickness="0"
+                                <Border x:Name="FolderSearchPopupContent"
+                                        BorderThickness="0"
                                         acrylic:AcrylicBackdrop.IsExcludedFromCapture="True">
                                     <acrylic:AcrylicSurface Classes="liquid-glass-popup"
                                                             CornerRadius="12"
                                                             MaxWidth="280">
-                                        <ScrollViewer MaxHeight="300" Margin="8">
-                                            <ItemsControl ItemsSource="{Binding FolderSearchSuggestions}">
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate x:DataType="vm:FolderTreeNode">
-                                                        <Button Margin="1" Padding="6,3" FontSize="12"
-                                                                Click="FolderSuggestion_Click"
-                                                                HorizontalContentAlignment="Stretch"
-                                                                HorizontalAlignment="Stretch">
-                                                            <StackPanel>
-                                                                <TextBlock Text="{Binding DisplayName}"
-                                                                           FontWeight="SemiBold"/>
-                                                                <TextBlock Text="{Binding Path}" FontSize="10"
-                                                                           Foreground="{DynamicResource MutedFgBrush}"
-                                                                           TextTrimming="CharacterEllipsis"/>
-                                                            </StackPanel>
-                                                        </Button>
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
-                                        </ScrollViewer>
+                                        <StackPanel Margin="8" Spacing="4">
+                                            <TextBlock Text="正在索引未展开子文件夹…"
+                                                       IsVisible="{Binding SidebarSearch.IsFolderSearching}"
+                                                       FontSize="11"
+                                                       Margin="4,0,4,2"
+                                                       Foreground="{DynamicResource MutedFgBrush}"/>
+                                            <ScrollViewer MaxHeight="300">
+                                                <ItemsControl ItemsSource="{Binding SidebarSearch.FolderSearchSuggestions}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate x:DataType="corecatalog:PhysicalFolderSearchResult">
+                                                            <Button Margin="1" Padding="6,3" FontSize="12"
+                                                                    HorizontalContentAlignment="Stretch"
+                                                                    HorizontalAlignment="Stretch">
+                                                                <StackPanel>
+                                                                    <TextBlock Text="{Binding DisplayName}"
+                                                                               FontWeight="SemiBold"/>
+                                                                    <TextBlock Text="{Binding Path}" FontSize="10"
+                                                                               Foreground="{DynamicResource MutedFgBrush}"
+                                                                               TextTrimming="CharacterEllipsis"/>
+                                                                </StackPanel>
+                                                            </Button>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </ScrollViewer>
+                                        </StackPanel>
                                     </acrylic:AcrylicSurface>
                                 </Border>
                             </Popup>
@@ -412,7 +419,7 @@
                     </DockPanel>
                 </Border>
 
-                <Grid RowDefinitions="*,Auto,*">
+                <Grid RowDefinitions="*,Auto,Auto,*">
                 <ListBox x:Name="LstFolders" Classes="workspace-tree" Margin="12,0,12,6"
                          ItemsSource="{Binding FlattenedFolderTree}"
                          SelectedItem="{Binding SelectedFolderNode, Mode=TwoWay}"
@@ -460,12 +467,57 @@
                         </DataTemplate>
                     </ListBox.ItemTemplate>
                 </ListBox>
-                <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="18,8,12,3">
+                <Grid Grid.Row="1" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="2" Margin="18,8,12,3">
                     <TextBlock Text="合集" Classes="workspace-meta" VerticalAlignment="Center"/>
-                    <Button Grid.Column="1" Content="新建" Classes="workspace-quiet" Padding="7,2" FontSize="12"
+                    <ToggleButton x:Name="BtnVirtualFolderSearchToggle" Grid.Column="1"
+                                  IsChecked="{Binding SidebarSearch.IsVirtualSearchVisible, Mode=TwoWay}"
+                                  Background="Transparent" BorderThickness="0" CornerRadius="5"
+                                  Padding="6,2" MinHeight="24"
+                                  ToolTip.Tip="搜索合集" AutomationProperties.Name="搜索合集">
+                        <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="12"
+                                   VerticalAlignment="Center"/>
+                    </ToggleButton>
+                    <Button Grid.Column="2" Content="新建" Classes="workspace-quiet" Padding="7,2" FontSize="12"
                             Click="CreateVirtualRoot_Click" AutomationProperties.Name="新建顶层合集"/>
                 </Grid>
-                <ListBox x:Name="LstVirtualFolders" Grid.Row="2" Classes="workspace-tree" Margin="12,0,12,6"
+                <Panel Grid.Row="2" IsVisible="{Binding SidebarSearch.IsVirtualSearchVisible}" Margin="15,2,15,6">
+                    <TextBox x:Name="TxtVirtualFolderSearch" PlaceholderText="搜索合集..."
+                             Text="{Binding SidebarSearch.VirtualSearchText}"
+                             Classes="toolbar-compact"/>
+                    <Popup IsOpen="{Binding SidebarSearch.IsVirtualSearchPopupOpen}"
+                           ShouldUseOverlayLayer="True"
+                           Placement="Bottom"
+                           VerticalOffset="4">
+                        <Border x:Name="VirtualFolderSearchPopupContent"
+                                BorderThickness="0"
+                                acrylic:AcrylicBackdrop.IsExcludedFromCapture="True">
+                            <acrylic:AcrylicSurface Classes="liquid-glass-popup"
+                                                    CornerRadius="12"
+                                                    MaxWidth="280">
+                                <ScrollViewer MaxHeight="300" Margin="8">
+                                    <ItemsControl ItemsSource="{Binding SidebarSearch.VirtualSearchSuggestions}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="models:VirtualFolderMatch">
+                                                <Button Margin="1" Padding="6,3" FontSize="12"
+                                                        HorizontalContentAlignment="Stretch"
+                                                        HorizontalAlignment="Stretch">
+                                                    <StackPanel>
+                                                        <TextBlock Text="{Binding Name}"
+                                                                   FontWeight="SemiBold"/>
+                                                        <TextBlock Text="{Binding FullPath}" FontSize="10"
+                                                                   Foreground="{DynamicResource MutedFgBrush}"
+                                                                   TextTrimming="CharacterEllipsis"/>
+                                                    </StackPanel>
+                                                </Button>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </acrylic:AcrylicSurface>
+                        </Border>
+                    </Popup>
+                </Panel>
+                <ListBox x:Name="LstVirtualFolders" Grid.Row="3" Classes="workspace-tree" Margin="12,0,12,6"
                          ItemsSource="{Binding FlattenedVirtualFolderTree}" SelectionChanged="LstVirtualFolders_SelectionChanged"
                          DragDrop.AllowDrop="True" DragDrop.DragOver="LstFolders_DragOver" DragDrop.Drop="LstFolders_Drop"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled">

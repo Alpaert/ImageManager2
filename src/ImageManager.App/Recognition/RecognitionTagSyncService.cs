@@ -67,6 +67,12 @@ public sealed class RecognitionTagSyncService
             await _artistTagSuppressionRepo.RenameTagAsync(oldName, newName);
     }
 
+    public async Task RenameCharacterSuppressionAsync(string oldName, string newName)
+    {
+        if (_characterTagSuppressionRepo != null)
+            await _characterTagSuppressionRepo.RenameTagAsync(oldName, newName);
+    }
+
     public void SyncArtistName(string oldName, string newName)
     {
         if (_artistStore == null || _chineseLib == null)

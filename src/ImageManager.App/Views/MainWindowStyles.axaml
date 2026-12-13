@@ -1,6 +1,7 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:sys="using:System"
+        xmlns:helpers="using:ImageManager.App.Helpers"
         xmlns:acrylic="using:Fluid.Avalonia.Acrylic">
     <Styles.Resources>
         <ResourceDictionary>
@@ -204,6 +205,8 @@
         <Setter Property="FontSize" Value="12"/>
         <Setter Property="Padding" Value="5,4"/>
         <Setter Property="MinHeight" Value="30"/>
+        <Setter Property="helpers:MenuPopupPlacementHelper.Placement" Value="TopEdgeAlignedLeft"/>
+        <Setter Property="helpers:MenuPopupPlacementHelper.VerticalOffset" Value="-4"/>
     </Style>
     <Style Selector="ListBox.workspace-tree">
         <Setter Property="Background" Value="Transparent"/>

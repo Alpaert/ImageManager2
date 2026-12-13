@@ -126,9 +126,7 @@ public partial class MainWindowViewModel : ViewModelBase
     // ==================== Folder Panel ====================
     [ObservableProperty] private ObservableCollection<FolderTreeNode> _folderTree = new();
     [ObservableProperty] private FolderTreeNode? _selectedFolderNode;
-    [ObservableProperty] private string _folderSearchText = string.Empty;
-    [ObservableProperty] private ObservableCollection<FolderTreeNode> _folderSearchSuggestions = new();
-    [ObservableProperty] private bool _isFolderSearchPopupOpen;
+    public SidebarSearchViewModel SidebarSearch => FolderSidebar.Search;
     [ObservableProperty] private int _searchScope; // 0=current folder, 1=recursive
     [ObservableProperty] private bool _showAllSubfolders;
     [ObservableProperty] private int _selectedSimilarityMode;
@@ -354,7 +352,7 @@ public partial class MainWindowViewModel : ViewModelBase
             () => SelectedFolderNode, node => SelectedFolderNode = node,
             () => CurrentFolder, path => CurrentFolder = path,
             () => CurrentLocation, SetCurrentLocation,
-            text => FolderSearchText = text, open => IsFolderSearchPopupOpen = open,
+            id => NavigateToLocationAsync(BrowseLocation.ForVirtual(id)),
             flag => _isProgrammaticFolderSelection = flag, text => StatusText = text,
             () => BeginFolderViewRequest(), folder => BeginFolderWorkScope(folder),
             StopWatchingCurrentFolder, () => Images.Clear(), files => PublishAllFiles(files),
@@ -670,6 +668,7 @@ public partial class MainWindowViewModel : ViewModelBase
     public void CancelActiveBackgroundTasks()
     {
         SuspendRegionSearch();
+        FolderSidebar.CancelSearchTasks();
         BackgroundTasks.CancelAll();
         MediaTransfers.CancelAll();
     }

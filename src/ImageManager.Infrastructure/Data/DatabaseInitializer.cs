@@ -8,7 +8,7 @@ namespace ImageManager.Infrastructure.Data;
 /// </summary>
 public static class DatabaseInitializer
 {
-    private const int CurrentSchemaVersion = 7;
+    private const int CurrentSchemaVersion = 8;
 
     public static void Initialize(SqliteConnection conn)
     {
@@ -144,16 +144,18 @@ public static class DatabaseInitializer
                 ON ImageArtistPrediction(ModelVersion);
 
             CREATE TABLE IF NOT EXISTS SuppressedCharacterTag (
-                ImageMetaId INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
-                TagName     TEXT NOT NULL COLLATE NOCASE,
-                CreatedAt   TEXT NOT NULL DEFAULT (datetime('now')),
+                ImageMetaId              INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
+                TagName                  TEXT    NOT NULL COLLATE NOCASE,
+                CreatedAt                TEXT    NOT NULL DEFAULT (datetime('now')),
+                ExcludeFromNegativeCache INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (ImageMetaId, TagName)
             );
 
             CREATE TABLE IF NOT EXISTS SuppressedArtistTag (
-                ImageMetaId INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
-                TagName     TEXT NOT NULL COLLATE NOCASE,
-                CreatedAt   TEXT NOT NULL DEFAULT (datetime('now')),
+                ImageMetaId              INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
+                TagName                  TEXT    NOT NULL COLLATE NOCASE,
+                CreatedAt                TEXT    NOT NULL DEFAULT (datetime('now')),
+                ExcludeFromNegativeCache INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (ImageMetaId, TagName)
             );
 
@@ -231,6 +233,23 @@ public static class DatabaseInitializer
                 PRIMARY KEY (EntryId, VirtualFolderId)
             );
 
+            CREATE TABLE IF NOT EXISTS RecognitionEntryFeedbackConfig (
+                EntryId                    INTEGER PRIMARY KEY REFERENCES RecognitionLibraryEntry(Id) ON DELETE CASCADE,
+                CustomThreshold            REAL    DEFAULT NULL,
+                NegativeCacheEnabled       INTEGER NOT NULL DEFAULT 0,
+                NegativeMarginDelta        REAL    NOT NULL DEFAULT 0.03,
+                GrayZoneUpperBound         REAL    DEFAULT NULL,
+                PositiveLeakGuardThreshold REAL    DEFAULT NULL,
+                SuggestedThreshold         REAL    DEFAULT NULL,
+                PositiveLooP05             REAL    DEFAULT NULL,
+                PositiveLooP10             REAL    DEFAULT NULL,
+                PositiveLooMedian          REAL    DEFAULT NULL,
+                PositiveLooP80             REAL    DEFAULT NULL,
+                CachedNegativeCount        INTEGER NOT NULL DEFAULT 0,
+                ExcludedLeakCount          INTEGER NOT NULL DEFAULT 0,
+                UpdatedAt                  TEXT    NOT NULL DEFAULT (datetime('now'))
+            );
+
             CREATE TABLE IF NOT EXISTS DuplicateIgnoredPair (
                 ImageIdA  INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
                 ImageIdB  INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
@@ -258,6 +277,8 @@ public static class DatabaseInitializer
         TryAddColumn(conn, transaction, "Folder", "IsArchived", "INTEGER NOT NULL DEFAULT 0");
         TryAddColumn(conn, transaction, "ImageMeta", "Duration", "REAL DEFAULT NULL");
         TryAddColumn(conn, transaction, "ImageMeta", "ThumbnailTimestamp", "REAL DEFAULT NULL");
+        TryAddColumn(conn, transaction, "SuppressedCharacterTag", "ExcludeFromNegativeCache", "INTEGER NOT NULL DEFAULT 0");
+        TryAddColumn(conn, transaction, "SuppressedArtistTag", "ExcludeFromNegativeCache", "INTEGER NOT NULL DEFAULT 0");
 
         using var journalCmd = conn.CreateCommand();
         journalCmd.Transaction = transaction;
@@ -329,10 +350,28 @@ public static class DatabaseInitializer
             );
 
             CREATE TABLE IF NOT EXISTS SuppressedArtistTag (
-                ImageMetaId INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
-                TagName     TEXT NOT NULL COLLATE NOCASE,
-                CreatedAt   TEXT NOT NULL DEFAULT (datetime('now')),
+                ImageMetaId              INTEGER NOT NULL REFERENCES ImageMeta(Id) ON DELETE CASCADE,
+                TagName                  TEXT    NOT NULL COLLATE NOCASE,
+                CreatedAt                TEXT    NOT NULL DEFAULT (datetime('now')),
+                ExcludeFromNegativeCache INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (ImageMetaId, TagName)
+            );
+
+            CREATE TABLE IF NOT EXISTS RecognitionEntryFeedbackConfig (
+                EntryId                    INTEGER PRIMARY KEY REFERENCES RecognitionLibraryEntry(Id) ON DELETE CASCADE,
+                CustomThreshold            REAL    DEFAULT NULL,
+                NegativeCacheEnabled       INTEGER NOT NULL DEFAULT 0,
+                NegativeMarginDelta        REAL    NOT NULL DEFAULT 0.03,
+                GrayZoneUpperBound         REAL    DEFAULT NULL,
+                PositiveLeakGuardThreshold REAL    DEFAULT NULL,
+                SuggestedThreshold         REAL    DEFAULT NULL,
+                PositiveLooP05             REAL    DEFAULT NULL,
+                PositiveLooP10             REAL    DEFAULT NULL,
+                PositiveLooMedian          REAL    DEFAULT NULL,
+                PositiveLooP80             REAL    DEFAULT NULL,
+                CachedNegativeCount        INTEGER NOT NULL DEFAULT 0,
+                ExcludedLeakCount          INTEGER NOT NULL DEFAULT 0,
+                UpdatedAt                  TEXT    NOT NULL DEFAULT (datetime('now'))
             );
 
             CREATE TABLE IF NOT EXISTS DuplicateIgnoredPair (
@@ -360,8 +399,12 @@ public static class DatabaseInitializer
             CREATE INDEX IF NOT EXISTS idx_imagemeta_filepath_nocase ON ImageMeta(FilePath COLLATE NOCASE);
             CREATE INDEX IF NOT EXISTS idx_suppressedcharactertag_image
                 ON SuppressedCharacterTag(ImageMetaId);
+            CREATE INDEX IF NOT EXISTS idx_suppressedcharactertag_tag
+                ON SuppressedCharacterTag(TagName COLLATE NOCASE);
             CREATE INDEX IF NOT EXISTS idx_suppressedartisttag_image
                 ON SuppressedArtistTag(ImageMetaId);
+            CREATE INDEX IF NOT EXISTS idx_suppressedartisttag_tag
+                ON SuppressedArtistTag(TagName COLLATE NOCASE);
             CREATE INDEX IF NOT EXISTS idx_recog_entry_target
                 ON RecognitionLibraryEntry(Target, Name COLLATE NOCASE);
             CREATE INDEX IF NOT EXISTS idx_recog_folder_entry

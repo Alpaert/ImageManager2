@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using ImageManager.Common.Helpers;
 using ImageManager.Core.Models;
+using ImageManager.Core.Recognition;
 using ImageManager.Core.Services;
+using ImageManager.Infrastructure.Recognition;
 using ImageManager.Infrastructure.Services.Inference;
 
 namespace ImageManager.Infrastructure.Services;
@@ -55,7 +58,26 @@ public class ArtistEmbeddingStore : IArtistEmbeddingStore
     public void SwapSnapshot(ArtistStoreSnapshot newSnapshot)
     {
         _snapshot = newSnapshot ?? throw new ArgumentNullException(nameof(newSnapshot));
-        AppLogger.Info($"画师嵌入库快照已原子替换: version={newSnapshot.VersionId} count={newSnapshot.Artists.Count}");
+        AppLogger.Info($"画师嵌入库快照已原子替换: version={newSnapshot.VersionId} count={newSnapshot.Artists.Count} profiles={newSnapshot.EntryProfiles.Count}");
+    }
+
+    /// <summary>仅热更新条目校准/负缓存配置，不重算任何正样本向量</summary>
+    public void UpdateEntryProfiles(IReadOnlyDictionary<string, RecognitionEntryRuntimeProfile> entryProfiles)
+    {
+        lock (_writeLock)
+        {
+            var snap = _snapshot;
+            var copiedProfiles = entryProfiles == null
+                ? new Dictionary<string, RecognitionEntryRuntimeProfile>(StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, RecognitionEntryRuntimeProfile>(entryProfiles, StringComparer.OrdinalIgnoreCase);
+
+            _snapshot = new ArtistStoreSnapshot(
+                snap.VersionId,
+                snap.Artists,
+                snap.ImageCounts,
+                snap.EmbeddingDim,
+                copiedProfiles);
+        }
     }
 
     /// <summary>获取画师的参考图数量，-1 表示未知（旧格式）</summary>
@@ -82,13 +104,16 @@ public class ArtistEmbeddingStore : IArtistEmbeddingStore
             var snap = _snapshot;
             var newArtists = new Dictionary<string, float[]>(snap.Artists, StringComparer.OrdinalIgnoreCase);
             var newCounts = new Dictionary<string, int>(snap.ImageCounts, StringComparer.OrdinalIgnoreCase);
+            var newProfiles = new Dictionary<string, RecognitionEntryRuntimeProfile>(snap.EntryProfiles, StringComparer.OrdinalIgnoreCase);
             newArtists.Remove(artistName);
             newCounts.Remove(artistName);
+            newProfiles.Remove(artistName);
             _snapshot = new ArtistStoreSnapshot(
                 Guid.NewGuid().ToString("N"),
                 newArtists,
                 newCounts,
-                newArtists.Count > 0 ? snap.EmbeddingDim : _embeddingDim);
+                newArtists.Count > 0 ? snap.EmbeddingDim : _embeddingDim,
+                newProfiles);
         }
     }
 
@@ -131,11 +156,15 @@ public class ArtistEmbeddingStore : IArtistEmbeddingStore
             }
             newCounts[artistName] = imageCount;
 
+            var newProfiles = canInherit
+                ? new Dictionary<string, RecognitionEntryRuntimeProfile>(snap.EntryProfiles, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, RecognitionEntryRuntimeProfile>(StringComparer.OrdinalIgnoreCase);
             _snapshot = new ArtistStoreSnapshot(
                 Guid.NewGuid().ToString("N"),
                 newArtists,
                 newCounts,
-                _embeddingDim);
+                _embeddingDim,
+                newProfiles);
         }
     }
 
@@ -163,6 +192,11 @@ public class ArtistEmbeddingStore : IArtistEmbeddingStore
                 continue;
 
             double sim = EmbeddingMath.Dot(normalized, emb);
+            snap.EntryProfiles.TryGetValue(artistName, out var profile);
+            var eval = RecognitionFeedbackEvaluator.EvaluateCandidate(normalized, sim, minSimilarity, profile);
+            if (!eval.IsAccepted)
+                continue;
+
             if (sim > bestSim)
             {
                 bestSim = sim;
@@ -170,20 +204,26 @@ public class ArtistEmbeddingStore : IArtistEmbeddingStore
             }
         }
 
-        if (bestArtist == null || bestSim < minSimilarity)
+        if (bestArtist == null)
             return null;
 
         return (bestArtist, bestSim);
     }
 
     /// <summary>
-    /// Top-1 + Margin 余弦相似度搜索。仅当快照与期望维度兼容、Top-1 相似度不低于 <paramref name="minSimilarity"/>
-    /// 且 Top-1 与 Top-2 的差值不低于 <paramref name="minMargin"/>（单画师库时默认通过 Margin 校验）时返回匹配结果。
+    /// Top-1 + Margin 余弦相似度搜索。支持每条目独立阈值、三把锁护栏负缓存与单图抑制感知。
     /// </summary>
     public ArtistStoreSearchMatch? SearchWithMargin(
         ReadOnlySpan<float> queryEmbedding,
         double minSimilarity,
         double minMargin)
+        => SearchWithMargin(queryEmbedding, minSimilarity, minMargin, suppressedArtistNames: null);
+
+    public ArtistStoreSearchMatch? SearchWithMargin(
+        ReadOnlySpan<float> queryEmbedding,
+        double minSimilarity,
+        double minMargin,
+        IReadOnlySet<string>? suppressedArtistNames)
     {
         var snap = _snapshot;
         var artists = snap.Artists;
@@ -196,43 +236,69 @@ public class ArtistEmbeddingStore : IArtistEmbeddingStore
         queryEmbedding.CopyTo(normalized);
         EmbeddingMath.Normalize(normalized);
 
-        string? bestArtist = null;
-        double bestSim = double.NegativeInfinity;
-        double secondSim = double.NegativeInfinity;
-        int validCount = 0;
+        var unblocked = new List<(string ArtistName, double Similarity, RecognitionEntryRuntimeProfile? Profile)>(artists.Count);
 
         foreach (var (artistName, emb) in artists)
         {
             if (emb == null || emb.Length != snap.EmbeddingDim)
                 continue;
 
-            validCount++;
+            if (suppressedArtistNames != null && suppressedArtistNames.Contains(artistName))
+                continue;
+
             double sim = EmbeddingMath.Dot(normalized, emb);
-            if (sim > bestSim)
+            snap.EntryProfiles.TryGetValue(artistName, out var profile);
+
+            // Check negative-cache blocking up-front so explicitly negative-blocked candidates do not
+            // crowd out a legitimate runner-up or built-in fallback.
+            if (profile is { NegativeCacheEnabled: true, NegativeVectors.Count: > 0 })
             {
-                secondSim = bestSim;
-                bestSim = sim;
-                bestArtist = artistName;
+                var negEval = RecognitionFeedbackEvaluator.EvaluateCandidate(normalized, sim, minSimilarity, profile);
+                if (negEval.Reason == CandidateRejectionReason.BlockedByNegativeCache)
+                    continue;
             }
-            else if (sim > secondSim)
+
+            unblocked.Add((artistName, sim, profile));
+        }
+
+        if (unblocked.Count == 0)
+            return null;
+
+        // Find Top-1 and Top-2 among remaining unblocked candidates without sorting the full list.
+        var best = unblocked[0];
+        double secondSim = double.NegativeInfinity;
+        for (int i = 1; i < unblocked.Count; i++)
+        {
+            var cur = unblocked[i];
+            if (cur.Similarity > best.Similarity)
             {
-                secondSim = sim;
+                secondSim = best.Similarity;
+                best = cur;
+            }
+            else if (cur.Similarity > secondSim)
+            {
+                secondSim = cur.Similarity;
             }
         }
 
-        if (bestArtist == null || validCount == 0)
+        var finalEval = RecognitionFeedbackEvaluator.EvaluateCandidate(
+            normalized,
+            best.Similarity,
+            minSimilarity,
+            best.Profile);
+        if (!finalEval.IsAccepted)
             return null;
 
-        bool isSingleArtist = validCount == 1;
-        double margin = isSingleArtist ? double.PositiveInfinity : bestSim - secondSim;
-        if (bestSim < minSimilarity || margin < minMargin)
+        bool isSingleCandidate = unblocked.Count == 1;
+        double margin = isSingleCandidate ? double.PositiveInfinity : best.Similarity - secondSim;
+        if (margin < minMargin)
             return null;
 
         return new ArtistStoreSearchMatch(
-            bestArtist,
-            bestSim,
-            isSingleArtist ? 0.0 : secondSim,
-            isSingleArtist ? bestSim : bestSim - secondSim);
+            best.ArtistName,
+            best.Similarity,
+            isSingleCandidate ? 0.0 : secondSim,
+            isSingleCandidate ? best.Similarity : best.Similarity - secondSim);
     }
 
     /// <summary>保存当前快照到二进制文件（含 imageCount，格式 v2）</summary>
@@ -263,7 +329,13 @@ public class ArtistEmbeddingStore : IArtistEmbeddingStore
                 bw.Write(copy[i]);
         }
 
-        AppLogger.Info($"画师嵌入库快照已保存: {path} version={snapshot.VersionId} artists={snapshot.Artists.Count}");
+        var companionPath = RecognitionFeedbackSnapshotSerializer.GetCompanionFilePath(path, isArtist: true);
+        if (snapshot.EntryProfiles.Count > 0 || File.Exists(companionPath))
+        {
+            RecognitionFeedbackSnapshotSerializer.SaveAtomic(companionPath, snapshot.EmbeddingDim, snapshot.EntryProfiles);
+        }
+
+        AppLogger.Info($"画师嵌入库快照已保存: {path} version={snapshot.VersionId} artists={snapshot.Artists.Count} profiles={snapshot.EntryProfiles.Count}");
     }
 
     /// <summary>从二进制文件加载快照并原子替换当前内存对象（兼容 v1 旧格式）</summary>
@@ -330,7 +402,10 @@ public class ArtistEmbeddingStore : IArtistEmbeddingStore
             counts[name] = imgCount;
         }
 
-        return new ArtistStoreSnapshot(versionId ?? Path.GetFileName(path), artists, counts, dim);
+        var companionPath = RecognitionFeedbackSnapshotSerializer.GetCompanionFilePath(path, isArtist: true);
+        var entryProfiles = RecognitionFeedbackSnapshotSerializer.TryLoad(companionPath, dim);
+
+        return new ArtistStoreSnapshot(versionId ?? Path.GetFileName(path), artists, counts, dim, entryProfiles);
     }
 
     /// <summary>

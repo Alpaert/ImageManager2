@@ -17,6 +17,7 @@ using ImageManager.App.Views;
 using ImageManager.Common.Helpers;
 using ImageManager.Core.Catalog.Duplicates;
 using ImageManager.Core.Models;
+using ImageManager.Core.Recognition;
 using ImageManager.Core.Search;
 using ImageManager.Core.Services;
 using ImageManager.Infrastructure.Caching;
@@ -26,6 +27,7 @@ using ImageManager.Infrastructure.Data;
 using ImageManager.Infrastructure.Data.Repositories;
 using ImageManager.Infrastructure.Hashing;
 using ImageManager.Infrastructure.Media;
+using ImageManager.Infrastructure.Recognition;
 using ImageManager.Infrastructure.Search;
 using ImageManager.Infrastructure.Services;
 using ImageManager.Infrastructure.Services.Inference;
@@ -90,6 +92,8 @@ public partial class App : Application
         catch (Exception ex) { AppLogger.Warn($"Folder scan shutdown failed: {ex.Message}"); }
         try { (Services.GetService<FolderTreeCacheService>() as IDisposable)?.Dispose(); }
         catch (Exception ex) { AppLogger.Warn($"Folder tree cache shutdown failed: {ex.Message}"); }
+        try { (Services.GetService<IPhysicalFolderSearchService>() as IDisposable)?.Dispose(); }
+        catch (Exception ex) { AppLogger.Warn($"Physical folder search shutdown failed: {ex.Message}"); }
         try { Services.GetService<ISidecarVectorStore>()?.Dispose(); }
         catch (Exception ex) { AppLogger.Warn($"Sidecar vector store shutdown failed: {ex.Message}"); }
         try { Services.GetService<ILightweightFeatureSidecarStore>()?.Dispose(); }
@@ -191,6 +195,8 @@ public partial class App : Application
             sp.GetRequiredService<ImageEmbeddingRepository>(),
             sp.GetRequiredService<ITagBitmapCache>()));
         services.AddSingleton<IRecognitionLibraryRepository, RecognitionLibraryRepository>();
+        services.AddSingleton<IRecognitionFeedbackRepository, RecognitionFeedbackRepository>();
+        services.AddSingleton<CharacterEmbeddingTagSyncRepository>();
 
         services.AddSingleton<IHashService, HashService>();
         services.AddSingleton(new Qwen3VlEmbeddingService(
@@ -245,6 +251,7 @@ public partial class App : Application
         services.AddSingleton<IFolderDetailsService, FolderDetailsService>();
         services.AddSingleton(new FolderTreeCacheService(cacheDir));
         services.AddSingleton<IFolderTreeCacheService>(sp => sp.GetRequiredService<FolderTreeCacheService>());
+        services.AddSingleton<IPhysicalFolderSearchService, PhysicalFolderSearchService>();
         services.AddSingleton<IMediaMoveService, MediaMoveService>();
         services.AddSingleton<IMediaRelinkService, MediaRelinkService>();
         services.AddSingleton<IMediaThumbnailPrewarmService, MediaThumbnailPrewarmService>();
@@ -272,6 +279,8 @@ public partial class App : Application
         services.AddSingleton(new PixaiTagService(onnxWorker));
         services.AddSingleton<IImageEmbeddingExtractor>(sp => sp.GetRequiredService<PixaiTagService>());
         services.AddSingleton<ICharacterMatchingService, CharacterMatchingService>();
+        services.AddSingleton<IRecognitionCalibrationService, RecognitionCalibrationService>();
+        services.AddSingleton<IRecognitionDryRunService, RecognitionDryRunService>();
         services.AddSingleton<ILibraryBuilderService, LibraryBuilderService>();
         services.AddSingleton<WdRatingService>();
         services.AddSingleton<TagResultMerger>();

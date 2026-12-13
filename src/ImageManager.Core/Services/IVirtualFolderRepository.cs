@@ -8,6 +8,9 @@ public interface IVirtualFolderRepository
     Task<VirtualFolderInfo?> GetByIdAsync(long folderId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<VirtualFolderInfo>> GetAncestorsAsync(long folderId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<VirtualFolderMatch>> FindByPrefixAsync(string prefix, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<VirtualFolderMatch>> SearchByKeywordAsync(string keyword, int maxResults = 50,
+        CancellationToken cancellationToken = default) =>
+        FindByPrefixAsync(keyword, cancellationToken);
     Task<VirtualFolderInfo> CreateAsync(long? parentId, string name, CancellationToken cancellationToken = default);
     Task RenameAsync(long folderId, string name, CancellationToken cancellationToken = default);
     Task SetLastPageIndexAsync(long folderId, int pageIndex, CancellationToken cancellationToken = default);

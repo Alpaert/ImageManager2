@@ -14,6 +14,7 @@ namespace ImageManager.App.Catalog;
 internal sealed class FolderTreeSyncCoordinator
 {
     private readonly IFolderTreeCacheService? _folderTreeCache;
+    private readonly IPhysicalFolderSearchService? _physicalFolderSearch;
     private readonly FolderTreeIndex _folderTreeIndex;
     private readonly Func<ObservableCollection<FolderTreeNode>> _getFolderTree;
     private readonly Func<string, FolderTreeNode?> _findNodeByPath;
@@ -22,6 +23,7 @@ internal sealed class FolderTreeSyncCoordinator
 
     public FolderTreeSyncCoordinator(
         IFolderTreeCacheService? folderTreeCache,
+        IPhysicalFolderSearchService? physicalFolderSearch,
         FolderTreeIndex folderTreeIndex,
         Func<ObservableCollection<FolderTreeNode>> getFolderTree,
         Func<string, FolderTreeNode?> findNodeByPath,
@@ -29,6 +31,7 @@ internal sealed class FolderTreeSyncCoordinator
         Func<Task> refreshFolderTreeAsync)
     {
         _folderTreeCache = folderTreeCache;
+        _physicalFolderSearch = physicalFolderSearch;
         _folderTreeIndex = folderTreeIndex;
         _getFolderTree = getFolderTree;
         _findNodeByPath = findNodeByPath;
@@ -40,6 +43,7 @@ internal sealed class FolderTreeSyncCoordinator
     {
         try
         {
+            _physicalFolderSearch?.NotifyDirectorySynced(folder, liveDirectories);
             var node = _findNodeByPath(folder);
             if (node != null)
             {
@@ -106,18 +110,22 @@ internal sealed class FolderTreeSyncCoordinator
 
     public async Task HandleLocalFolderDeletedAsync(string deletedFolderPath, CancellationToken ct = default)
     {
+        _physicalFolderSearch?.InvalidatePath(deletedFolderPath, includeDescendants: true);
         await RemoveDeletedFolderFromTreeAndCacheAsync(deletedFolderPath, ct);
         await _refreshFolderItemsAsync(ct);
     }
 
     public async Task HandleLocalFolderCreatedOrCopiedAsync(string createdFolderPath, CancellationToken ct = default)
     {
+        _physicalFolderSearch?.InvalidatePath(createdFolderPath, includeDescendants: true);
         await AddCreatedFolderToTreeAndCacheAsync(createdFolderPath, ct);
         await _refreshFolderItemsAsync(ct);
     }
 
     public async Task HandleLocalFolderMovedAsync(string sourceDir, string destinationDir, CancellationToken ct = default)
     {
+        _physicalFolderSearch?.InvalidatePath(sourceDir, includeDescendants: true);
+        _physicalFolderSearch?.InvalidatePath(destinationDir, includeDescendants: true);
         if (!string.IsNullOrWhiteSpace(sourceDir) && _folderTreeCache != null)
             await _folderTreeCache.InvalidateAsync(sourceDir, includeDescendants: true, ct);
 

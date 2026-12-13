@@ -3,14 +3,20 @@ using System.Reflection;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Templates;
 using Avalonia.Headless;
+using Avalonia.Layout;
 using Avalonia.Markup.Xaml.Styling;
+using Avalonia.Media;
 using Avalonia.Themes.Fluent;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using ImageManager.App.Catalog;
+using ImageManager.App.Controls;
 using ImageManager.App.Gallery;
+using ImageManager.App.Helpers;
 using ImageManager.App.Models;
+using ImageManager.App.Recognition;
 using ImageManager.App.ViewModels;
 using ImageManager.App.Views;
 using ImageManager.App.Views.Settings;
@@ -330,5 +336,422 @@ public sealed class HeadlessUiSmokeTests(HeadlessAvaloniaFixture avalonia) : ICl
         currentMenuFolder = null;
         coordinator.RefreshFolderMenuState();
         Assert.False(items.CollapseBranch.IsEnabled);
+    });
+
+    [Fact]
+    public Task SidebarBottomMenuStyle_AppliesUpwardTopEdgeAlignedLeftPlacementOnRealFluentTemplate() => avalonia.RunAsync(() =>
+    {
+        var aiItem = new MenuItem { Header = "AI" };
+        aiItem.Items.Add(new MenuItem { Header = "AI 推荐" });
+        var toolsItem = new MenuItem { Header = "工具" };
+        toolsItem.Items.Add(new MenuItem { Header = "标签管理" });
+
+        var sidebarMenu = new Menu();
+        sidebarMenu.Classes.Add("workspace-sidebar-menu");
+        sidebarMenu.Items.Add(aiItem);
+        sidebarMenu.Items.Add(toolsItem);
+
+        var normalItem = new MenuItem { Header = "普通菜单" };
+        normalItem.Items.Add(new MenuItem { Header = "子项" });
+        var normalMenu = new Menu();
+        normalMenu.Items.Add(normalItem);
+
+        var window = new Window
+        {
+            Width = 600,
+            Height = 400,
+            Content = new StackPanel { Children = { normalMenu, sidebarMenu } }
+        };
+        window.Styles.Add(new StyleInclude(new Uri("avares://ImageManager.App/"))
+        {
+            Source = new Uri("avares://ImageManager.App/Views/MainWindowStyles.axaml")
+        });
+
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs(DispatcherPriority.Loaded);
+
+            var aiPopup = aiItem.GetTemplateDescendants().OfType<Popup>().FirstOrDefault(p => p.Name == "PART_Popup");
+            var toolsPopup = toolsItem.GetTemplateDescendants().OfType<Popup>().FirstOrDefault(p => p.Name == "PART_Popup");
+            var normalPopup = normalItem.GetTemplateDescendants().OfType<Popup>().FirstOrDefault(p => p.Name == "PART_Popup");
+
+            Assert.NotNull(aiPopup);
+            Assert.NotNull(toolsPopup);
+            Assert.NotNull(normalPopup);
+
+            Assert.Equal(PlacementMode.TopEdgeAlignedLeft, aiPopup!.Placement);
+            Assert.Equal(-4, aiPopup.VerticalOffset);
+            Assert.Equal(PlacementMode.TopEdgeAlignedLeft, toolsPopup!.Placement);
+            Assert.Equal(-4, toolsPopup.VerticalOffset);
+
+            // Regular menus outside workspace-sidebar-menu remain unaffected
+            Assert.NotEqual(PlacementMode.TopEdgeAlignedLeft, normalPopup!.Placement);
+
+            // Updating attached properties after template application also updates PART_Popup immediately
+            MenuPopupPlacementHelper.SetPlacement(toolsItem, PlacementMode.Top);
+            MenuPopupPlacementHelper.SetVerticalOffset(toolsItem, -8);
+            Assert.Equal(PlacementMode.Top, toolsPopup.Placement);
+            Assert.Equal(-8, toolsPopup.VerticalOffset);
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
+    [Fact]
+    public Task ResponsiveCardGridPanel_FillsWidthScalesImageHeightAlignsRowsAndKeepsPartialLastRowLeftAligned() => avalonia.RunAsync(() =>
+    {
+        var itemsControl = new ItemsControl
+        {
+            ItemsPanel = new FuncTemplate<Panel?>(() => new ResponsiveCardGridPanel
+            {
+                MinItemWidth = 148,
+                ItemSpacing = 8,
+                ImageAspectRatio = 1.22,
+                ImageHorizontalInset = 14
+            }),
+            ItemTemplate = new FuncDataTemplate<double>((footerHeight, _) =>
+            {
+                var previewBox = new Grid { Name = "PreviewBox" };
+                previewBox.Bind(Layoutable.HeightProperty, previewBox.GetObservable(ResponsiveCardGridPanel.ImageHeightProperty));
+
+                return new Border
+                {
+                    Padding = new Thickness(6),
+                    BorderThickness = new Thickness(1),
+                    Child = new StackPanel
+                    {
+                        Spacing = 4,
+                        Children =
+                        {
+                            previewBox,
+                            new Border { Height = footerHeight }
+                        }
+                    }
+                };
+            }),
+            // 5 items: card 1 has taller footer (48px vs 16px) to verify per-row height equalization
+            ItemsSource = new double[] { 16, 48, 16, 16, 16 }
+        };
+
+        var scrollViewer = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = itemsControl
+        };
+
+        var host = new Border
+        {
+            Width = 600,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            Child = scrollViewer
+        };
+
+        var window = new Window
+        {
+            Width = 1100,
+            Height = 900,
+            Content = host
+        };
+
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs(DispatcherPriority.Loaded);
+            window.UpdateLayout();
+
+            var panel = itemsControl.GetVisualDescendants().OfType<ResponsiveCardGridPanel>().Single();
+            var containers = panel.Children.OfType<Control>().ToList();
+            Assert.Equal(5, containers.Count);
+
+            // Width = 600, MinItemWidth = 148, Spacing = 8 -> floor(608 / 156) = 3 columns
+            // Avalonia UseLayoutRounding snaps child bounds to integer pixels (<= 1px tolerance from exact fraction)
+            var expectedWidth600 = (600d - 8d * 2) / 3d;
+            Assert.InRange(Math.Abs(containers[0].Bounds.Width - expectedWidth600), 0, 1.0);
+            Assert.Equal(0d, containers[0].Bounds.Left, 1);
+            Assert.Equal(600d, containers[2].Bounds.Right, 1);
+
+            // Row 0 cards share the tallest card's height
+            Assert.Equal(containers[1].Bounds.Height, containers[0].Bounds.Height, 1);
+            Assert.Equal(containers[1].Bounds.Height, containers[2].Bounds.Height, 1);
+
+            // Partial last row (2 cards) stays left-aligned at single-column width, not stretched
+            Assert.InRange(Math.Abs(containers[3].Bounds.Width - expectedWidth600), 0, 1.0);
+            Assert.InRange(Math.Abs(containers[4].Bounds.Width - expectedWidth600), 0, 1.0);
+            Assert.Equal(0d, containers[3].Bounds.Left, 1);
+            Assert.InRange(Math.Abs(containers[4].Bounds.Left - (expectedWidth600 + 8d)), 0, 1.0);
+            Assert.True(containers[3].Bounds.Top > containers[0].Bounds.Bottom);
+
+            var previewBoxes = panel.GetVisualDescendants().OfType<Grid>().Where(g => g.Name == "PreviewBox").ToList();
+            Assert.Equal(5, previewBoxes.Count);
+            var imageHeight600 = ResponsiveCardGridPanel.GetImageHeight(panel);
+            Assert.Equal(imageHeight600, previewBoxes[0].Bounds.Height, 1);
+
+            // Shrink container from 600 -> 500 (still 3 columns: floor(508 / 156) = 3) to verify proportional image height scaling
+            host.Width = 500;
+            window.UpdateLayout();
+            var expectedWidth500 = (500d - 8d * 2) / 3d;
+            Assert.InRange(Math.Abs(containers[0].Bounds.Width - expectedWidth500), 0, 1.0);
+            Assert.Equal(500d, containers[2].Bounds.Right, 1);
+            var imageHeight500 = ResponsiveCardGridPanel.GetImageHeight(panel);
+            Assert.True(imageHeight500 < imageHeight600, $"Expected image height to shrink at narrower width ({imageHeight500} < {imageHeight600})");
+            Assert.Equal(imageHeight500, previewBoxes[0].Bounds.Height, 1);
+
+            // Widen to 960 -> floor(968 / 156) = 6 columns for 5 items: all on 1 row, single-column width, no stretch across empty 6th slot
+            host.Width = 960;
+            window.UpdateLayout();
+            var expectedWidth960 = (960d - 8d * 5) / 6d;
+            Assert.InRange(Math.Abs(containers[0].Bounds.Width - expectedWidth960), 0, 1.0);
+            Assert.InRange(Math.Abs(containers[4].Bounds.Width - expectedWidth960), 0, 1.0);
+            Assert.Equal(containers[0].Bounds.Top, containers[4].Bounds.Top, 1);
+            Assert.True(containers[4].Bounds.Right < 960d - expectedWidth960 * 0.5);
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
+    [Fact]
+    public Task CustomLibraryManagerWindow_InitialAndNarrowSizes_HaveNoTextOrControlOverlaps() => avalonia.RunAsync(() =>
+    {
+        static Rect BoundsInRoot(Visual visual, Visual root)
+        {
+            var origin = visual.TranslatePoint(new Point(0, 0), root) ?? default;
+            return new Rect(origin, visual.Bounds.Size);
+        }
+
+        static void AssertNoOverlap(Visual a, Visual b, Visual root, string label)
+        {
+            var ra = BoundsInRoot(a, root);
+            var rb = BoundsInRoot(b, root);
+            Assert.True(ra.Width > 0 && ra.Height > 0, $"{label}: A has empty bounds {ra}");
+            Assert.True(rb.Width > 0 && rb.Height > 0, $"{label}: B has empty bounds {rb}");
+            var inter = ra.Intersect(rb);
+            Assert.True(inter.Width <= 0.5 || inter.Height <= 0.5,
+                $"{label} overlapped: A={ra}, B={rb}, Intersection={inter}");
+        }
+
+        using var vm = new CustomLibraryManagerViewModel(initialTab: LibraryBuildTarget.Artist);
+        var longEntry = new EntryListItemViewModel(
+            Id: 1,
+            Target: LibraryBuildTarget.Artist,
+            Name: "梵·醺儿（酒鬼女神的酒诡 · 超长条目名排版压力测试）",
+            IsBuilt: true,
+            BuiltSampleCount: 547,
+            FolderCount: 0,
+            FolderImageCount: 0,
+            DirectLinkCount: 547,
+            CollectionCount: 0,
+            CollectionImageCount: 0,
+            DedupSampleCount: 547,
+            SyncState: RecognitionEntrySyncState.Synced,
+            MatchedTagCount: 397,
+            NegativeCacheEnabled: true,
+            SuppressedCount: 57,
+            CachedNegativeCount: 57);
+
+        vm.FilteredEntries.Add(longEntry);
+        vm.SelectedEntry = longEntry;
+        vm.PreviewCountText = "混合样本预览（去重共 547 张）";
+        vm.HasMoreSamples = true;
+        vm.LoadMoreSamplesText = "加载更多（剩余 487 张）";
+        vm.CalibrationVm.SuppressedVm.HasSuppressedSamples = true;
+        vm.CalibrationVm.SuppressedVm.SuppressedCountText = "历史抑制样本（共 57 张 · 可用负缓存 53 张）";
+
+        var window = new CustomLibraryManagerWindow { DataContext = vm };
+
+        try
+        {
+            window.Show();
+            Dispatcher.UIThread.RunJobs(DispatcherPriority.Loaded);
+
+            var cmbSampleFilter = Assert.IsType<ComboBox>(window.FindControl<ComboBox>("CmbSampleFilter"));
+            var txtSampleTip = Assert.IsType<TextBlock>(window.FindControl<TextBlock>("TxtSamplePreviewTip"));
+            var txtFolderSub = Assert.IsType<TextBlock>(window.FindControl<TextBlock>("TxtLocalFolderSubtitle"));
+            var btnBindFolder = Assert.IsType<Button>(window.FindControl<Button>("BtnBindFolder"));
+            var txtColSub = Assert.IsType<TextBlock>(window.FindControl<TextBlock>("TxtCollectionSubtitle"));
+            var btnBindCol = Assert.IsType<Button>(window.FindControl<Button>("BtnBindCollection"));
+            var titleWrap = Assert.IsType<WrapPanel>(window.FindControl<WrapPanel>("EntryTitleWrapPanel"));
+            var headerActions = Assert.IsType<StackPanel>(window.FindControl<StackPanel>("EntryHeaderActionsPanel"));
+            var sampleScroller = Assert.IsType<ScrollViewer>(window.FindControl<ScrollViewer>("SamplePreviewScrollViewer"));
+            var calibrationPanel = Assert.IsType<EntryCalibrationPanel>(window.FindControl<EntryCalibrationPanel>("CalibrationPanel"));
+
+            Assert.Equal(TextWrapping.Wrap, txtFolderSub.TextWrapping);
+            Assert.Equal(TextWrapping.Wrap, txtColSub.TextWrapping);
+            Assert.Equal(TextWrapping.Wrap, txtSampleTip.TextWrapping);
+
+            // Check default (1220x820), old cramped (1060x740), and MinSize (880x620)
+            foreach (var (w, h) in new[] { (1220d, 820d), (1060d, 740d), (880d, 620d) })
+            {
+                window.Width = w;
+                window.Height = h;
+                vm.SwitchRightSubTabCommand.Execute(0);
+                vm.IsRenamingSelected = false;
+                window.UpdateLayout();
+                Dispatcher.UIThread.RunJobs(DispatcherPriority.Render);
+                window.UpdateLayout();
+
+                AssertNoOverlap(cmbSampleFilter, txtSampleTip, window, $"[{w}x{h}] SampleFilter vs Tip");
+                AssertNoOverlap(txtFolderSub, btnBindFolder, window, $"[{w}x{h}] LocalFolderSubtitle vs BindBtn");
+                AssertNoOverlap(txtColSub, btnBindCol, window, $"[{w}x{h}] CollectionSubtitle vs BindBtn");
+                AssertNoOverlap(titleWrap, headerActions, window, $"[{w}x{h}] EntryTitle vs HeaderActions");
+
+                if (w >= 1220 && h >= 820)
+                {
+                    Assert.True(sampleScroller.Bounds.Height >= 200,
+                        $"Expected generous default sample preview viewport height (>= 200), actual={sampleScroller.Bounds.Height:F1}");
+                }
+
+                // Inline rename editor must also never collide with right-side action buttons
+                vm.BeginRenameSelectedCommand.Execute(null);
+                window.UpdateLayout();
+                AssertNoOverlap(titleWrap, headerActions, window, $"[{w}x{h}] RenameEditor vs HeaderActions");
+                vm.CancelRenameSelectedCommand.Execute(null);
+
+                // Switch to calibration sub-tab and verify sections 3 & 4 headers have zero overlap
+                vm.SwitchRightSubTabCommand.Execute(1);
+                window.UpdateLayout();
+                Dispatcher.UIThread.RunJobs(DispatcherPriority.Render);
+                window.UpdateLayout();
+
+                var dryRunHeader = Assert.IsType<StackPanel>(calibrationPanel.FindControl<StackPanel>("DryRunHeaderTextPanel"));
+                var dryRunButtons = Assert.IsType<WrapPanel>(calibrationPanel.FindControl<WrapPanel>("DryRunActionButtonsPanel"));
+                var supLeft = Assert.IsType<WrapPanel>(calibrationPanel.FindControl<WrapPanel>("SuppressedHeaderLeftPanel"));
+                var supActions = Assert.IsType<StackPanel>(calibrationPanel.FindControl<StackPanel>("SuppressedHeaderActionsPanel"));
+
+                AssertNoOverlap(dryRunHeader, dryRunButtons, window, $"[{w}x{h}] DryRunHeader vs Buttons");
+                AssertNoOverlap(supLeft, supActions, window, $"[{w}x{h}] SuppressedHeaderLeft vs Actions");
+            }
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
+    [Fact]
+    public Task RegularGrid_VirtualizingWaterfallPanel_FillsWidthScalesThumbnailHeightAndResetsInVerticalMode() => avalonia.RunAsync(() =>
+    {
+        var items = Enumerable.Range(0, 7).Select(i => new ImageViewItem
+        {
+            FileName = $"img_{i}.jpg",
+            FilePath = $@"C:\gallery\img_{i}.jpg",
+            Width = 800,
+            Height = 600
+        }).ToArray();
+
+        VirtualizingWaterfallPanel? panel = null;
+        var gallery = new ThumbnailItemsControl
+        {
+            ItemsSource = items,
+            ItemTemplate = new FuncDataTemplate<ImageViewItem>((_, _) =>
+            {
+                var image = new AsyncThumbnailImage { Name = "GalleryThumbnail", Stretch = Stretch.UniformToFill };
+                image.Bind(Layoutable.WidthProperty, image.GetObservable(SmartWaterfallPanel.ItemWidthProperty));
+                image.Bind(Layoutable.HeightProperty, image.GetObservable(SmartWaterfallPanel.ItemHeightProperty));
+
+                return new Border
+                {
+                    Margin = new Thickness(5),
+                    Child = new Grid
+                    {
+                        MinHeight = 80,
+                        Children = { image }
+                    }
+                };
+            }),
+            ItemsPanel = new FuncTemplate<Panel?>(() =>
+            {
+                panel = new VirtualizingWaterfallPanel
+                {
+                    IsPaged = true,
+                    Mode = "None",
+                    ColumnWidth = 160,
+                    GridThumbnailHeight = 160,
+                    KeepPadding = false,
+                    ViewportBuffer = 400
+                };
+                return panel;
+            })
+        };
+
+        var host = new Border
+        {
+            Width = 900,
+            Height = 700,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            Child = new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
+                Content = gallery
+            }
+        };
+
+        var window = new Window { Width = 1200, Height = 800, Content = host };
+
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs(DispatcherPriority.Loaded);
+            window.UpdateLayout();
+
+            Assert.NotNull(panel);
+            // Width = 900, BaseWidth = 160 -> minCell = 170 -> 5 cols -> cell = 180, image = 170x170
+            var c0 = Assert.IsAssignableFrom<Control>(gallery.ContainerFromIndex(0));
+            var c4 = Assert.IsAssignableFrom<Control>(gallery.ContainerFromIndex(4));
+            var c5 = Assert.IsAssignableFrom<Control>(gallery.ContainerFromIndex(5));
+            var img0 = c0.GetVisualDescendants().OfType<AsyncThumbnailImage>().Single();
+            var imgHost0 = Assert.IsType<Grid>(img0.Parent);
+
+            Assert.Equal(180d, c0.Bounds.Width, 1);
+            Assert.Equal(180d, c0.Bounds.Height, 1);
+            Assert.Equal(900d, c4.Bounds.Right, 1);
+            Assert.Equal(0d, c5.Bounds.Left, 1);
+            Assert.Equal(180d, c5.Bounds.Width, 1); // Partial last row stays single-column width
+            Assert.Equal(170d, img0.Width, 1);
+            Assert.Equal(170d, img0.Height, 1);
+            Assert.Equal(170d, imgHost0.Bounds.Width, 1);
+            Assert.Equal(170d, imgHost0.Bounds.Height, 1);
+
+            // Widen host from 900 -> 1000 (still 5 cols -> cell = 200, image = 190x190)
+            host.Width = 1000;
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs(DispatcherPriority.Render);
+            window.UpdateLayout();
+
+            Assert.Equal(200d, c0.Bounds.Width, 1);
+            Assert.Equal(200d, c0.Bounds.Height, 1);
+            Assert.Equal(1000d, c4.Bounds.Right, 1);
+            Assert.Equal(190d, img0.Width, 1);
+            Assert.Equal(190d, img0.Height, 1);
+            Assert.Equal(190d, imgHost0.Bounds.Width, 1);
+            Assert.Equal(190d, imgHost0.Bounds.Height, 1);
+
+            // Switching to Vertical waterfall clears fixed grid ItemHeight back to NaN on realized containers
+            panel!.Mode = "Vertical";
+            panel.GridThumbnailHeight = double.NaN;
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs(DispatcherPriority.Render);
+            window.UpdateLayout();
+
+            var verticalContainer = Assert.IsAssignableFrom<Control>(gallery.ContainerFromIndex(0));
+            var verticalImg = verticalContainer.GetVisualDescendants().OfType<AsyncThumbnailImage>().Single();
+            Assert.True(double.IsNaN(SmartWaterfallPanel.GetItemHeight(verticalContainer)));
+            Assert.True(double.IsNaN(verticalImg.Height));
+        }
+        finally
+        {
+            window.Close();
+        }
     });
 }

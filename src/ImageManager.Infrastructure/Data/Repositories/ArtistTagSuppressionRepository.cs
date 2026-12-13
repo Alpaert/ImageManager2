@@ -227,8 +227,8 @@ public sealed class ArtistTagSuppressionRepository : IArtistTagSuppressionReposi
             else
             {
                 await conn.ExecuteAsync("""
-                    INSERT OR IGNORE INTO SuppressedArtistTag (ImageMetaId, TagName, CreatedAt)
-                    SELECT ImageMetaId, @NewName, CreatedAt
+                    INSERT OR IGNORE INTO SuppressedArtistTag (ImageMetaId, TagName, CreatedAt, ExcludeFromNegativeCache)
+                    SELECT ImageMetaId, @NewName, CreatedAt, ExcludeFromNegativeCache
                     FROM SuppressedArtistTag
                     WHERE TagName = @OldName COLLATE NOCASE;
 

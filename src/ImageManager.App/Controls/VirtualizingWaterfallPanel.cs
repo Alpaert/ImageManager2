@@ -449,16 +449,19 @@ public sealed class VirtualizingWaterfallPanel : VirtualizingPanel
         var baseWidth = double.IsFinite(ColumnWidth) && ColumnWidth > 0
             ? ColumnWidth
             : ImageDisplayGeometryOptions.DefaultThumbnailBaseWidth;
+        var (_, gridCellWidth, gridImageWidth) = ImageDisplayGeometryIndex.ComputeGridColumnMetrics(width, baseWidth);
         var itemWidth = mode switch
         {
-            ImageDisplayLayoutMode.None => baseWidth,
+            ImageDisplayLayoutMode.None => gridImageWidth,
             ImageDisplayLayoutMode.Vertical => width / Math.Max(1, (int)(width / baseWidth)),
             _ => double.NaN
         };
-        if (!SmartWaterfallPanel.GetItemWidth(this).Equals(itemWidth))
-            SmartWaterfallPanel.SetItemWidth(this, itemWidth);
+        var itemHeight = mode == ImageDisplayLayoutMode.None
+            ? ImageDisplayGeometryIndex.ComputeScaledGridImageHeight(gridImageWidth, baseWidth, GridThumbnailHeight, 1)
+            : double.NaN;
+        SyncContainerItemDimensions(this, itemWidth, itemHeight);
 
-        // Grid cards share one fixed image height and template chrome. A single
+        // Grid cards share one proportional image height and template chrome. A single
         // representative card captures Avalonia's DPI and margin rounding.
         double? gridCellHeight = null;
         if (mode == ImageDisplayLayoutMode.None && Items.Count > 0 && IsEffectivelyVisible)
@@ -466,7 +469,8 @@ public sealed class VirtualizingWaterfallPanel : VirtualizingPanel
             if (_realized.Count == 0)
                 Realize(0);
             var sample = _realized.Values.First().Control;
-            sample.Measure(new Size(baseWidth + ImageDisplayGeometryOptions.ItemGap, double.PositiveInfinity));
+            SyncContainerItemDimensions(sample, itemWidth, itemHeight);
+            sample.Measure(new Size(gridCellWidth, double.PositiveInfinity));
             gridCellHeight = sample.DesiredSize.Height;
         }
 
@@ -713,12 +717,30 @@ public sealed class VirtualizingWaterfallPanel : VirtualizingPanel
 
     private void MeasureContainer(Control control, ImageDisplayItemRect rect)
     {
-        if (!IsPaged && !SmartWaterfallPanel.GetItemWidth(control).Equals(rect.Width))
-            SmartWaterfallPanel.SetItemWidth(control, rect.Width);
+        if (IsPaged)
+        {
+            SyncContainerItemDimensions(control, SmartWaterfallPanel.GetItemWidth(this), SmartWaterfallPanel.GetItemHeight(this));
+        }
+        else
+        {
+            var isGrid = ActiveGeometry?.Options.Mode == ImageDisplayLayoutMode.None;
+            SyncContainerItemDimensions(
+                control,
+                isGrid ? Math.Max(1, rect.Width - ImageDisplayGeometryOptions.ItemGap) : rect.Width,
+                isGrid ? Math.Max(1, rect.Height - ImageDisplayGeometryOptions.ItemGap) : double.NaN);
+        }
         var height = IsPaged && _pagedGeometry?.Options.Mode == ImageDisplayLayoutMode.None
             ? double.PositiveInfinity
             : rect.Height;
         control.Measure(new Size(rect.Width, height));
+    }
+
+    private static void SyncContainerItemDimensions(Control control, double width, double height)
+    {
+        if (!SmartWaterfallPanel.GetItemWidth(control).Equals(width))
+            SmartWaterfallPanel.SetItemWidth(control, width);
+        if (!SmartWaterfallPanel.GetItemHeight(control).Equals(height))
+            SmartWaterfallPanel.SetItemHeight(control, height);
     }
 
     private bool EnsureRealizedForViewport(Rect viewport)

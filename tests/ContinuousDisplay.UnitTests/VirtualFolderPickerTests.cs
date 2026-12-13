@@ -128,6 +128,72 @@ public class VirtualFolderPickerTests
         Assert.Null(model.SelectedTarget);
     }
 
+    [Fact]
+    public async Task AutoSelectOptionSelectsDeepMatchesOnSearchAndNavigationAndBlocksAlreadyBound()
+    {
+        var root = Folder(1, null, "人物", true);
+        var game = Folder(2, 1, "终末地", true);
+        var perlica = Folder(3, 2, "佩丽卡");
+        var alreadyBound = Folder(4, null, "终末地总览");
+        var repository = new PickerRepository(root, game, perlica, alreadyBound)
+        {
+            KeywordSearch = (keyword, _, _) =>
+            {
+                Assert.Equal("丽卡", keyword);
+                return Task.FromResult<IReadOnlyList<VirtualFolderMatch>>(
+                    [new(3, "佩丽卡", [root, game, perlica]), new(4, "终末地总览", [alreadyBound])]);
+            }
+        };
+
+        var bound = new List<long>();
+        var options = new VirtualFolderPickerOptions(
+            WindowTitle: "选择要关联的合集",
+            HeaderText: "为「角色A」选择要动态关联的合集",
+            ConfirmButtonText: "关联",
+            SearchPlaceholder: "搜索合集名称或路径…",
+            AutoSelectLocatedMatch: true,
+            DisabledFolderIds: new HashSet<long> { 4 },
+            DisabledFolderHint: "已关联",
+            AllowCreateRoot: false);
+
+        using var model = new VirtualFolderPickerViewModel(repository, 0, (id, _) =>
+        {
+            bound.Add(id);
+            return Task.CompletedTask;
+        }, options);
+
+        await model.InitializeAsync();
+        Assert.Equal("选择要关联的合集", model.WindowTitle);
+        Assert.Equal("为「角色A」选择要动态关联的合集", model.SelectionText);
+        Assert.Equal("关联", model.ConfirmButtonText);
+        Assert.False(model.AllowCreateRoot);
+
+        model.Prefix = "丽卡";
+        Assert.NotNull(model.SelectedTarget);
+        Assert.Equal(3, model.SelectedTarget!.Id);
+        Assert.True(model.SelectedTarget.IsSearchHighlight);
+        Assert.True(model.Roots[0].IsExpanded);
+        Assert.True(model.Roots[0].Children[0].IsExpanded);
+        Assert.True(model.CanAdd);
+        Assert.Equal("人物 / 终末地 / 佩丽卡", model.TargetPath);
+
+        // Moving to an already-bound match auto-selects it, shows hint, and blocks duplicate binding
+        await model.MoveMatchAsync(1);
+        Assert.NotNull(model.SelectedTarget);
+        Assert.Equal(4, model.SelectedTarget!.Id);
+        Assert.True(model.IsSelectedTargetDisabled);
+        Assert.False(model.CanAdd);
+        Assert.Equal("终末地总览（已关联）", model.TargetPath);
+        Assert.False(await model.TryAddAsync());
+
+        // Moving back restores selection and allows immediate binding
+        await model.MoveMatchAsync(-1);
+        Assert.Equal(3, model.SelectedTarget!.Id);
+        Assert.True(model.CanAdd);
+        Assert.True(await model.TryAddAsync());
+        Assert.Equal(new[] { 3L }, bound);
+    }
+
     private static VirtualFolderInfo Folder(long id, long? parentId, string name, bool hasChildren = false) =>
         new() { Id = id, ParentId = parentId, Name = name, HasChildren = hasChildren };
 
@@ -136,10 +202,13 @@ public class VirtualFolderPickerTests
         public IReadOnlyList<VirtualFolderInfo> Folders { get; set; } = folders;
         public Func<string, CancellationToken, Task<IReadOnlyList<VirtualFolderMatch>>> Search { get; init; } =
             (_, _) => Task.FromResult<IReadOnlyList<VirtualFolderMatch>>([]);
+        public Func<string, int, CancellationToken, Task<IReadOnlyList<VirtualFolderMatch>>>? KeywordSearch { get; init; }
 
         public Task<IReadOnlyList<VirtualFolderInfo>> GetChildrenAsync(long? parentId, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<VirtualFolderInfo>>(Folders.Where(folder => folder.ParentId == parentId).ToArray());
         public Task<IReadOnlyList<VirtualFolderMatch>> FindByPrefixAsync(string prefix, CancellationToken ct = default) => Search(prefix, ct);
+        public Task<IReadOnlyList<VirtualFolderMatch>> SearchByKeywordAsync(string keyword, int maxResults = 50, CancellationToken ct = default) =>
+            KeywordSearch != null ? KeywordSearch(keyword, maxResults, ct) : Search(keyword, ct);
         public Task<VirtualFolderInfo?> GetByIdAsync(long folderId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<VirtualFolderInfo>> GetAncestorsAsync(long folderId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<VirtualFolderInfo> CreateAsync(long? parentId, string name, CancellationToken ct = default) => throw new NotSupportedException();

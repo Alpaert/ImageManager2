@@ -51,8 +51,13 @@ public class SmartWaterfallPanel : Panel
     public static readonly AttachedProperty<double> ItemWidthProperty =
         AvaloniaProperty.RegisterAttached<SmartWaterfallPanel, Control, double>("ItemWidth", double.NaN, true);
 
+    public static readonly AttachedProperty<double> ItemHeightProperty =
+        AvaloniaProperty.RegisterAttached<SmartWaterfallPanel, Control, double>("ItemHeight", double.NaN, true);
+
     public static void SetItemWidth(Control element, double value) => element.SetValue(ItemWidthProperty, value);
     public static double GetItemWidth(Control element) => element.GetValue(ItemWidthProperty);
+    public static void SetItemHeight(Control element, double value) => element.SetValue(ItemHeightProperty, value);
+    public static double GetItemHeight(Control element) => element.GetValue(ItemHeightProperty);
 
     static SmartWaterfallPanel()
     {
@@ -428,11 +433,16 @@ public class SmartWaterfallPanel : Panel
         int colCount = Math.Max(1, (int)(width / ColumnWidth));
         double actualColWidth = width / colCount;
         SetValue(ItemWidthProperty, actualColWidth);
+        SetValue(ItemHeightProperty, double.NaN);
         double[] colHeights = new double[colCount];
         _verticalLayout.Clear();
 
         foreach (Control child in Children)
         {
+            if (!GetItemWidth(child).Equals(actualColWidth))
+                SetItemWidth(child, actualColWidth);
+            if (!GetItemHeight(child).Equals(double.NaN))
+                SetItemHeight(child, double.NaN);
             double childHeight;
             if (child is Control ctrl && ctrl.DataContext is ImageViewItem item
                 && item.Width > 0 && item.Height > 0)
@@ -496,6 +506,7 @@ public class SmartWaterfallPanel : Panel
         double rowHeight = TargetRowHeight;
         double containerWidth = double.IsInfinity(availableSize.Width) ? 1000 : availableSize.Width;
         SetValue(ItemWidthProperty, double.NaN);
+        SetValue(ItemHeightProperty, double.NaN);
 
         // Visibility changes can cause Avalonia to ask us to measure again. Reuse the
         // justified geometry when the actual layout inputs did not change, otherwise a
@@ -512,6 +523,10 @@ public class SmartWaterfallPanel : Panel
 
         foreach (Control child in Children)
         {
+            if (!GetItemWidth(child).Equals(double.NaN))
+                SetItemWidth(child, double.NaN);
+            if (!GetItemHeight(child).Equals(double.NaN))
+                SetItemHeight(child, double.NaN);
             double childWidth = GetHorizontalChildWidth(child, rowHeight);
             _childWidths[child] = childWidth;
             _horizontalGeometryChildren.Add(child);
@@ -667,34 +682,52 @@ public class SmartWaterfallPanel : Panel
 
     private Size MeasureDefault(Size availableSize)
     {
-        double itemWidth = ColumnWidth;
-        double cellWidth = itemWidth + 10; // Matches thumbnail template Margin=5 on both sides.
-        SetValue(ItemWidthProperty, itemWidth);
+        double width = double.IsInfinity(availableSize.Width) || availableSize.Width <= 0
+            ? ImageDisplayGeometryOptions.DefaultContainerWidth
+            : availableSize.Width;
+        var (columns, cellWidth, imageWidth) = ImageDisplayGeometryIndex.ComputeGridColumnMetrics(width, ColumnWidth);
+        double baseGridHeight = this.TryFindResource("ThumbGridHeight", ActualThemeVariant, out var res)
+            && res is double h && double.IsFinite(h) && h > 0
+            ? h
+            : ColumnWidth;
+        double imageHeight = ImageDisplayGeometryIndex.ComputeScaledGridImageHeight(imageWidth, ColumnWidth, baseGridHeight, 1);
+
+        SetValue(ItemWidthProperty, imageWidth);
+        SetValue(ItemHeightProperty, imageHeight);
         _childWidths.Clear();
         _rows.Clear();
 
-        double curX = 0, curY = 0, maxRowH = 0;
+        double curY = 0, maxRowH = 0;
+        int col = 0;
         var currentRow = new List<Control>();
 
         foreach (Control child in Children)
         {
-            child.Measure(new Size(cellWidth, double.PositiveInfinity));
-            _childWidths[child] = cellWidth;
+            if (!GetItemWidth(child).Equals(imageWidth))
+                SetItemWidth(child, imageWidth);
+            if (!GetItemHeight(child).Equals(imageHeight))
+                SetItemHeight(child, imageHeight);
 
-            if (curX + cellWidth > availableSize.Width && curX > 0)
-            {
-                _rows.Add(new RowInfo { Y = curY, Height = maxRowH, Children = new List<Control>(currentRow) });
-                curX = 0; curY += maxRowH; maxRowH = 0;
-                currentRow.Clear();
-            }
-            curX += cellWidth;
+            double slotWidth = col == columns - 1 ? Math.Max(1, width - col * cellWidth) : cellWidth;
+            child.Measure(new Size(slotWidth, double.PositiveInfinity));
+            _childWidths[child] = slotWidth;
             maxRowH = Math.Max(maxRowH, child.DesiredSize.Height);
             currentRow.Add(child);
+            col++;
+
+            if (col == columns)
+            {
+                _rows.Add(new RowInfo { Y = curY, Height = maxRowH, Children = new List<Control>(currentRow) });
+                curY += maxRowH;
+                maxRowH = 0;
+                col = 0;
+                currentRow.Clear();
+            }
         }
         if (currentRow.Count > 0)
             _rows.Add(new RowInfo { Y = curY, Height = maxRowH, Children = new List<Control>(currentRow) });
 
-        return new Size(availableSize.Width, curY + maxRowH);
+        return new Size(width, curY + maxRowH);
     }
 
     private Size ArrangeDefault(Size finalSize)

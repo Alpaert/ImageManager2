@@ -18,6 +18,7 @@ internal sealed class FolderSidebarCoordinator
     private readonly IImageMetaRepository _metaRepo;
     private readonly IThumbnailCacheService _thumbCache;
     private readonly IFolderTreeCacheService? _folderTreeCache;
+    private readonly IPhysicalFolderSearchService? _physicalFolderSearch;
     private readonly FolderTreeIndex _folderTreeIndex;
     private readonly IDispatcher _dispatcher;
     private readonly Func<ObservableCollection<FolderTreeNode>> _getFolderTree;
@@ -26,8 +27,6 @@ internal sealed class FolderSidebarCoordinator
     private readonly Action<FolderTreeNode?> _setSelectedFolderNode;
     private readonly Func<string> _getCurrentFolder;
     private readonly Action<string> _setCurrentFolder;
-    private readonly Action<string> _setFolderSearchText;
-    private readonly Action<bool> _setIsFolderSearchPopupOpen;
     private readonly Action<bool> _setIsProgrammaticFolderSelection;
     private readonly Action<string> _setStatusText;
     private readonly Action _beginFolderViewRequest;
@@ -46,6 +45,7 @@ internal sealed class FolderSidebarCoordinator
         IImageMetaRepository metaRepo,
         IThumbnailCacheService thumbCache,
         IFolderTreeCacheService? folderTreeCache,
+        IPhysicalFolderSearchService? physicalFolderSearch,
         FolderTreeIndex folderTreeIndex,
         IDispatcher dispatcher,
         Func<ObservableCollection<FolderTreeNode>> getFolderTree,
@@ -54,8 +54,6 @@ internal sealed class FolderSidebarCoordinator
         Action<FolderTreeNode?> setSelectedFolderNode,
         Func<string> getCurrentFolder,
         Action<string> setCurrentFolder,
-        Action<string> setFolderSearchText,
-        Action<bool> setIsFolderSearchPopupOpen,
         Action<bool> setIsProgrammaticFolderSelection,
         Action<string> setStatusText,
         Action beginFolderViewRequest,
@@ -73,6 +71,7 @@ internal sealed class FolderSidebarCoordinator
         _metaRepo = metaRepo;
         _thumbCache = thumbCache;
         _folderTreeCache = folderTreeCache;
+        _physicalFolderSearch = physicalFolderSearch;
         _folderTreeIndex = folderTreeIndex;
         _dispatcher = dispatcher;
         _getFolderTree = getFolderTree;
@@ -81,8 +80,6 @@ internal sealed class FolderSidebarCoordinator
         _setSelectedFolderNode = setSelectedFolderNode;
         _getCurrentFolder = getCurrentFolder;
         _setCurrentFolder = setCurrentFolder;
-        _setFolderSearchText = setFolderSearchText;
-        _setIsFolderSearchPopupOpen = setIsFolderSearchPopupOpen;
         _setIsProgrammaticFolderSelection = setIsProgrammaticFolderSelection;
         _setStatusText = setStatusText;
         _beginFolderViewRequest = beginFolderViewRequest;
@@ -110,6 +107,7 @@ internal sealed class FolderSidebarCoordinator
             var node = _folderTreeIndex.CreateRootNode(info);
             await node.EnsureExpanderVisibleAsync();
             folderTree.Add(node);
+            _physicalFolderSearch?.InvalidatePath(folderPath, includeDescendants: true);
         }
 
         await _saveSettingsAsync();
@@ -154,6 +152,7 @@ internal sealed class FolderSidebarCoordinator
 
         if (_folderTreeCache != null && !string.IsNullOrWhiteSpace(folder.Path))
             await _folderTreeCache.InvalidateAsync(folder.Path, includeDescendants: true);
+        _physicalFolderSearch?.InvalidatePath(folder.Path, includeDescendants: true);
 
         await _folderRepo.RemoveAsync(folder.Path);
         _getFolderTree().Remove(folder);
@@ -169,6 +168,7 @@ internal sealed class FolderSidebarCoordinator
         await _folderRepo.SetArchivedAsync(folder.DbId, true);
         if (_folderTreeCache != null && !string.IsNullOrWhiteSpace(folder.Path))
             await _folderTreeCache.InvalidateAsync(folder.Path, includeDescendants: true);
+        _physicalFolderSearch?.InvalidatePath(folder.Path, includeDescendants: true);
 
         if (string.Equals(_getCurrentFolder(), folder.Path, StringComparison.OrdinalIgnoreCase))
         {
@@ -194,24 +194,29 @@ internal sealed class FolderSidebarCoordinator
         _setFolderTree(new ObservableCollection<FolderTreeNode>(nodes));
     }
 
-    public async Task SelectFolderSuggestionAsync(FolderTreeNode folder)
+    public Task SelectFolderSuggestionAsync(FolderTreeNode folder) =>
+        SelectFolderSuggestionByPathAsync(folder.Path);
+
+    public async Task SelectFolderSuggestionByPathAsync(string folderPath)
     {
-        _setFolderSearchText(string.Empty);
-        _setIsFolderSearchPopupOpen(false);
+        if (string.IsNullOrWhiteSpace(folderPath))
+            return;
 
-        await ExpandAndHighlightFolderAsync(folder.Path, syncSelection: true);
+        var resolvedNode = await ExpandAndHighlightFolderAsync(folderPath, syncSelection: true);
 
-        if (!Directory.Exists(folder.Path))
+        if (!Directory.Exists(folderPath))
         {
-            _setStatusText($"文件夹路径已变更: {folder.Path}");
+            _setStatusText($"文件夹路径已变更: {folderPath}");
             return;
         }
 
+        var targetPath = resolvedNode?.Path ?? folderPath;
         _setIsProgrammaticFolderSelection(true);
         try
         {
-            _setSelectedFolderNode(folder);
-            await _loadFolderAsync(folder.Path);
+            if (resolvedNode != null)
+                _setSelectedFolderNode(resolvedNode);
+            await _loadFolderAsync(targetPath);
             await _saveSettingsAsync();
         }
         finally
@@ -246,7 +251,9 @@ internal sealed class FolderSidebarCoordinator
         {
             if (_folderTreeCache != null && !string.IsNullOrWhiteSpace(node.Path))
                 await _folderTreeCache.InvalidateAsync(node.Path, includeDescendants: true);
+            _physicalFolderSearch?.InvalidatePath(node.Path, includeDescendants: true);
             node.Path = newFolderPath;
+            _physicalFolderSearch?.InvalidatePath(newFolderPath, includeDescendants: true);
             _folderTreeIndex.Rebuild();
         }
     }
@@ -382,6 +389,7 @@ internal sealed class FolderSidebarCoordinator
 
         if (_folderTreeCache != null)
             await _folderTreeCache.InvalidateAsync(normalized, includeDescendants: true);
+        _physicalFolderSearch?.InvalidatePath(normalized, includeDescendants: true);
 
         var parentNode = _folderTreeIndex.FindByPath(parentPath);
         if (parentNode == null)
