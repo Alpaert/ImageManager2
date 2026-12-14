@@ -25,6 +25,7 @@ public class AppSettings
     public double WallpaperBlurRadius { get; set; } = 3.0;
     public bool WallpaperFollowAccent { get; set; } = true;
     public string WallpaperAccentHex { get; set; } = string.Empty;
+    public double WallpaperAverageLuminance { get; set; } = double.NaN;
     public string WallpaperToneMode { get; set; } = "Auto";
     public string WallpaperBakedPath { get; set; } = string.Empty;
     public bool ShowThumbnailFileName { get; set; } = true;

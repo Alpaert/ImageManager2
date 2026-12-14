@@ -30,22 +30,26 @@ public readonly record struct ImageDisplayItemRect(double X, double Y, double Wi
 }
 
 /// <summary>
-/// Inputs for computing a complete logical result extent. The constants mirror the
-/// current thumbnail template approximately: a 5px border margin on each side and
-/// a 42px allowance for filename, tags, and vertical chrome. They are intentionally
-/// stable estimates so a future virtualizing panel can keep its scroll extent fixed.
+/// Inputs for computing a complete logical result extent. Card chrome matches the
+/// thumbnail template: a 5px outer margin on each side (10px per axis), plus 1px
+/// border + 3px inner padding on each side (8px per axis) when <see cref="KeepPadding"/> is enabled.
 /// </summary>
 public readonly record struct ImageDisplayGeometryOptions(
     ImageDisplayLayoutMode Mode,
     double ContainerWidth,
     double ThumbnailBaseWidth,
-    double GridAspectRatio)
+    double GridAspectRatio,
+    bool KeepPadding = false)
 {
     public const double ItemGap = 10;
-    public const double TextAndChromeHeight = 42;
+    public const double BorderAndPaddingChrome = 8;
+    public const double MinInnerImageHeight = 80;
     public const double DefaultContainerWidth = 1000;
     public const double DefaultThumbnailBaseWidth = 160;
     public const double DefaultAspectRatio = 1;
+
+    public static double GetCardChrome(bool keepPadding)
+        => ItemGap + (keepPadding ? BorderAndPaddingChrome : 0);
 
     public static ImageDisplayGeometryOptions Default => new(
         ImageDisplayLayoutMode.None,
@@ -189,81 +193,56 @@ public sealed class ImageDisplayGeometryIndex
         bool keepPadding,
         double? measuredGridCellHeight = null)
     {
-        options = Normalize(options);
+        options = Normalize(options with { KeepPadding = keepPadding });
         var width = options.ContainerWidth;
         var baseWidth = options.ThumbnailBaseWidth;
+        var chrome = ImageDisplayGeometryOptions.GetCardChrome(keepPadding);
         var rectangles = new ImageDisplayItemRect[items.Count];
         var height = 0d;
 
-        if (options.Mode == ImageDisplayLayoutMode.Vertical)
+        if (options.Mode == ImageDisplayLayoutMode.Vertical && items.Count > 0)
         {
             var columns = Math.Max(1, (int)(width / baseWidth));
-            var columnWidth = width / columns;
+            var columnWidth = Math.Max(1, width / columns);
+            var innerWidth = Math.Max(1, columnWidth - chrome);
             var bottoms = new double[columns];
             for (var index = 0; index < items.Count; index++)
             {
                 var item = items[index];
                 var aspect = HasDimensions(item) ? item.Width / item.Height : 1;
-                var cardHeight = columnWidth / aspect + ImageDisplayGeometryOptions.TextAndChromeHeight;
+                var innerHeight = Math.Max(ImageDisplayGeometryOptions.MinInnerImageHeight, innerWidth / aspect);
+                var cardHeight = innerHeight + chrome;
                 var column = 0;
                 for (var candidate = 1; candidate < columns; candidate++)
                 {
                     if (bottoms[candidate] < bottoms[column])
                         column = candidate;
                 }
-                rectangles[index] = new ImageDisplayItemRect(column * columnWidth, bottoms[column], columnWidth, cardHeight);
+                var x = column * columnWidth;
+                var slotWidth = column == columns - 1 ? Math.Max(1, width - x) : columnWidth;
+                rectangles[index] = new ImageDisplayItemRect(x, bottoms[column], slotWidth, cardHeight);
                 bottoms[column] += cardHeight;
             }
             height = bottoms.Max();
         }
         else if (options.Mode == ImageDisplayLayoutMode.Horizontal && items.Count > 0)
         {
-            var targetHeight = baseWidth * 180 / 160;
-            var widths = new double[items.Count];
-            var rowWidth = 0d;
-            var rowStart = 0;
-            var lastFullRowHeight = targetHeight;
-            for (var index = 0; index < items.Count; index++)
-            {
-                var cardWidth = GetPagedHorizontalWidth(items[index], targetHeight);
-                if (index > rowStart && rowWidth + cardWidth > width)
-                {
-                    lastFullRowHeight = targetHeight * width / rowWidth;
-                    height = FlushHorizontalRow(rectangles, widths, rowStart, index, rowWidth, height, targetHeight, width);
-                    rowStart = index;
-                    rowWidth = 0;
-                }
-                widths[index] = cardWidth;
-                rowWidth += cardWidth;
-            }
-
-            var finalRowHeight = lastFullRowHeight;
-            var finalRowWidth = 0d;
-            for (var index = rowStart; index < items.Count; index++)
-                finalRowWidth += GetPagedHorizontalWidth(items[index], finalRowHeight);
-            if (finalRowWidth > width)
-                finalRowHeight *= width / finalRowWidth;
-
-            var x = 0d;
-            for (var index = rowStart; index < items.Count; index++)
-            {
-                var cardWidth = GetPagedHorizontalWidth(items[index], finalRowHeight);
-                rectangles[index] = new ImageDisplayItemRect(x, height, cardWidth, finalRowHeight);
-                x += cardWidth;
-            }
-            // Match the legacy panel's measured extent for its last row.
-            height += targetHeight * width / rowWidth;
+            height = ComputeHorizontalRows(
+                items,
+                rectangles,
+                width,
+                baseWidth,
+                chrome,
+                static item => HasDimensions(item) ? item.Width / item.Height : 0.75);
         }
         else if (options.Mode == ImageDisplayLayoutMode.None)
         {
-            var (columns, cellWidth, imageWidth) = ComputeGridColumnMetrics(width, baseWidth);
+            var (columns, cellWidth, imageWidth) = ComputeGridColumnMetrics(width, baseWidth, keepPadding);
             var scaledImageHeight = ComputeScaledGridImageHeight(
                 imageWidth, baseWidth, gridThumbnailHeight, options.GridAspectRatio);
-            // The inner thumbnail margin contributes 3 DIP on each side.
-            // Match the height the thumbnail template reports to the paged grid.
             var cellHeight = measuredGridCellHeight is > 0 and < double.PositiveInfinity
                 ? measuredGridCellHeight.Value
-                : Math.Max(80, scaledImageHeight) + (keepPadding ? 6 : 0) + ImageDisplayGeometryOptions.ItemGap;
+                : Math.Max(ImageDisplayGeometryOptions.MinInnerImageHeight, scaledImageHeight) + chrome;
             for (var index = 0; index < items.Count; index++)
             {
                 var column = index % columns;
@@ -278,9 +257,6 @@ public sealed class ImageDisplayGeometryIndex
     }
 
     private static bool HasDimensions(ImageDisplayItemSize item) => IsUsable(item.Width) && IsUsable(item.Height);
-
-    private static double GetPagedHorizontalWidth(ImageDisplayItemSize item, double rowHeight) =>
-        HasDimensions(item) ? rowHeight * item.Width / item.Height + ImageDisplayGeometryOptions.ItemGap : rowHeight * 0.75;
 
     public int[] QueryPagedViewport(double viewportY, double viewportHeight)
     {
@@ -389,7 +365,8 @@ public sealed class ImageDisplayGeometryIndex
     /// </summary>
     public static (int Columns, double CellWidth, double ImageWidth) ComputeGridColumnMetrics(
         double containerWidth,
-        double thumbnailBaseWidth)
+        double thumbnailBaseWidth,
+        bool keepPadding = false)
     {
         var width = IsUsable(containerWidth)
             ? Math.Clamp(containerWidth, 1, MaxContainerWidth)
@@ -400,7 +377,8 @@ public sealed class ImageDisplayGeometryIndex
         var minCellWidth = baseWidth + ImageDisplayGeometryOptions.ItemGap;
         var columns = Math.Max(1, (int)Math.Floor(width / minCellWidth));
         var cellWidth = Math.Max(1, width / columns);
-        var imageWidth = Math.Max(1, cellWidth - ImageDisplayGeometryOptions.ItemGap);
+        var chrome = ImageDisplayGeometryOptions.GetCardChrome(keepPadding);
+        var imageWidth = Math.Max(1, cellWidth - chrome);
         return (columns, cellWidth, imageWidth);
     }
 
@@ -429,8 +407,11 @@ public sealed class ImageDisplayGeometryIndex
     {
         // Fill full rows across ContainerWidth (matching Vertical waterfall), while scaling
         // image height proportionally to preserve the user's configured GridAspectRatio.
-        var (columns, cellWidth, imageWidth) = ComputeGridColumnMetrics(options.ContainerWidth, options.ThumbnailBaseWidth);
-        var cellHeight = imageWidth / options.GridAspectRatio + ImageDisplayGeometryOptions.ItemGap;
+        var chrome = ImageDisplayGeometryOptions.GetCardChrome(options.KeepPadding);
+        var (columns, cellWidth, imageWidth) = ComputeGridColumnMetrics(
+            options.ContainerWidth, options.ThumbnailBaseWidth, options.KeepPadding);
+        var innerHeight = Math.Max(ImageDisplayGeometryOptions.MinInnerImageHeight, imageWidth / options.GridAspectRatio);
+        var cellHeight = innerHeight + chrome;
         var result = new ImageDisplayItemRect[count];
         for (var index = 0; index < count; index++)
         {
@@ -450,9 +431,10 @@ public sealed class ImageDisplayGeometryIndex
         ImageDisplayGeometryOptions options,
         out double extentHeight)
     {
-        // Keep the same column and item-height formulas as SmartWaterfallPanel.
+        var chrome = ImageDisplayGeometryOptions.GetCardChrome(options.KeepPadding);
         var columns = Math.Max(1, (int)Math.Floor(options.ContainerWidth / options.ThumbnailBaseWidth));
         var columnWidth = Math.Max(1, options.ContainerWidth / columns);
+        var innerWidth = Math.Max(1, columnWidth - chrome);
         var heights = new double[columns];
         var result = new ImageDisplayItemRect[items.Count];
 
@@ -465,12 +447,13 @@ public sealed class ImageDisplayGeometryIndex
                     column = candidate;
             }
 
-            var itemHeight = columnWidth / GetImageAspectRatio(items[index])
-                + ImageDisplayGeometryOptions.TextAndChromeHeight;
-            // SmartWaterfallPanel arranges masonry columns edge-to-edge. The
-            // thumbnail template itself supplies the 5px margins on both sides.
+            var innerHeight = Math.Max(
+                ImageDisplayGeometryOptions.MinInnerImageHeight,
+                innerWidth / GetImageAspectRatio(items[index]));
+            var itemHeight = innerHeight + chrome;
             var x = column * columnWidth;
-            result[index] = new ImageDisplayItemRect(x, heights[column], columnWidth, itemHeight);
+            var slotWidth = column == columns - 1 ? Math.Max(1, options.ContainerWidth - x) : columnWidth;
+            result[index] = new ImageDisplayItemRect(x, heights[column], slotWidth, itemHeight);
             heights[column] += itemHeight;
         }
 
@@ -483,90 +466,120 @@ public sealed class ImageDisplayGeometryIndex
         ImageDisplayGeometryOptions options,
         out double extentHeight)
     {
-        var targetRowHeight = options.ThumbnailBaseWidth * 180d / 160d;
-        var widths = new double[items.Count];
-        for (var index = 0; index < items.Count; index++)
-            widths[index] = targetRowHeight * GetImageAspectRatio(items[index]) + ImageDisplayGeometryOptions.ItemGap;
-
+        var chrome = ImageDisplayGeometryOptions.GetCardChrome(options.KeepPadding);
         var result = new ImageDisplayItemRect[items.Count];
-        var rowStart = 0;
-        var rowWidth = 0d;
-        var y = 0d;
-        var previousRowHeight = 0d;
-        for (var index = 0; index < items.Count; index++)
-        {
-            if (rowWidth + widths[index] > options.ContainerWidth && index > rowStart)
-            {
-                var nextY = FlushHorizontalRow(result, widths, rowStart, index, rowWidth, y, targetRowHeight,
-                    options.ContainerWidth);
-                previousRowHeight = nextY - y;
-                y = nextY;
-                rowStart = index;
-                rowWidth = 0;
-            }
-            rowWidth += widths[index];
-        }
-
-        // SmartWaterfallPanel uses the preceding row's actual height for the final
-        // row, then recomputes each item width from that height. Keep that unusual
-        // but visible behavior here so the two display modes agree exactly.
-        extentHeight = Math.Max(0, FlushFinalHorizontalRow(result, items, rowStart, items.Count, y,
-            previousRowHeight > 0 ? previousRowHeight : targetRowHeight, options.ContainerWidth));
+        extentHeight = Math.Max(0, ComputeHorizontalRows(
+            items,
+            result,
+            options.ContainerWidth,
+            options.ThumbnailBaseWidth,
+            chrome,
+            GetImageAspectRatio));
         return result;
     }
 
-    private static double FlushHorizontalRow(
+    /// <summary>
+    /// Computes exact justified horizontal rows where every card's inner box
+    /// (after subtracting symmetric <paramref name="chrome"/>) matches its image's exact aspect ratio.
+    /// </summary>
+    private static double ComputeHorizontalRows(
+        IReadOnlyList<ImageDisplayItemSize> items,
         ImageDisplayItemRect[] result,
-        double[] widths,
-        int start,
-        int endExclusive,
-        double rowWidth,
-        double y,
-        double targetHeight,
-        double containerWidth)
+        double containerWidth,
+        double baseWidth,
+        double chrome,
+        Func<ImageDisplayItemSize, double> getAspect)
     {
-        if (start >= endExclusive || rowWidth <= 0)
-            return y;
+        if (items.Count == 0)
+            return 0;
 
-        var height = targetHeight * containerWidth / rowWidth;
-        var widthScale = height / targetHeight;
-        var x = 0d;
-        for (var index = start; index < endExclusive; index++)
+        var targetInnerHeight = Math.Max(
+            ImageDisplayGeometryOptions.MinInnerImageHeight,
+            baseWidth * 180d / 160d - chrome);
+        var aspects = new double[items.Count];
+        var targetWidths = new double[items.Count];
+        for (var index = 0; index < items.Count; index++)
         {
-            var width = widths[index] * widthScale;
-            result[index] = new ImageDisplayItemRect(x, y, width, height);
-            x += width;
+            var aspect = getAspect(items[index]);
+            aspects[index] = aspect;
+            targetWidths[index] = targetInnerHeight * aspect + chrome;
         }
-        // The template's vertical margins provide the inter-row spacing, just as
-        // they do in the paged SmartWaterfallPanel.
-        return y + height;
+
+        var rowStart = 0;
+        var rowTargetWidth = 0d;
+        var y = 0d;
+        var previousInnerHeight = 0d;
+
+        for (var index = 0; index < items.Count; index++)
+        {
+            if (index > rowStart && rowTargetWidth + targetWidths[index] > containerWidth)
+            {
+                var nextY = FlushExactHorizontalRow(
+                    result, aspects, rowStart, index, y, containerWidth, chrome, out previousInnerHeight);
+                y = nextY;
+                rowStart = index;
+                rowTargetWidth = 0;
+            }
+            rowTargetWidth += targetWidths[index];
+        }
+
+        var finalCount = items.Count - rowStart;
+        var finalAspectSum = 0d;
+        for (var index = rowStart; index < items.Count; index++)
+            finalAspectSum += aspects[index];
+
+        var finalInnerHeight = previousInnerHeight > 0 ? previousInnerHeight : targetInnerHeight;
+        var finalTotalWidth = finalInnerHeight * finalAspectSum + finalCount * chrome;
+        if (finalTotalWidth > containerWidth && finalAspectSum > 0)
+            finalInnerHeight = Math.Max(1, (containerWidth - finalCount * chrome) / finalAspectSum);
+
+        var finalRowHeight = Math.Max(ImageDisplayGeometryOptions.MinInnerImageHeight, finalInnerHeight) + chrome;
+        var x = 0d;
+        for (var index = rowStart; index < items.Count; index++)
+        {
+            var cardWidth = Math.Max(1, finalInnerHeight * aspects[index] + chrome);
+            result[index] = new ImageDisplayItemRect(x, y, cardWidth, finalRowHeight);
+            x += cardWidth;
+        }
+
+        return y + finalRowHeight;
     }
 
-    private static double FlushFinalHorizontalRow(
+    private static double FlushExactHorizontalRow(
         ImageDisplayItemRect[] result,
-        IReadOnlyList<ImageDisplayItemSize> items,
+        double[] aspects,
         int start,
         int endExclusive,
         double y,
-        double rowHeight,
-        double containerWidth)
+        double containerWidth,
+        double chrome,
+        out double innerHeight)
     {
-        if (start >= endExclusive)
-            return y;
-
-        var totalWidth = 0d;
+        var count = endExclusive - start;
+        var aspectSum = 0d;
         for (var index = start; index < endExclusive; index++)
-            totalWidth += rowHeight * GetImageAspectRatio(items[index]) + ImageDisplayGeometryOptions.ItemGap;
-        if (totalWidth > containerWidth && totalWidth > 0)
-            rowHeight *= containerWidth / totalWidth;
+            aspectSum += aspects[index];
+
+        if (count <= 0 || aspectSum <= 0)
+        {
+            innerHeight = ImageDisplayGeometryOptions.MinInnerImageHeight;
+            return y;
+        }
+
+        var availableImageWidth = Math.Max(1, containerWidth - count * chrome);
+        innerHeight = availableImageWidth / aspectSum;
+        var rowHeight = Math.Max(ImageDisplayGeometryOptions.MinInnerImageHeight, innerHeight) + chrome;
 
         var x = 0d;
         for (var index = start; index < endExclusive; index++)
         {
-            var width = rowHeight * GetImageAspectRatio(items[index]) + ImageDisplayGeometryOptions.ItemGap;
+            var width = index == endExclusive - 1
+                ? Math.Max(1, containerWidth - x)
+                : Math.Max(1, innerHeight * aspects[index] + chrome);
             result[index] = new ImageDisplayItemRect(x, y, width, rowHeight);
             x += width;
         }
+
         return y + rowHeight;
     }
 

@@ -40,6 +40,7 @@ public sealed class ContinuousDisplayGeometryCoordinator
     private readonly Func<string?, bool> _isFileSelected;
     private readonly Action? _onBeforeInPlaceGeometryUpdate;
     private readonly Action? _onAfterInPlaceGeometryUpdate;
+    private readonly Func<bool>? _getKeepPadding;
 
     private readonly ContinuousDisplayGeometryBuilder _builder = new();
     private CancellationTokenSource? _geometryCts;
@@ -81,7 +82,8 @@ public sealed class ContinuousDisplayGeometryCoordinator
         Action? onAfterInPlaceGeometryUpdate = null,
         int inlineImageProbeLimit = ContinuousMediaDimensionProber.DefaultInlineImageProbeLimit,
         int inlineImageProbeBudgetMs = ContinuousMediaDimensionProber.DefaultInlineImageProbeBudgetMs,
-        int backgroundDimensionBatchSize = ContinuousMediaDimensionProber.DefaultBackgroundBatchSize)
+        int backgroundDimensionBatchSize = ContinuousMediaDimensionProber.DefaultBackgroundBatchSize,
+        Func<bool>? getKeepPadding = null)
     {
         _metaRepo = metaRepo;
         _thumbCache = thumbCache;
@@ -111,6 +113,7 @@ public sealed class ContinuousDisplayGeometryCoordinator
         _ = getRefreshRequested;
         _onBeforeInPlaceGeometryUpdate = onBeforeInPlaceGeometryUpdate;
         _onAfterInPlaceGeometryUpdate = onAfterInPlaceGeometryUpdate;
+        _getKeepPadding = getKeepPadding;
     }
 
     public Task<bool> PrepareAsync(
@@ -134,7 +137,8 @@ public sealed class ContinuousDisplayGeometryCoordinator
         {
             ContainerWidth = containerWidth,
             ThumbnailBaseWidth = _getThumbnailBaseWidth(),
-            GridAspectRatio = _getGridAspectRatio()
+            GridAspectRatio = _getGridAspectRatio(),
+            KeepPadding = _getKeepPadding?.Invoke() ?? false
         };
         var geometry = await Task.Run(
             () => ImageDisplayGeometryIndex.Build(snapshot.Sizes, options), cancellationToken)
@@ -249,7 +253,8 @@ public sealed class ContinuousDisplayGeometryCoordinator
         return baseOptions with
         {
             ThumbnailBaseWidth = _getThumbnailBaseWidth(),
-            GridAspectRatio = _getGridAspectRatio()
+            GridAspectRatio = _getGridAspectRatio(),
+            KeepPadding = _getKeepPadding?.Invoke() ?? false
         };
     }
 
@@ -274,7 +279,8 @@ public sealed class ContinuousDisplayGeometryCoordinator
             ToImageDisplayLayoutMode(_getWaterfallMode()),
             containerWidth,
             _getThumbnailBaseWidth(),
-            _getGridAspectRatio());
+            _getGridAspectRatio(),
+            _getKeepPadding?.Invoke() ?? false);
         var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _geometryCts = cts;
         _setIsBuilding(true);

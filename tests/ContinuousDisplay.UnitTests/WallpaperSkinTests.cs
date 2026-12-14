@@ -236,6 +236,160 @@ public sealed class WallpaperSkinTests
         Assert.Equal(24.0, cfg.BlurRadius);
         Assert.Equal(WallpaperToneMode.Auto, cfg.ToneMode);
         Assert.Equal("#E6A996", cfg.AccentHex);
+        Assert.Null(cfg.AverageLuminance);
+    }
+
+    [Theory]
+    [InlineData(0.0, 0.0)]
+    [InlineData(0.42, 0.42)]
+    [InlineData(1.0, 1.0)]
+    [InlineData(double.NaN, null)]
+    [InlineData(-0.1, null)]
+    [InlineData(1.5, null)]
+    [InlineData(double.PositiveInfinity, null)]
+    public void WallpaperSkinConfig_FromSettingsValidatesAverageLuminance(double raw, double? expected)
+    {
+        var cfg = WallpaperSkinConfig.FromSettings(new AppSettings
+        {
+            WallpaperPath = @"C:\wall.png",
+            WallpaperAverageLuminance = raw
+        });
+
+        Assert.Equal(expected, cfg.AverageLuminance);
+    }
+
+    [Fact]
+    public async Task StartupWallpaperPreloader_FullyCachedWebpBlurSkipsAnalysisAndDeferredFinalize()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"im2-startup-wall-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var srcPath = Path.Combine(tempDir, "source.png");
+            var webpPath = Path.Combine(tempDir, "wallpaper_skin_blurred.webp");
+            var expectedBytes = new byte[] { 0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4 };
+            await File.WriteAllBytesAsync(srcPath, [0x89, 0x50, 0x4E, 0x47]);
+            await File.WriteAllBytesAsync(webpPath, expectedBytes);
+
+            var fakeService = new FakeWallpaperSkinService();
+            var settings = new AppSettings
+            {
+                ThemeVariant = "Dark",
+                WallpaperPath = srcPath,
+                WallpaperBakedPath = webpPath,
+                WallpaperBlurRadius = 10,
+                WallpaperFollowAccent = true,
+                WallpaperAccentHex = "#E6A996",
+                WallpaperToneMode = "Auto",
+                WallpaperAverageLuminance = 0.28
+            };
+
+            using var result = await StartupWallpaperPreloader.StartPreloadAsync(
+                settings,
+                fakeService,
+                decodeBitmap: (_, _) => null);
+
+            Assert.NotNull(result);
+            Assert.Equal(webpPath, result!.RenderImagePath);
+            Assert.Equal(expectedBytes, result.DisplayBytes);
+            Assert.False(result.NeedsDeferredFinalize);
+            Assert.False(result.Palette.IsLightTone);
+            Assert.Equal(0, fakeService.AnalyzeCallCount);
+            Assert.Equal(0, fakeService.BakeCallCount);
+            Assert.Equal(0, fakeService.LoadDisplayCallCount);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task StartupWallpaperPreloader_LegacyPngCacheShowsImmediatelyAndMarksDeferredUpgrade()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"im2-startup-wall-legacy-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var srcPath = Path.Combine(tempDir, "source.png");
+            var legacyPngPath = Path.Combine(tempDir, "wallpaper_skin_blurred.png");
+            await File.WriteAllBytesAsync(srcPath, [0x89, 0x50, 0x4E, 0x47]);
+            await File.WriteAllBytesAsync(legacyPngPath, [0x89, 0x50, 0x4E, 0x47, 9, 8]);
+
+            var fakeService = new FakeWallpaperSkinService();
+            var settings = new AppSettings
+            {
+                ThemeVariant = "Dark",
+                WallpaperPath = srcPath,
+                WallpaperBakedPath = legacyPngPath,
+                WallpaperBlurRadius = 12,
+                WallpaperFollowAccent = true,
+                WallpaperAccentHex = "#4EA8DE",
+                WallpaperToneMode = "Auto",
+                WallpaperAverageLuminance = 0.72
+            };
+
+            using var result = await StartupWallpaperPreloader.StartPreloadAsync(
+                settings,
+                fakeService,
+                decodeBitmap: (_, _) => null);
+
+            Assert.NotNull(result);
+            Assert.Equal(legacyPngPath, result!.RenderImagePath);
+            Assert.True(result.NeedsDeferredFinalize);
+            Assert.True(result.Palette.IsLightTone);
+            Assert.Equal(0, fakeService.AnalyzeCallCount);
+            Assert.Equal(0, fakeService.BakeCallCount);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task StartupWallpaperPreloader_MissingLuminanceStillPreloadsAndMarksDeferredFinalize()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"im2-startup-wall-nolum-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var srcPath = Path.Combine(tempDir, "source.png");
+            var webpPath = Path.Combine(tempDir, "wallpaper_skin_blurred.webp");
+            await File.WriteAllBytesAsync(srcPath, [0x89, 0x50, 0x4E, 0x47]);
+            await File.WriteAllBytesAsync(webpPath, [0x52, 0x49, 0x46, 0x46]);
+
+            var fakeService = new FakeWallpaperSkinService();
+            var settings = new AppSettings
+            {
+                ThemeVariant = "Dark",
+                WallpaperPath = srcPath,
+                WallpaperBakedPath = webpPath,
+                WallpaperBlurRadius = 8,
+                WallpaperFollowAccent = true,
+                WallpaperAccentHex = "#E6A996",
+                WallpaperToneMode = "Auto",
+                WallpaperAverageLuminance = double.NaN
+            };
+
+            using var result = await StartupWallpaperPreloader.StartPreloadAsync(
+                settings,
+                fakeService,
+                decodeBitmap: (_, _) => null);
+
+            Assert.NotNull(result);
+            Assert.Equal(webpPath, result!.RenderImagePath);
+            Assert.True(result.NeedsDeferredFinalize);
+            Assert.Equal(0, fakeService.AnalyzeCallCount);
+            Assert.Equal(0, fakeService.BakeCallCount);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
     }
 
     [Fact]
@@ -304,7 +458,8 @@ public sealed class WallpaperSkinTests
                 Assert.Equal(10, settings.WallpaperBlurRadius);
                 Assert.Equal("#4EA8DE", settings.WallpaperAccentHex);
                 Assert.Equal("Light", settings.WallpaperToneMode);
-                Assert.Equal("wallpaper_skin_blurred.png", settings.WallpaperBakedPath);
+                Assert.Equal("wallpaper_skin_blurred.webp", settings.WallpaperBakedPath);
+                Assert.Equal(0.32, settings.WallpaperAverageLuminance, 3);
 
                 // 当用户将模糊度调为 0 并保存时，不应触发耗时烘焙，并应清空烘焙路径以直接渲染原图
                 wallVm.BlurRadius = 0;
@@ -317,6 +472,9 @@ public sealed class WallpaperSkinTests
                 wallVm.ClearWallpaperCommand.Execute(null);
                 Assert.False(wallVm.HasWallpaper);
                 Assert.Empty(wallVm.ExtractedSwatches);
+                var savedCleared = await center.SaveAsync();
+                Assert.True(savedCleared);
+                Assert.True(double.IsNaN(settings.WallpaperAverageLuminance));
             }
         }
         finally
@@ -384,6 +542,8 @@ public sealed class WallpaperSkinTests
 
     private sealed class FakeWallpaperSkinService : IWallpaperSkinService
     {
+        public int AnalyzeCallCount { get; private set; }
+        public int LoadDisplayCallCount { get; private set; }
         public int BakeCallCount { get; private set; }
 
         public Task<WallpaperAnalysisResult> AnalyzeImageAsync(
@@ -391,6 +551,7 @@ public sealed class WallpaperSkinTests
             WallpaperToneMode toneMode = WallpaperToneMode.Auto,
             CancellationToken ct = default)
         {
+            AnalyzeCallCount++;
             return Task.FromResult(new WallpaperAnalysisResult(["#E6A996", "#4A66A0"], 0.32, false));
         }
 
@@ -399,6 +560,7 @@ public sealed class WallpaperSkinTests
             int maxEdge = 4096,
             CancellationToken ct = default)
         {
+            LoadDisplayCallCount++;
             return Task.FromResult<byte[]?>([1, 2, 3, 4]);
         }
 
@@ -411,7 +573,7 @@ public sealed class WallpaperSkinTests
             CancellationToken ct = default)
         {
             BakeCallCount++;
-            return Task.FromResult<string?>("wallpaper_skin_blurred.png");
+            return Task.FromResult<string?>("wallpaper_skin_blurred.webp");
         }
     }
 }

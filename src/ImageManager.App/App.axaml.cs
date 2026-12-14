@@ -437,6 +437,9 @@ public partial class App : Application
             }
 
             var startupSettings = await ApplySavedThemeAsync();
+            var wallpaperPreloadTask = StartupWallpaperPreloader.StartPreloadAsync(
+                startupSettings,
+                ThemeSkinManager.SkinService);
 
             var vm = Services.GetRequiredService<MainWindowViewModel>();
             if (!string.IsNullOrEmpty(startupRecoveryNotice))
@@ -454,6 +457,11 @@ public partial class App : Application
                 mainWindow.ApplySandboxIndicator(SandboxName, StoragePaths);
             }
             ApplyStartupWindowSize(mainWindow, startupSettings);
+            var startupWallpaper = await StartupWallpaperPreloader.ApplyBeforeShowAsync(
+                mainWindow,
+                wallpaperPreloadTask,
+                StartupWallpaperPreloader.DefaultPreShowWaitBudget);
+            mainWindow.ConfigureStartupWallpaper(startupWallpaper);
             desktop.MainWindow = mainWindow;
             desktop.MainWindow.Closed += (_, _) => desktop.Shutdown();
             // MainWindow closes after bounded background inference cleanup.
@@ -640,7 +648,7 @@ public partial class App : Application
                 hasWallpaper: true,
                 isDarkThemeFallback: dark,
                 toneMode: cfg.ToneMode,
-                averageLuminance: dark ? 0.25 : 0.80,
+                averageLuminance: cfg.AverageLuminance ?? (dark ? 0.25 : 0.80),
                 followAccent: cfg.FollowAccent,
                 accentHex: cfg.AccentHex,
                 visibility: cfg.Visibility);

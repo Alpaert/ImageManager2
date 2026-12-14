@@ -18,7 +18,8 @@ public sealed record WallpaperSkinConfig(
     double BlurRadius = 3.0,
     bool FollowAccent = true,
     string? AccentHex = null,
-    WallpaperToneMode ToneMode = WallpaperToneMode.Auto)
+    WallpaperToneMode ToneMode = WallpaperToneMode.Auto,
+    double? AverageLuminance = null)
 {
     public bool HasWallpaper => !string.IsNullOrWhiteSpace(SourcePath);
 
@@ -36,6 +37,12 @@ public sealed record WallpaperSkinConfig(
             ? Math.Clamp(settings.WallpaperZoom, 1.0, 2.6)
             : 1.0;
 
+        double? averageLuminance = double.IsFinite(settings.WallpaperAverageLuminance)
+            && settings.WallpaperAverageLuminance >= 0.0
+            && settings.WallpaperAverageLuminance <= 1.0
+            ? settings.WallpaperAverageLuminance
+            : null;
+
         return new WallpaperSkinConfig(
             SourcePath: settings.WallpaperPath?.Trim() ?? string.Empty,
             Zoom: zoom,
@@ -45,7 +52,8 @@ public sealed record WallpaperSkinConfig(
             BlurRadius: Math.Clamp(settings.WallpaperBlurRadius, 0.0, 24.0),
             FollowAccent: settings.WallpaperFollowAccent,
             AccentHex: string.IsNullOrWhiteSpace(settings.WallpaperAccentHex) ? null : settings.WallpaperAccentHex.Trim(),
-            ToneMode: tone);
+            ToneMode: tone,
+            AverageLuminance: averageLuminance);
     }
 }
 

@@ -152,6 +152,14 @@ internal sealed class SettingsDialogCoordinator
         _ = RunApplyWallpaperOnUiAsync();
     }
 
+    public void FinalizeStartupWallpaper(StartupWallpaperHandoff? handoff)
+    {
+        if (handoff is { AppliedBeforeShow: true, NeedsDeferredFinalize: false })
+            return;
+
+        _ = RunFinalizeStartupWallpaperOnUiAsync(handoff);
+    }
+
     private async Task RunApplyWallpaperOnUiAsync()
     {
         try
@@ -162,6 +170,40 @@ internal sealed class SettingsDialogCoordinator
         catch (Exception ex)
         {
             AppLogger.Error($"[WallpaperSkin] ApplyWallpaper 执行异常: {ex}");
+        }
+    }
+
+    private async Task RunFinalizeStartupWallpaperOnUiAsync(StartupWallpaperHandoff? handoff)
+    {
+        try
+        {
+            var initialApplyCts = _wallpaperApplyCts;
+            if (handoff?.PendingPreloadTask is { } pendingTask)
+            {
+                var preloaded = await pendingTask;
+                if (!ReferenceEquals(_wallpaperApplyCts, initialApplyCts))
+                {
+                    preloaded?.Dispose();
+                    return;
+                }
+
+                if (preloaded is not null)
+                {
+                    StartupWallpaperPreloader.TryApplyPendingResult(_owner, preloaded);
+                    if (!preloaded.NeedsDeferredFinalize && ThemeSkinManager.HasOwnedBackdropBitmap)
+                        return;
+                }
+            }
+
+            if (!ReferenceEquals(_wallpaperApplyCts, initialApplyCts))
+                return;
+
+            await ApplyWallpaperAsync(saveSettings: false);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            AppLogger.Error($"[WallpaperSkin] FinalizeStartupWallpaper 执行异常: {ex}");
         }
     }
 
@@ -202,7 +244,7 @@ internal sealed class SettingsDialogCoordinator
             var needsSave = saveSettings;
 
             WallpaperAnalysisResult? analysis = cachedAnalysis;
-            if (analysis is null && skinService is not null)
+            if (analysis is null && skinService is not null && StartupWallpaperPreloader.NeedsPaletteAnalysis(cfg))
                 analysis = await skinService.AnalyzeImageAsync(cfg.SourcePath, cfg.ToneMode, ct);
 
             if (ct.IsCancellationRequested)
@@ -214,10 +256,9 @@ internal sealed class SettingsDialogCoordinator
             if (cfg.BlurRadius > 0.1)
             {
                 var bakedPath = settings.WallpaperBakedPath;
-                var isLegacyJpg = !string.IsNullOrWhiteSpace(bakedPath)
-                    && bakedPath.EndsWith("wallpaper_skin_baked.jpg", StringComparison.OrdinalIgnoreCase);
+                var isLegacyBlurCache = StartupWallpaperPreloader.IsLegacyBlurCachePath(bakedPath);
 
-                if ((string.IsNullOrWhiteSpace(bakedPath) || !File.Exists(bakedPath) || isLegacyJpg) && skinService is not null)
+                if ((string.IsNullOrWhiteSpace(bakedPath) || !File.Exists(bakedPath) || isLegacyBlurCache) && skinService is not null)
                 {
                     var (refW, refH) = GetMainViewportSize();
                     bakedPath = await skinService.BakeWallpaperAsync(
@@ -273,7 +314,15 @@ internal sealed class SettingsDialogCoordinator
                 needsSave = true;
             }
 
-            var avgLum = analysis?.AverageLuminance ?? (isBaseDark ? 0.25 : 0.80);
+            if (analysis is not null
+                && (!double.IsFinite(settings.WallpaperAverageLuminance)
+                    || Math.Abs(settings.WallpaperAverageLuminance - analysis.AverageLuminance) > 0.005))
+            {
+                settings.WallpaperAverageLuminance = analysis.AverageLuminance;
+                needsSave = true;
+            }
+
+            var avgLum = analysis?.AverageLuminance ?? cfg.AverageLuminance ?? (isBaseDark ? 0.25 : 0.80);
             var palette = DynamicThemePaletteGenerator.BuildPalette(
                 hasWallpaper: true,
                 isDarkThemeFallback: isBaseDark,
@@ -429,7 +478,7 @@ internal sealed class SettingsDialogCoordinator
                     return;
                 }
 
-                var avgLum = analysis?.AverageLuminance ?? (isBaseDark ? 0.25 : 0.80);
+                var avgLum = analysis?.AverageLuminance ?? liveConfig.AverageLuminance ?? (isBaseDark ? 0.25 : 0.80);
                 var accent = liveConfig.AccentHex ?? analysis?.PrimaryAccentHex;
                 var palette = DynamicThemePaletteGenerator.BuildPalette(
                     hasWallpaper: true,

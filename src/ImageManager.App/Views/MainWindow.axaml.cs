@@ -160,6 +160,10 @@ public partial class MainWindow : Window
         };
     }
 
+    private StartupWallpaperHandoff? _startupWallpaperHandoff;
+
+    internal void ConfigureStartupWallpaper(StartupWallpaperHandoff handoff) => _startupWallpaperHandoff = handoff;
+
     internal void ApplySandboxIndicator(string sandboxName, WorkspaceStoragePaths paths)
     {
         SandboxBadgeText.Text = $"沙盒: {sandboxName}";
@@ -197,7 +201,9 @@ public partial class MainWindow : Window
         _viewportController.AttachPanelsOnLoaded();
 
         ApplyWorkspaceGeometry(ClientSize.Width, ClientSize.Height);
-        _settingsDialogs.ApplyWallpaper();
+        var startupWallpaper = _startupWallpaperHandoff;
+        _startupWallpaperHandoff = null;
+        _settingsDialogs.FinalizeStartupWallpaper(startupWallpaper);
 
         var sw = Stopwatch.StartNew();
         var timer = new DispatcherTimer(TimeSpan.FromSeconds(2), DispatcherPriority.Background, (_, _) =>

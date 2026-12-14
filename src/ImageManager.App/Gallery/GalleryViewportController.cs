@@ -348,7 +348,7 @@ internal sealed class GalleryViewportController
             propertyName == nameof(MainWindowViewModel.WaterfallMode))
             _ = ApplyDisplayModeAsync(GetContinuousAnchorIndex());
         if (vm.DisplayMode == ImageDisplayMode.Continuous &&
-            propertyName == nameof(MainWindowViewModel.ThumbnailBaseWidth))
+            propertyName is nameof(MainWindowViewModel.ThumbnailBaseWidth) or nameof(MainWindowViewModel.KeepPadding))
         {
             _reflowOscillationGuard.Reset();
             QueueContinuousGeometryReflow(GetContinuousAnchorIndex());
@@ -626,7 +626,8 @@ internal sealed class GalleryViewportController
     private static bool HasNonWidthGeometryChange(
         MainWindowViewModel viewModel, ImageDisplayGeometryIndex geometry) =>
         Math.Abs(viewModel.ThumbnailBaseWidth - geometry.Options.ThumbnailBaseWidth) >= 0.01 ||
-        Math.Abs(viewModel.AppSettings.ThumbnailAspectRatio - geometry.Options.GridAspectRatio) >= 0.0001;
+        Math.Abs(viewModel.AppSettings.ThumbnailAspectRatio - geometry.Options.GridAspectRatio) >= 0.0001 ||
+        viewModel.KeepPadding != geometry.Options.KeepPadding;
 
     private void OnPagedItemsImagesLayoutUpdated(object? sender, EventArgs e) => AttachPagedWaterfallPanelWhenAvailable();
     private void OnFolderItemsLayoutUpdated(object? sender, EventArgs e) => AttachFolderGridPanelWhenAvailable();

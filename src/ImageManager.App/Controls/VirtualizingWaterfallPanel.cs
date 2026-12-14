@@ -449,11 +449,12 @@ public sealed class VirtualizingWaterfallPanel : VirtualizingPanel
         var baseWidth = double.IsFinite(ColumnWidth) && ColumnWidth > 0
             ? ColumnWidth
             : ImageDisplayGeometryOptions.DefaultThumbnailBaseWidth;
-        var (_, gridCellWidth, gridImageWidth) = ImageDisplayGeometryIndex.ComputeGridColumnMetrics(width, baseWidth);
+        var chrome = ImageDisplayGeometryOptions.GetCardChrome(KeepPadding);
+        var (_, gridCellWidth, gridImageWidth) = ImageDisplayGeometryIndex.ComputeGridColumnMetrics(width, baseWidth, KeepPadding);
         var itemWidth = mode switch
         {
             ImageDisplayLayoutMode.None => gridImageWidth,
-            ImageDisplayLayoutMode.Vertical => width / Math.Max(1, (int)(width / baseWidth)),
+            ImageDisplayLayoutMode.Vertical => Math.Max(1, width / Math.Max(1, (int)(width / baseWidth)) - chrome),
             _ => double.NaN
         };
         var itemHeight = mode == ImageDisplayLayoutMode.None
@@ -721,13 +722,13 @@ public sealed class VirtualizingWaterfallPanel : VirtualizingPanel
         {
             SyncContainerItemDimensions(control, SmartWaterfallPanel.GetItemWidth(this), SmartWaterfallPanel.GetItemHeight(this));
         }
-        else
+        else if (ActiveGeometry?.Options is { } options)
         {
-            var isGrid = ActiveGeometry?.Options.Mode == ImageDisplayLayoutMode.None;
+            var chrome = ImageDisplayGeometryOptions.GetCardChrome(options.KeepPadding);
             SyncContainerItemDimensions(
                 control,
-                isGrid ? Math.Max(1, rect.Width - ImageDisplayGeometryOptions.ItemGap) : rect.Width,
-                isGrid ? Math.Max(1, rect.Height - ImageDisplayGeometryOptions.ItemGap) : double.NaN);
+                options.Mode == ImageDisplayLayoutMode.Horizontal ? double.NaN : Math.Max(1, rect.Width - chrome),
+                options.Mode == ImageDisplayLayoutMode.None ? Math.Max(1, rect.Height - chrome) : double.NaN);
         }
         var height = IsPaged && _pagedGeometry?.Options.Mode == ImageDisplayLayoutMode.None
             ? double.PositiveInfinity

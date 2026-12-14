@@ -99,9 +99,6 @@ public class SmartWaterfallPanel : Panel
     private readonly Dictionary<Control, double> _childWidths = new();
     private readonly List<RowInfo> _rows = new();
     private readonly List<Control> _horizontalGeometryChildren = new();
-    private bool _horizontalGeometryValid;
-    private double _horizontalGeometryWidth;
-    private double _horizontalMeasuredHeight;
     private int _horizontalGeometryVersion;
     private int _appliedHorizontalGeometryVersion = -1;
     private double _lastHorizontalArrangeWidth;
@@ -132,7 +129,6 @@ public class SmartWaterfallPanel : Panel
 
     private void InvalidateHorizontalGeometry()
     {
-        _horizontalGeometryValid = false;
         _horizontalGeometryChildren.Clear();
         _appliedHorizontalGeometryVersion = -1;
         _hasLastHorizontalArrangeSize = false;
@@ -427,43 +423,44 @@ public class SmartWaterfallPanel : Panel
 
     private readonly List<(Control Child, double X, double Y, double W, double H)> _verticalLayout = new();
 
+    private bool IsKeepPaddingEnabled()
+        => this.TryFindResource("ThumbPadding", ActualThemeVariant, out var res) && res is Thickness pad && pad.Left > 0;
+
     private Size MeasureVertical(Size availableSize)
     {
         double width = double.IsInfinity(availableSize.Width) ? 1000 : availableSize.Width;
+        bool keepPadding = IsKeepPaddingEnabled();
+        double chrome = ImageDisplayGeometryOptions.GetCardChrome(keepPadding);
         int colCount = Math.Max(1, (int)(width / ColumnWidth));
-        double actualColWidth = width / colCount;
-        SetValue(ItemWidthProperty, actualColWidth);
+        double actualColWidth = Math.Max(1, width / colCount);
+        double innerWidth = Math.Max(1, actualColWidth - chrome);
+        SetValue(ItemWidthProperty, innerWidth);
         SetValue(ItemHeightProperty, double.NaN);
         double[] colHeights = new double[colCount];
         _verticalLayout.Clear();
 
         foreach (Control child in Children)
         {
-            if (!GetItemWidth(child).Equals(actualColWidth))
-                SetItemWidth(child, actualColWidth);
+            if (!GetItemWidth(child).Equals(innerWidth))
+                SetItemWidth(child, innerWidth);
             if (!GetItemHeight(child).Equals(double.NaN))
                 SetItemHeight(child, double.NaN);
-            double childHeight;
-            if (child is Control ctrl && ctrl.DataContext is ImageViewItem item
-                && item.Width > 0 && item.Height > 0)
-            {
-                childHeight = actualColWidth / ((double)item.Width / item.Height) + 42;
-            }
-            else
-            {
-                childHeight = actualColWidth + 42;
-            }
+            double aspect = child.DataContext is ImageViewItem item && item.Width > 0 && item.Height > 0
+                ? (double)item.Width / item.Height
+                : 1.0;
+            double childHeight = Math.Max(ImageDisplayGeometryOptions.MinInnerImageHeight, innerWidth / aspect) + chrome;
 
             int minCol = 0;
             for (int i = 1; i < colCount; i++)
                 if (colHeights[i] < colHeights[minCol]) minCol = i;
 
             double x = minCol * actualColWidth;
+            double slotWidth = minCol == colCount - 1 ? Math.Max(1, width - x) : actualColWidth;
             double y = colHeights[minCol];
-            _verticalLayout.Add((child, x, y, actualColWidth, childHeight));
+            _verticalLayout.Add((child, x, y, slotWidth, childHeight));
             colHeights[minCol] += childHeight;
         }
-        return new Size(width, colHeights.Max());
+        return new Size(width, colHeights.Length > 0 ? colHeights.Max() : 0);
     }
 
     private Size ArrangeVertical(Size finalSize)
@@ -499,91 +496,54 @@ public class SmartWaterfallPanel : Panel
 
     #region Horizontal (Justified)
 
-    private double TargetRowHeight => ColumnWidth * 180.0 / 160.0;
-
     private Size MeasureHorizontal(Size availableSize)
     {
-        double rowHeight = TargetRowHeight;
         double containerWidth = double.IsInfinity(availableSize.Width) ? 1000 : availableSize.Width;
+        bool keepPadding = IsKeepPaddingEnabled();
         SetValue(ItemWidthProperty, double.NaN);
         SetValue(ItemHeightProperty, double.NaN);
 
-        // Visibility changes can cause Avalonia to ask us to measure again. Reuse the
-        // justified geometry when the actual layout inputs did not change, otherwise a
-        // single scroll boundary crossing would turn back into a full layout pass.
-        if (CanReuseHorizontalGeometry(containerWidth, rowHeight))
-            return new Size(containerWidth, _horizontalMeasuredHeight);
-
-        _childWidths.Clear();
-        _rows.Clear();
-        _horizontalGeometryChildren.Clear();
-
-        double currentRowW = 0;
-        var currentRow = new List<Control>();
-
-        foreach (Control child in Children)
+        var sizes = new ImageDisplayItemSize[Children.Count];
+        for (int i = 0; i < Children.Count; i++)
         {
+            var child = Children[i];
             if (!GetItemWidth(child).Equals(double.NaN))
                 SetItemWidth(child, double.NaN);
             if (!GetItemHeight(child).Equals(double.NaN))
                 SetItemHeight(child, double.NaN);
-            double childWidth = GetHorizontalChildWidth(child, rowHeight);
-            _childWidths[child] = childWidth;
-            _horizontalGeometryChildren.Add(child);
-
-            if (currentRowW + childWidth > containerWidth && currentRow.Count > 0)
-            {
-                FlushRow(currentRow, ref currentRowW, containerWidth, rowHeight);
-                currentRow.Clear();
-                currentRowW = 0;
-            }
-            currentRow.Add(child);
-            currentRowW += childWidth;
+            if (child.DataContext is ImageViewItem item && item.Width > 0 && item.Height > 0)
+                sizes[i] = new ImageDisplayItemSize(item.Width, item.Height);
         }
-        if (currentRow.Count > 0)
-            FlushRow(currentRow, ref currentRowW, containerWidth, rowHeight);
 
-        double totalHeight = _rows.Count > 0 ? _rows[^1].Y + _rows[^1].Height : 0;
-        _horizontalGeometryWidth = containerWidth;
-        _horizontalMeasuredHeight = totalHeight;
-        _horizontalGeometryValid = true;
-        _horizontalGeometryVersion++;
-        _appliedHorizontalGeometryVersion = -1;
-        return new Size(containerWidth, totalHeight);
-    }
+        var geometry = ImageDisplayGeometryIndex.BuildPaged(
+            sizes,
+            new ImageDisplayGeometryOptions(ImageDisplayLayoutMode.Horizontal, containerWidth, ColumnWidth, 1, keepPadding),
+            double.NaN,
+            keepPadding);
 
-    private bool CanReuseHorizontalGeometry(double containerWidth, double rowHeight)
-    {
-        if (!_horizontalGeometryValid || _horizontalGeometryWidth != containerWidth
-            || _horizontalGeometryChildren.Count != Children.Count)
-            return false;
-
+        _childWidths.Clear();
+        _rows.Clear();
+        _horizontalGeometryChildren.Clear();
+        RowInfo? currentRow = null;
         for (int i = 0; i < Children.Count; i++)
         {
             var child = Children[i];
-            if (!ReferenceEquals(_horizontalGeometryChildren[i], child)
-                || !_childWidths.TryGetValue(child, out var existingWidth)
-                || Math.Abs(existingWidth - GetHorizontalChildWidth(child, rowHeight)) > 0.01)
-                return false;
+            _horizontalGeometryChildren.Add(child);
+            if (!geometry.TryGetItemRect(i, out var rect))
+                continue;
+            _childWidths[child] = rect.Width;
+            if (currentRow == null || Math.Abs(currentRow.Y - rect.Y) > 0.01)
+            {
+                currentRow = new RowInfo { Y = rect.Y, Height = rect.Height };
+                _rows.Add(currentRow);
+            }
+            currentRow.Children.Add(child);
+            currentRow.Bounds.Add(new Rect(rect.X, rect.Y, rect.Width, rect.Height));
         }
 
-        return true;
-    }
-
-    private static double GetHorizontalChildWidth(Control child, double rowHeight)
-    {
-        if (child.DataContext is ImageViewItem item && item.Width > 0 && item.Height > 0)
-            return rowHeight * (double)item.Width / item.Height + 10;
-        return rowHeight * 0.75;
-    }
-
-    private void FlushRow(List<Control> row, ref double rowWidth, double containerWidth, double rowHeight)
-    {
-        double ratio = containerWidth / rowWidth;
-        double actualHeight = rowHeight * ratio;
-        double y = _rows.Count > 0 ? _rows[^1].Y + _rows[^1].Height : 0;
-        _rows.Add(new RowInfo { Y = y, Height = actualHeight, Children = new List<Control>(row) });
-        rowWidth = 0;
+        _horizontalGeometryVersion++;
+        _appliedHorizontalGeometryVersion = -1;
+        return new Size(containerWidth, geometry.ExtentHeight);
     }
 
     private Size ArrangeHorizontal(Size finalSize)
@@ -600,11 +560,6 @@ public class SmartWaterfallPanel : Panel
             for (int rowIdx = 0; rowIdx < _rows.Count; rowIdx++)
             {
                 var row = _rows[rowIdx];
-                CacheHorizontalRowBounds(rowIdx, row, finalSize);
-                // Horizontal mode relies on the ScrollViewer's clip for off-screen
-                // content. Toggling IsVisible as a row crosses the viewport forces a
-                // costly subtree layout, especially for wide rows. A geometry rebuild
-                // is the one place where every child is made visible and arranged.
                 if (SetRowVisibility(row, true))
                     _lastArrangeVisibilityRowsChanged++;
                 ArrangeHorizontalRow(row);
@@ -616,41 +571,10 @@ public class SmartWaterfallPanel : Panel
         }
         else
         {
-            // Keep cached child bounds and visibility untouched while scrolling.
-            // Bitmap lifecycle still evaluates its independent buffered viewport.
             _lastArrangeVisibilityDeferred = _scrollActive;
         }
 
         return finalSize;
-    }
-
-    private void CacheHorizontalRowBounds(int rowIdx, RowInfo row, Size finalSize)
-    {
-        row.Bounds.Clear();
-        bool isLast = rowIdx == _rows.Count - 1;
-        double rowHeight = row.Height;
-
-        if (isLast)
-        {
-            rowHeight = _rows.Count > 1 ? _rows[^2].Height : TargetRowHeight;
-            double totalW = row.Children.Sum(child => GetHorizontalChildWidth(child, rowHeight));
-            if (totalW > finalSize.Width && totalW > 0)
-                rowHeight *= finalSize.Width / totalW;
-        }
-
-        double totalWidth = isLast
-            ? 0
-            : row.Children.Sum(child => _childWidths.TryGetValue(child, out var width) ? width : 100);
-        double widthRatio = !isLast && totalWidth > 0 ? finalSize.Width / totalWidth : 1;
-        double x = 0;
-        foreach (var child in row.Children)
-        {
-            double width = isLast
-                ? GetHorizontalChildWidth(child, rowHeight)
-                : (_childWidths.TryGetValue(child, out var cachedWidth) ? cachedWidth : 100) * widthRatio;
-            row.Bounds.Add(new Rect(x, row.Y, width, rowHeight));
-            x += width;
-        }
     }
 
     private bool SetRowVisibility(RowInfo row, bool isVisible)
@@ -685,7 +609,8 @@ public class SmartWaterfallPanel : Panel
         double width = double.IsInfinity(availableSize.Width) || availableSize.Width <= 0
             ? ImageDisplayGeometryOptions.DefaultContainerWidth
             : availableSize.Width;
-        var (columns, cellWidth, imageWidth) = ImageDisplayGeometryIndex.ComputeGridColumnMetrics(width, ColumnWidth);
+        bool keepPadding = IsKeepPaddingEnabled();
+        var (columns, cellWidth, imageWidth) = ImageDisplayGeometryIndex.ComputeGridColumnMetrics(width, ColumnWidth, keepPadding);
         double baseGridHeight = this.TryFindResource("ThumbGridHeight", ActualThemeVariant, out var res)
             && res is double h && double.IsFinite(h) && h > 0
             ? h

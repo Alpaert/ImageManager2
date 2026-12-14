@@ -38,6 +38,7 @@ public static class ThemeSkinManager
 
     public static DynamicThemePalette? ActivePalette => _activePalette;
     public static IWallpaperSkinService? SkinService => _skinService;
+    public static bool HasOwnedBackdropBitmap => _ownedBackdropBitmap is not null;
 
     public static void ConfigureSkinService(IWallpaperSkinService skinService)
     {

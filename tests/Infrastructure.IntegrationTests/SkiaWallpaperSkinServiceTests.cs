@@ -85,11 +85,20 @@ public sealed class SkiaWallpaperSkinServiceTests : IDisposable
         var noBake = await _service.BakeWallpaperAsync(cfgZeroBlur, cacheDir);
         Assert.Null(noBake);
 
-        // 启用模糊时保留原图完整 4:3 宽高比（不裁死 16:9），输出无损 PNG
+        // 预设旧版 PNG / JPG 缓存文件，验证烘焙为 WebP 后自动清理旧缓存
+        Directory.CreateDirectory(cacheDir);
+        var legacyPng = Path.Combine(cacheDir, SkiaWallpaperSkinService.LegacyBlurredPngCacheFileName);
+        var legacyJpg = Path.Combine(cacheDir, "wallpaper_skin_baked.jpg");
+        await File.WriteAllBytesAsync(legacyPng, [1, 2, 3]);
+        await File.WriteAllBytesAsync(legacyJpg, [4, 5, 6]);
+
+        // 启用模糊时保留原图完整 4:3 宽高比（不裁死 16:9），输出高质量 WebP
         var baked1 = await _service.BakeWallpaperAsync(cfgZeroBlur with { BlurRadius = 8.0 }, cacheDir, maxEdge: 800);
         Assert.NotNull(baked1);
         Assert.True(File.Exists(baked1));
-        Assert.EndsWith(".png", baked1, StringComparison.OrdinalIgnoreCase);
+        Assert.EndsWith(".webp", baked1, StringComparison.OrdinalIgnoreCase);
+        Assert.False(File.Exists(legacyPng));
+        Assert.False(File.Exists(legacyJpg));
 
         using (var bmp = SKBitmap.Decode(baked1))
         {

@@ -423,6 +423,8 @@ public partial class MainWindowViewModel
     partial void OnShowOrientationChanged(bool value) => OnPropertyChanged(nameof(ShowAnyThumbnailText));
 partial void OnKeepPaddingChanged(bool value)
 {
+    if (DisplayMode != ImageDisplayMode.Continuous)
+        InvalidateContinuousDisplayGeometry();
     OnPropertyChanged(nameof(ThumbnailPadding));
     OnPropertyChanged(nameof(ThumbnailBorderThickness));
     OnPropertyChanged(nameof(ThumbnailInnerCornerRadius));

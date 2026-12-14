@@ -14,7 +14,9 @@ namespace ImageManager.Infrastructure.Media;
 public sealed class SkiaWallpaperSkinService : IWallpaperSkinService
 {
     private const int SampleSize = 96;
-    public const string BlurredCacheFileName = "wallpaper_skin_blurred.png";
+    private const int BlurredWebpQuality = 92;
+    public const string BlurredCacheFileName = "wallpaper_skin_blurred.webp";
+    public const string LegacyBlurredPngCacheFileName = "wallpaper_skin_blurred.png";
     public const string LegacyBakedCacheFileName = "wallpaper_skin_baked.jpg";
 
     public Task<WallpaperAnalysisResult> AnalyzeImageAsync(
@@ -183,7 +185,7 @@ public sealed class SkiaWallpaperSkinService : IWallpaperSkinService
                 try
                 {
                     using (var snapshot = surface.Snapshot())
-                    using (var data = snapshot.Encode(SKEncodedImageFormat.Png, 100))
+                    using (var data = snapshot.Encode(SKEncodedImageFormat.Webp, BlurredWebpQuality))
                     {
                         if (data is null)
                             return null;
@@ -193,6 +195,7 @@ public sealed class SkiaWallpaperSkinService : IWallpaperSkinService
                     }
 
                     File.Move(tempPath, finalPath, overwrite: true);
+                    TryDeleteLegacyBlurredCaches(cacheDirectory);
                     return finalPath;
                 }
                 finally
@@ -215,6 +218,23 @@ public sealed class SkiaWallpaperSkinService : IWallpaperSkinService
                 return null;
             }
         }, ct);
+    }
+
+    private static void TryDeleteLegacyBlurredCaches(string cacheDirectory)
+    {
+        foreach (var legacyName in new[] { LegacyBlurredPngCacheFileName, LegacyBakedCacheFileName })
+        {
+            var legacyPath = Path.Combine(cacheDirectory, legacyName);
+            try
+            {
+                if (File.Exists(legacyPath))
+                    File.Delete(legacyPath);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"[WallpaperSkin] 清理旧版壁纸模糊缓存失败 ({legacyPath}): {ex.Message}");
+            }
+        }
     }
 
     private static bool CanPassthroughOriginalFile(string filePath, int maxEdge)

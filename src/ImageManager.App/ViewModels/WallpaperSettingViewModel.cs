@@ -184,7 +184,13 @@ public partial class WallpaperSettingViewModel : ViewModelBase, IDisposable
         BlurRadius: Math.Clamp(BlurRadius, 0.0, 24.0),
         FollowAccent: FollowAccent,
         AccentHex: string.IsNullOrWhiteSpace(SelectedAccentHex) ? null : SelectedAccentHex.Trim(),
-        ToneMode: CurrentToneMode);
+        ToneMode: CurrentToneMode,
+        AverageLuminance: _lastAnalysis?.AverageLuminance
+            ?? (string.Equals(_data.WallpaperPath?.Trim(), WallpaperPath?.Trim(), StringComparison.OrdinalIgnoreCase)
+                && double.IsFinite(_data.WallpaperAverageLuminance)
+                && _data.WallpaperAverageLuminance is >= 0.0 and <= 1.0
+                    ? _data.WallpaperAverageLuminance
+                    : null));
 
     /// <summary>打开设置中心时异步加载已保存壁纸的轻量预览与取色结果（不触发脏状态或实时预览覆盖）。</summary>
     public Task InitializePreviewAsync()
@@ -227,6 +233,11 @@ public partial class WallpaperSettingViewModel : ViewModelBase, IDisposable
             _suppressLivePreview = true;
             try
             {
+                if (!string.Equals(WallpaperPath?.Trim(), path.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    _lastAnalysis = null;
+                    OnPropertyChanged(nameof(LastAnalysis));
+                }
                 WallpaperPath = path;
                 Zoom = 1.0;
                 OffsetXPercent = 0.0;
@@ -497,7 +508,7 @@ public partial class WallpaperSettingViewModel : ViewModelBase, IDisposable
         if (string.IsNullOrWhiteSpace(_cacheDirectory))
             return;
 
-        string[] candidates = ["wallpaper_skin_blurred.png", "wallpaper_skin_baked.jpg"];
+        string[] candidates = ["wallpaper_skin_blurred.webp", "wallpaper_skin_blurred.png", "wallpaper_skin_baked.jpg"];
         foreach (var fileName in candidates)
         {
             var path = Path.Combine(_cacheDirectory, fileName);
@@ -516,6 +527,7 @@ public partial class WallpaperSettingViewModel : ViewModelBase, IDisposable
     private void WriteSettingsToModel()
     {
         var cfg = BuildCurrentConfig();
+        var sourceChanged = !string.Equals(_data.WallpaperPath?.Trim(), cfg.SourcePath, StringComparison.OrdinalIgnoreCase);
         _data.WallpaperPath = cfg.SourcePath;
         _data.WallpaperStretch = StretchModes[Math.Clamp(StretchIndex, 0, StretchModes.Length - 1)];
         _data.WallpaperAlignment = Alignments[Math.Clamp(AlignmentIndex, 0, Alignments.Length - 1)];
@@ -527,6 +539,12 @@ public partial class WallpaperSettingViewModel : ViewModelBase, IDisposable
         _data.WallpaperFollowAccent = cfg.FollowAccent;
         _data.WallpaperAccentHex = cfg.AccentHex ?? string.Empty;
         _data.WallpaperToneMode = cfg.ToneMode.ToString();
+        if (!HasWallpaper)
+            _data.WallpaperAverageLuminance = double.NaN;
+        else if (_lastAnalysis is not null)
+            _data.WallpaperAverageLuminance = _lastAnalysis.AverageLuminance;
+        else if (sourceChanged)
+            _data.WallpaperAverageLuminance = double.NaN;
     }
 
     private void EmitLivePreview()

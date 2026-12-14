@@ -396,8 +396,8 @@ Require(parityGrid.TryGetItemRect(0, out var gridRect) && gridRect.Width == 180 
     "continuous grid cells must fill available row width (5 cols * 180 = 900) and scale height proportionally");
 var parityVertical = ImageDisplayGeometryIndex.Build(paritySizes,
     new ImageDisplayGeometryOptions(ImageDisplayLayoutMode.Vertical, 900, 160, 1));
-Require(parityVertical.TryGetItemRect(0, out var verticalRect) && verticalRect.Width == 180 && verticalRect.Height == 143.25,
-    "continuous masonry geometry must match the paged column width and image-plus-chrome height");
+Require(parityVertical.TryGetItemRect(0, out var verticalRect) && verticalRect.Width == 180 && verticalRect.Height == 105.625,
+    "continuous masonry geometry must match the exact inner-box aspect ratio plus symmetric card chrome");
 Require(parityVertical.TryGetItemRect(1, out var secondVerticalRect) && secondVerticalRect.X == 180 &&
         parityVertical.ExtentWidth == 900 && secondVerticalRect.Right <= parityVertical.ExtentWidth,
     "continuous masonry columns must use the paged panel's edge-to-edge column positions");

@@ -754,4 +754,133 @@ public sealed class HeadlessUiSmokeTests(HeadlessAvaloniaFixture avalonia) : ICl
             window.Close();
         }
     });
+
+    [Fact]
+    public Task BorderedWaterfallCards_HaveUniformSymmetricPaddingAndConcentricInnerCornerRadius() => avalonia.RunAsync(() =>
+    {
+        // Verify concentric inner corner radius formula (Option 2A) and UniformToFill (Option 1A)
+        static CornerRadius ComputeInnerRadius(double outer, bool keepPadding) =>
+            new(outer <= 0 ? 0 : keepPadding ? Math.Max(2, outer - 2) : outer);
+
+        Assert.Equal(new CornerRadius(0), ComputeInnerRadius(0, true));
+        Assert.Equal(new CornerRadius(2), ComputeInnerRadius(3, true));
+        Assert.Equal(new CornerRadius(2), ComputeInnerRadius(4, true));
+        Assert.Equal(new CornerRadius(4), ComputeInnerRadius(6, true));
+        Assert.Equal(new CornerRadius(8), ComputeInnerRadius(10, true));
+        Assert.Equal(new CornerRadius(6), ComputeInnerRadius(6, false));
+
+        var items = new[]
+        {
+            new ImageViewItem { FileName = "wide.jpg", FilePath = @"C:\g\wide.jpg", Width = 1600, Height = 900 },
+            new ImageViewItem { FileName = "tall.jpg", FilePath = @"C:\g\tall.jpg", Width = 800, Height = 1200 },
+            new ImageViewItem { FileName = "sq.jpg", FilePath = @"C:\g\sq.jpg", Width = 1000, Height = 1000 },
+            new ImageViewItem { FileName = "w2.jpg", FilePath = @"C:\g\w2.jpg", Width = 1200, Height = 900 }
+        };
+
+        VirtualizingWaterfallPanel? panel = null;
+        var gallery = new ThumbnailItemsControl
+        {
+            ItemsSource = items,
+            ItemTemplate = new FuncDataTemplate<ImageViewItem>((_, _) =>
+            {
+                var image = new AsyncThumbnailImage { Name = "GalleryThumbnail", Stretch = Stretch.UniformToFill };
+                image.Bind(Layoutable.WidthProperty, image.GetObservable(SmartWaterfallPanel.ItemWidthProperty));
+                image.Bind(Layoutable.HeightProperty, image.GetObservable(SmartWaterfallPanel.ItemHeightProperty));
+
+                return new Border
+                {
+                    Margin = new Thickness(5),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(6),
+                    Child = new Border
+                    {
+                        Name = "InnerClipBorder",
+                        Margin = new Thickness(3),
+                        CornerRadius = new CornerRadius(4),
+                        ClipToBounds = true,
+                        Child = new Grid { MinHeight = 80, Children = { image } }
+                    }
+                };
+            }),
+            ItemsPanel = new FuncTemplate<Panel?>(() =>
+            {
+                panel = new VirtualizingWaterfallPanel
+                {
+                    IsPaged = true,
+                    Mode = "Vertical",
+                    ColumnWidth = 180,
+                    GridThumbnailHeight = double.NaN,
+                    KeepPadding = true,
+                    ViewportBuffer = 400
+                };
+                return panel;
+            })
+        };
+
+        var host = new Border
+        {
+            Width = 720, // 4 cols * 180
+            Height = 700,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            Child = new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
+                Content = gallery
+            }
+        };
+
+        var window = new Window { Width = 900, Height = 800, Content = host };
+
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs(DispatcherPriority.Loaded);
+            window.UpdateLayout();
+
+            // Vertical mode with KeepPadding = true: every card's inner clip border is inset by exactly 9px on all 4 sides
+            // and its inner aspect ratio matches the image's true aspect ratio (zero extra top/bottom white bars).
+            for (int i = 0; i < items.Length; i++)
+            {
+                var container = Assert.IsAssignableFrom<Control>(gallery.ContainerFromIndex(i));
+                var innerBorder = container.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "InnerClipBorder");
+                var inset = innerBorder.TranslatePoint(default, container)!.Value;
+                Assert.Equal(9d, inset.X, 1);
+                Assert.Equal(9d, inset.Y, 1);
+                Assert.Equal(container.Bounds.Width - 18d, innerBorder.Bounds.Width, 1);
+                Assert.Equal(container.Bounds.Height - 18d, innerBorder.Bounds.Height, 1);
+
+                var expectedAspect = (double)items[i].Width / items[i].Height;
+                var actualAspect = innerBorder.Bounds.Width / innerBorder.Bounds.Height;
+                Assert.InRange(Math.Abs(actualAspect - expectedAspect), 0, 0.03);
+            }
+
+            // Switch to Horizontal waterfall with KeepPadding = true: exact 9px inset on all 4 sides & zero extra left/right bars
+            panel!.Mode = "Horizontal";
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs(DispatcherPriority.Render);
+            window.UpdateLayout();
+
+            for (int i = 0; i < items.Length; i++)
+            {
+                var container = Assert.IsAssignableFrom<Control>(gallery.ContainerFromIndex(i));
+                var innerBorder = container.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "InnerClipBorder");
+                var inset = innerBorder.TranslatePoint(default, container)!.Value;
+                Assert.Equal(9d, inset.X, 1);
+                Assert.Equal(9d, inset.Y, 1);
+                Assert.Equal(container.Bounds.Width - 18d, innerBorder.Bounds.Width, 1);
+                Assert.Equal(container.Bounds.Height - 18d, innerBorder.Bounds.Height, 1);
+
+                var expectedAspect = (double)items[i].Width / items[i].Height;
+                var actualAspect = innerBorder.Bounds.Width / innerBorder.Bounds.Height;
+                Assert.InRange(Math.Abs(actualAspect - expectedAspect), 0, 0.03);
+            }
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
 }

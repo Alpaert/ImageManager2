@@ -45,11 +45,11 @@ public partial class MainWindowViewModel : ViewModelBase
     public Thickness ThumbnailPadding => KeepPadding ? new Thickness(3) : new Thickness(0);
     public CornerRadius ThumbnailCornerRadius => new CornerRadius(CornerRadiusDip);
     public double ThumbnailBorderThickness => KeepPadding ? 1 : 0;
-    public Stretch ThumbnailImageStretch => KeepPadding ? Stretch.Uniform : Stretch.UniformToFill;
+    public Stretch ThumbnailImageStretch => Stretch.UniformToFill;
     public CornerRadius ThumbnailInnerCornerRadius =>
-        new CornerRadius(Math.Max(0, CornerRadiusDip - (KeepPadding ? 3 : 0)));
+        new CornerRadius(CornerRadiusDip <= 0 ? 0 : KeepPadding ? Math.Max(2, CornerRadiusDip - 2) : CornerRadiusDip);
     public CornerRadius ThumbnailSelectionCornerRadius =>
-        new CornerRadius(CornerRadiusDip - 3);
+        new CornerRadius(Math.Max(0, CornerRadiusDip - 1));
 
     public PageManager PageManager => _pageManager;
     public IFolderRepository FolderRepository => FolderSidebar.FolderRepository;
@@ -328,7 +328,8 @@ public partial class MainWindowViewModel : ViewModelBase
             GetTagsForFile, PopulateMediaIdentity, IsFileSelected, () => ContinuousDisplayRefreshRequested,
             () => ContinuousDisplayGeometryIndex,
             () => ContinuousGeometryWillUpdateInPlace?.Invoke(),
-            () => ContinuousGeometryUpdatedInPlace?.Invoke());
+            () => ContinuousGeometryUpdatedInPlace?.Invoke(),
+            getKeepPadding: () => KeepPadding);
 
         DetailsPane = new DetailPaneViewModel(
             new DetailPaneDataLoader(_metaRepo, _thumbCache, FolderSidebar.FolderDetailsService),
